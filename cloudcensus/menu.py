@@ -1,6 +1,7 @@
 """Simple interactive menu built on input(); no extra dependencies."""
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 import boto3
@@ -56,7 +57,7 @@ def run_menu() -> int:
     regions = [r.strip() for r in regions_raw.split(",") if r.strip()]
 
     fmts = _pick_many("Output formats:", [(f, f) for f in FORMATS], default_all=False) or ["xlsx"]
-    out = Path(_ask("Output directory", "output"))
+    out = Path(_ask("Output directory", os.environ.get("CLOUDCENSUS_OUTPUT", "output")))
     name = _ask("Friendly account name for the report (optional)", "")
 
     print()

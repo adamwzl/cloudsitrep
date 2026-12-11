@@ -7,7 +7,7 @@ name = "cloudcensus"
 version = "0.1.0"
 description = "Read-only AWS inventory to Excel/CSV/JSON for Commercial and GovCloud"
 readme = "README.md"
-requires-python = ">=3.10"
+requires-python = ">=3.9"
 license = {text = "MIT"}
 authors = [{name = "Adam"}]
 dependencies = ["boto3>=1.28", "openpyxl>=3.1"]

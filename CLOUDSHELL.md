@@ -1,0 +1,44 @@
+# Running CloudCensus in AWS CloudShell
+
+It works in both commercial and **GovCloud** CloudShell. Nothing needs to be installed: boto3 comes with CloudShell, and openpyxl is bundled in `vendor/`.
+
+## 1. Upload and unzip
+
+1. Open CloudShell from the AWS console, in the account you want to scan.
+2. **Actions -> Upload file** -> choose `cloudcensus-cloudshell.zip`.
+3. Run:
+   ```bash
+   unzip -o cloudcensus-cloudshell.zip && cd cloudcensus
+   ```
+
+## 2. Run
+
+```bash
+./run.sh                                   # everything, all enabled regions, Excel + CSV
+./run.sh menu                              # interactive menu
+./run.sh -r us-gov-west-1,us-gov-east-1    # only these regions
+./run.sh -s iam,security -n "PROD-GOV"     # only some groups, with a friendly account name on the report
+./run.sh -s ec2_instances,security_group_rules -f xlsx,json
+./run.sh list                              # every collector you can pass to -s
+./run.sh help                              # all options
+```
+
+Groups for `-s`: `core`, `iam`, `security`, `stack`. Formats for `-f`: `xlsx`, `csv`, `json`.
+
+## 3. Download the results
+
+When the run finishes it prints something like:
+
+```
+ Download this:  /home/cloudshell-user/cloudcensus-output/cloudcensus-report-20261211T013420Z.zip
+```
+
+Go to **Actions -> Download file**, paste that path, and download it. The zip contains the Excel workbook (Summary, one sheet per resource type, and Errors) plus a folder of CSVs.
+
+## Notes
+
+- **Permissions:** CloudShell runs with the permissions of the console role you're signed in with. A read-only role is enough, such as `ReadOnlyAccess` or `SecurityAudit` + `ViewOnlyAccess`, or the least-privilege policy in `policies/cloudcensus-readonly.json`. Anything that's denied is logged on the **Errors** sheet, and the scan continues.
+- **GovCloud:** detected automatically. FIPS endpoints are used by default (`--no-fips` turns that off).
+- **Throttling:** in large accounts, add `-w 4` to use fewer parallel API calls.
+- **Storage:** CloudShell's home directory is 1 GB and persists between sessions. Clear old reports with `rm -rf ~/cloudcensus-output`. Reports contain account data, so delete them from CloudShell once you've downloaded them.
+- **Long scans:** CloudShell disconnects after about 20-30 minutes of inactivity. A scan that's printing progress counts as activity, but keep the tab in the foreground for big accounts.

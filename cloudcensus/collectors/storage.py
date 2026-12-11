@@ -35,7 +35,7 @@ def _public_access_block(s3, name):
 
 def _policy_public(s3, name):
     try:
-        return s3.get_bucket_policy_status(Bucket=name)["PolicyStatus"]["IsPublic"]
+        return s3.get_bucket_policy_status(Bucket=name).get("PolicyStatus", {}).get("IsPublic", False)
     except ClientError as exc:
         code = error_code(exc)
         return False if code == "NoSuchBucketPolicy" else f"<{code}>"
@@ -49,26 +49,33 @@ def s3_buckets(ctx):
     s3 = ctx.client("s3")
     rows = []
     for b in s3.list_buckets().get("Buckets", []):
-        name = b["Name"]
-        region = _bucket_region(s3, name)
-        # Detail calls go to the bucket's own region (avoids redirects; required for FIPS).
-        rs3 = ctx.client("s3", region) if region and not region.startswith("<") else s3
         try:
-            versioning = rs3.get_bucket_versioning(Bucket=name).get("Status", "Disabled")
-        except ClientError as exc:
-            versioning = f"<{error_code(exc)}>"
-        try:
-            logging_target = rs3.get_bucket_logging(Bucket=name).get("LoggingEnabled", {}).get("TargetBucket", "")
-        except ClientError as exc:
-            logging_target = f"<{error_code(exc)}>"
-        rows.append({
-            "Bucket": name,
-            "BucketRegion": region,
-            "CreationDate": b.get("CreationDate"),
-            "DefaultEncryption": _encryption(rs3, name),
-            "Versioning": versioning,
-            "PublicAccessBlock": _public_access_block(rs3, name),
-            "PolicyIsPublic": _policy_public(rs3, name),
-            "AccessLoggingTarget": logging_target,
-        })
+            rows.append(_bucket_row(ctx, s3, b))
+        except Exception as exc:  # noqa: BLE001 - one odd bucket must not drop the rest
+            rows.append({"Bucket": b["Name"], "BucketRegion": f"<{error_code(exc)}: {exc}>"[:200]})
     return rows
+
+
+def _bucket_row(ctx, s3, b):
+    name = b["Name"]
+    region = _bucket_region(s3, name)
+    # Detail calls go to the bucket's own region (avoids redirects; required for FIPS).
+    rs3 = ctx.client("s3", region) if region and not region.startswith("<") else s3
+    try:
+        versioning = rs3.get_bucket_versioning(Bucket=name).get("Status", "Disabled")
+    except ClientError as exc:
+        versioning = f"<{error_code(exc)}>"
+    try:
+        logging_target = rs3.get_bucket_logging(Bucket=name).get("LoggingEnabled", {}).get("TargetBucket", "")
+    except ClientError as exc:
+        logging_target = f"<{error_code(exc)}>"
+    return {
+        "Bucket": name,
+        "BucketRegion": region,
+        "CreationDate": b.get("CreationDate"),
+        "DefaultEncryption": _encryption(rs3, name),
+        "Versioning": versioning,
+        "PublicAccessBlock": _public_access_block(rs3, name),
+        "PolicyIsPublic": _policy_public(rs3, name),
+        "AccessLoggingTarget": logging_target,
+    }

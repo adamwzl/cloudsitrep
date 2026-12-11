@@ -12,7 +12,7 @@ cd cloudcensus
 pip install .            # or: pip install -e ".[dev]" for tests
 ```
 
-Requires Python 3.10+, `boto3` and `openpyxl`.
+Requires Python 3.9+, `boto3` and `openpyxl`.
 
 ## Use
 
