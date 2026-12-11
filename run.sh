@@ -16,24 +16,35 @@ STAMP="$(date -u +%Y%m%dT%H%M%SZ)"
 RUN_DIR="$OUT_ROOT/$STAMP"
 
 # ---- Python ------------------------------------------------------------------
+# Prefer an interpreter (3.9+) that already has boto3; otherwise use the copy of
+# boto3 bundled in ./vendor-aws. Nothing is ever installed.
+version_ok() { "$1" -c 'import sys; sys.exit(0 if sys.version_info >= (3, 9) else 1)' >/dev/null 2>&1; }
+has_boto3()  { "$1" -c 'import boto3' >/dev/null 2>&1; }
+
 PY="${PYTHON:-}"
 if [ -z "$PY" ]; then
-  for c in python3.12 python3.11 python3.10 python3.9 python3; do
-    if command -v "$c" >/dev/null 2>&1; then PY="$c"; break; fi
+  candidates=""
+  for c in python3 python3.13 python3.12 python3.11 python3.10 python3.9; do
+    p="$(command -v "$c" 2>/dev/null)" || continue
+    version_ok "$p" || continue
+    candidates="$candidates $p"
+    if has_boto3 "$p"; then PY="$p"; break; fi
   done
+  [ -n "$PY" ] || PY="$(echo $candidates | awk '{print $1}')"
 fi
-if [ -z "$PY" ] || ! "$PY" -c 'import sys; sys.exit(0 if sys.version_info >= (3, 9) else 1)'; then
+if [ -z "$PY" ] || ! version_ok "$PY"; then
   echo "CloudCensus needs Python 3.9 or newer (found: ${PY:-none})." >&2
   exit 1
 fi
 
-# Bundled pure-Python deps (openpyxl) live in ./vendor; boto3 comes with CloudShell.
-export PYTHONPATH="$HERE:$HERE/vendor${PYTHONPATH:+:$PYTHONPATH}"
 export PYTHONDONTWRITEBYTECODE=1
-if ! "$PY" -c 'import boto3' >/dev/null 2>&1; then
-  echo "boto3 not found - installing it for this user..." >&2
-  "$PY" -m pip install --user --quiet boto3
+export PYTHONWARNINGS="${PYTHONWARNINGS:-ignore}"
+VENDOR="$HERE/vendor"
+if ! has_boto3 "$PY"; then
+  VENDOR="$VENDOR:$HERE/vendor-aws"
+  echo "Using bundled boto3 (none installed for $PY)." >&2
 fi
+export PYTHONPATH="$HERE:$VENDOR${PYTHONPATH:+:$PYTHONPATH}"
 
 cc() { "$PY" -m cloudcensus "$@"; }
 
