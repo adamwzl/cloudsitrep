@@ -1,0 +1,27 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "cloudcensus"
+version = "0.1.0"
+description = "Read-only AWS inventory to Excel/CSV/JSON for Commercial and GovCloud"
+readme = "README.md"
+requires-python = ">=3.10"
+license = {text = "MIT"}
+authors = [{name = "Adam"}]
+dependencies = ["boto3>=1.28", "openpyxl>=3.1"]
+classifiers = [
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3",
+    "Topic :: System :: Systems Administration",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=7", "moto[all]>=5"]
+
+[project.scripts]
+cloudcensus = "cloudcensus.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["cloudcensus*"]

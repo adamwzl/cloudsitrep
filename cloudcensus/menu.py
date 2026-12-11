@@ -1,0 +1,63 @@
+"""Simple interactive menu built on input(); no extra dependencies."""
+from __future__ import annotations
+
+from pathlib import Path
+
+import boto3
+
+from .output import FORMATS
+from .registry import COLLECTORS, GROUPS, load_all
+
+
+def _ask(prompt: str, default: str = "") -> str:
+    suffix = f" [{default}]" if default else ""
+    try:
+        val = input(f"{prompt}{suffix}: ").strip()
+    except EOFError:
+        val = ""
+    return val or default
+
+
+def _pick_many(title: str, options: list[tuple[str, str]], default_all: bool = True) -> list[str]:
+    print(f"\n{title}")
+    for i, (_, label) in enumerate(options, 1):
+        print(f"  {i:>2}. {label}")
+    raw = _ask("Choose numbers (e.g. 1,3) or 'a' for all", "a" if default_all else "")
+    if raw.lower() in ("a", "all"):
+        return [k for k, _ in options]
+    picked = []
+    for part in raw.replace(" ", "").split(","):
+        if part.isdigit() and 1 <= int(part) <= len(options):
+            picked.append(options[int(part) - 1][0])
+    return picked
+
+
+def run_menu() -> int:
+    from .cli import do_scan
+
+    load_all()
+    print("CloudCensus - read-only AWS inventory\n" + "-" * 38)
+
+    profiles = boto3.Session().available_profiles
+    if profiles:
+        print("\nAWS profiles: " + ", ".join(profiles))
+    profile = _ask("Profile to use (blank = default credentials)", "") or None
+
+    groups = _pick_many("Service groups:", list(GROUPS.items()))
+    if not groups:
+        print("Nothing selected.")
+        return 1
+    services = groups
+    if _ask("Pick individual resource types within those groups? (y/N)", "n").lower().startswith("y"):
+        opts = [(c.key, f"{c.title} ({c.group})") for c in COLLECTORS.values() if c.group in groups]
+        services = _pick_many("Resource types:", opts) or groups
+
+    regions_raw = _ask("Regions (comma-separated, or 'all')", "all")
+    regions = [r.strip() for r in regions_raw.split(",") if r.strip()]
+
+    fmts = _pick_many("Output formats:", [(f, f) for f in FORMATS], default_all=False) or ["xlsx"]
+    out = Path(_ask("Output directory", "output"))
+    name = _ask("Friendly account name for the report (optional)", "")
+
+    print()
+    return do_scan(profile, regions, services, fmts, out, account_name=name)

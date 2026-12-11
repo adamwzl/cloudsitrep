@@ -1,0 +1,94 @@
+from ..registry import collector
+from ..util import join, name_tag, paginate, tags_str
+
+
+@collector("ec2_instances", "EC2 Instances", "core", "ec2",
+           actions=["ec2:DescribeInstances"])
+def ec2_instances(ctx):
+    ec2 = ctx.client("ec2")
+    rows = []
+    for res in paginate(ec2, "describe_instances", "Reservations"):
+        for i in res["Instances"]:
+            rows.append({
+                "InstanceId": i["InstanceId"],
+                "Name": name_tag(i.get("Tags")),
+                "State": i.get("State", {}).get("Name"),
+                "InstanceType": i.get("InstanceType"),
+                "Platform": i.get("PlatformDetails") or i.get("Platform", "Linux/UNIX"),
+                "AvailabilityZone": i.get("Placement", {}).get("AvailabilityZone"),
+                "VpcId": i.get("VpcId"),
+                "SubnetId": i.get("SubnetId"),
+                "PrivateIp": i.get("PrivateIpAddress"),
+                "PublicIp": i.get("PublicIpAddress"),
+                "ImageId": i.get("ImageId"),
+                "KeyName": i.get("KeyName"),
+                "IamInstanceProfile": (i.get("IamInstanceProfile") or {}).get("Arn", "").split("/")[-1],
+                "IMDSv2Required": (i.get("MetadataOptions") or {}).get("HttpTokens") == "required",
+                "SecurityGroups": join(g["GroupId"] for g in i.get("SecurityGroups", [])),
+                "RootVolumes": join(b["Ebs"]["VolumeId"] for b in i.get("BlockDeviceMappings", []) if "Ebs" in b),
+                "LaunchTime": i.get("LaunchTime"),
+                "Tags": tags_str(i.get("Tags")),
+            })
+    return rows
+
+
+@collector("ebs_volumes", "EBS Volumes", "core", "ec2", actions=["ec2:DescribeVolumes"])
+def ebs_volumes(ctx):
+    rows = []
+    for v in paginate(ctx.client("ec2"), "describe_volumes", "Volumes"):
+        rows.append({
+            "VolumeId": v["VolumeId"],
+            "Name": name_tag(v.get("Tags")),
+            "SizeGiB": v.get("Size"),
+            "VolumeType": v.get("VolumeType"),
+            "Iops": v.get("Iops"),
+            "State": v.get("State"),
+            "Encrypted": v.get("Encrypted"),
+            "KmsKeyId": v.get("KmsKeyId", ""),
+            "AttachedTo": join(a.get("InstanceId") for a in v.get("Attachments", [])),
+            "AvailabilityZone": v.get("AvailabilityZone"),
+            "CreateTime": v.get("CreateTime"),
+            "Tags": tags_str(v.get("Tags")),
+        })
+    return rows
+
+
+@collector("ebs_snapshots", "EBS Snapshots (owned)", "core", "ec2", actions=["ec2:DescribeSnapshots"])
+def ebs_snapshots(ctx):
+    rows = []
+    for s in paginate(ctx.client("ec2"), "describe_snapshots", "Snapshots", OwnerIds=["self"]):
+        rows.append({
+            "SnapshotId": s["SnapshotId"],
+            "Name": name_tag(s.get("Tags")),
+            "VolumeId": s.get("VolumeId"),
+            "SizeGiB": s.get("VolumeSize"),
+            "Encrypted": s.get("Encrypted"),
+            "State": s.get("State"),
+            "StartTime": s.get("StartTime"),
+            "Description": s.get("Description"),
+            "Tags": tags_str(s.get("Tags")),
+        })
+    return rows
+
+
+@collector("lambda_functions", "Lambda Functions", "stack", "lambda", actions=["lambda:ListFunctions"])
+def lambda_functions(ctx):
+    rows = []
+    for f in paginate(ctx.client("lambda"), "list_functions", "Functions"):
+        vpc = f.get("VpcConfig") or {}
+        rows.append({
+            "FunctionName": f["FunctionName"],
+            "Runtime": f.get("Runtime", f.get("PackageType")),
+            "Architectures": join(f.get("Architectures", [])),
+            "MemoryMB": f.get("MemorySize"),
+            "TimeoutSec": f.get("Timeout"),
+            "CodeSizeBytes": f.get("CodeSize"),
+            "Role": f.get("Role"),
+            "VpcId": vpc.get("VpcId", ""),
+            "Subnets": join(vpc.get("SubnetIds", [])),
+            "KmsKeyArn": f.get("KMSKeyArn", ""),
+            "TracingMode": (f.get("TracingConfig") or {}).get("Mode"),
+            "LastModified": f.get("LastModified"),
+            "Description": f.get("Description"),
+        })
+    return rows

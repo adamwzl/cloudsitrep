@@ -1,0 +1,87 @@
+# CloudCensus
+
+Read-only AWS inventory for **AWS Commercial and GovCloud (US)**. It scans an account across regions and writes an Excel workbook (one sheet per resource type, plus a summary and an errors sheet), CSV files, and/or JSON. It's built for infrastructure audits and FedRAMP/NIST evidence collection.
+
+MIT licensed.
+
+## Install
+
+```bash
+git clone https://github.com/<you>/cloudcensus.git
+cd cloudcensus
+pip install .            # or: pip install -e ".[dev]" for tests
+```
+
+Requires Python 3.10+, `boto3` and `openpyxl`.
+
+## Use
+
+```bash
+cloudcensus                                   # interactive menu
+cloudcensus scan                              # everything, all enabled regions, Excel output
+cloudcensus scan -p govcloud-ro -r us-gov-west-1,us-gov-east-1 -f xlsx,json
+cloudcensus scan -s iam,security -n "PROD-GOV"     # only some groups, with a friendly name
+cloudcensus scan -s ec2_instances,security_group_rules -r us-east-1 -f csv
+cloudcensus list                              # show groups and collectors
+cloudcensus policy > cloudcensus-readonly.json   # least-privilege IAM policy for the scan role
+```
+
+`python -m cloudcensus ...` works without installing.
+
+| Option | Meaning |
+|---|---|
+| `-p/--profile` | AWS profile (defaults to `AWS_PROFILE` / default credential chain, so SSO, env vars and instance roles all work) |
+| `-r/--regions` | Comma-separated regions or `all` (default: every region enabled for the account) |
+| `-s/--services` | Groups (`core`, `iam`, `security`, `stack`) and/or collector keys |
+| `-f/--format` | `xlsx`, `csv`, `json` (comma-separated) |
+| `-o/--output` | Output directory (default `./output`) |
+| `-n/--account-name` | Friendly name shown on the Summary sheet |
+| `-w/--workers` | Parallel API workers (default 8; lower it if you hit throttling) |
+| `--fips / --no-fips` | Force FIPS endpoints on/off. **Default: on in GovCloud, off elsewhere** |
+
+## What it collects
+
+| Group | Resource types |
+|---|---|
+| `core` | EC2 instances (incl. IMDSv2 status), EBS volumes and owned snapshots, VPCs (flow-log status), subnets, security group rules (one row per rule with an `OpenToWorld` flag), ALB/NLB/classic load balancers with listeners and TLS policies, RDS instances and clusters, S3 buckets (encryption, versioning, public-access block, public policy, logging) |
+| `iam` | Users (MFA, console access, access-key age and last use, from the credential report), roles (trusted principals, last used, inline admin), customer-managed policies (flags `*:*` admin), account password policy and summary |
+| `security` | CloudTrail trails (logging, multi-region, log validation, KMS), AWS Config recorders, GuardDuty detectors with active finding counts by severity, Security Hub standards, customer-managed KMS keys with rotation status |
+| `stack` | OpenSearch domains (encryption, TLS policy, FGAC/SAML, VPC), EKS clusters (endpoint exposure, logging, secrets encryption, node groups), Lambda functions, Route 53 zones, ACM certificates with days to expiry |
+
+## GovCloud notes
+
+- The partition comes from the caller ARN (`arn:aws-us-gov:...`), so GovCloud keys work even if your default region is a commercial one.
+- FIPS endpoints are used automatically. Services without a FIPS endpoint (IAM, Route 53, OpenSearch, Security Hub) use the standard GovCloud endpoint. If a FIPS endpoint can't be reached, the scan falls back to the standard endpoint for that call.
+- Services that aren't offered in a region are skipped instead of being reported as errors.
+
+## Permissions
+
+Everything is read-only. Either attach the AWS-managed `ReadOnlyAccess` (or `SecurityAudit` + `ViewOnlyAccess`), or use the least-privilege policy in `policies/cloudcensus-readonly.json` (regenerate it with `cloudcensus policy`). If a call is denied, the scan continues and logs it on the **Errors** sheet.
+
+## Adding a resource type
+
+Add a function to a module in `cloudcensus/collectors/`:
+
+```python
+from ..registry import collector
+from ..util import paginate
+
+@collector("efs_filesystems", "EFS File Systems", "core", "efs",
+           actions=["elasticfilesystem:DescribeFileSystems"])
+def efs_filesystems(ctx):
+    return [{"FileSystemId": f["FileSystemId"], "Encrypted": f.get("Encrypted")}
+            for f in paginate(ctx.client("efs"), "describe_file_systems", "FileSystems")]
+```
+
+It's picked up by the CLI, menu, outputs and IAM policy automatically. Pass `is_global=True` for account-wide services.
+
+## Tests
+
+```bash
+pip install -e ".[dev]"
+pytest
+```
+
+The tests run against [moto](https://github.com/getmoto/moto), so no AWS account is needed.
+
+> Scan output contains account data. `.gitignore` excludes `output/` and report files, so don't commit them.

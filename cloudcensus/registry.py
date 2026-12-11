@@ -1,0 +1,69 @@
+"""Collector registry.
+
+A collector is a function ``f(ctx) -> list[dict]`` that inventories one resource
+type in one region (or once per account, for global services). Collectors
+register themselves with the ``@collector`` decorator.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Callable
+
+GROUPS: dict[str, str] = {
+    "core": "Core infrastructure (EC2, EBS, VPC, ELB, RDS, S3)",
+    "iam": "IAM & identity",
+    "security": "Security & compliance (CloudTrail, Config, GuardDuty, Security Hub, KMS)",
+    "stack": "Platform services (OpenSearch, EKS, Lambda, Route 53, ACM)",
+}
+
+
+@dataclass(frozen=True)
+class Collector:
+    key: str
+    title: str
+    group: str
+    service: str  # boto3 service name; used to skip regions where it isn't offered
+    func: Callable
+    is_global: bool = False
+    actions: tuple[str, ...] = field(default_factory=tuple)
+
+
+COLLECTORS: dict[str, Collector] = {}
+
+
+def collector(key: str, title: str, group: str, service: str, *, is_global: bool = False,
+              actions: tuple[str, ...] | list[str] = ()):
+    if group not in GROUPS:
+        raise ValueError(f"unknown group {group!r}")
+
+    def deco(func: Callable) -> Callable:
+        if key in COLLECTORS:
+            raise ValueError(f"duplicate collector {key!r}")
+        COLLECTORS[key] = Collector(key, title, group, service, func, is_global, tuple(actions))
+        return func
+
+    return deco
+
+
+def load_all() -> dict[str, Collector]:
+    """Import every collector module so they register themselves."""
+    from .collectors import compute, network, storage, database, iam, security, platform  # noqa: F401
+    return COLLECTORS
+
+
+def select(spec: list[str] | None) -> list[Collector]:
+    """Resolve a list of group names and/or collector keys. Empty -> everything."""
+    load_all()
+    if not spec or spec == ["all"]:
+        return list(COLLECTORS.values())
+    chosen: dict[str, Collector] = {}
+    for item in spec:
+        item = item.strip()
+        if item in GROUPS:
+            chosen.update({c.key: c for c in COLLECTORS.values() if c.group == item})
+        elif item in COLLECTORS:
+            chosen[item] = COLLECTORS[item]
+        else:
+            valid = ", ".join(list(GROUPS) + sorted(COLLECTORS))
+            raise ValueError(f"unknown service or group {item!r}. Valid: {valid}")
+    return list(chosen.values())
