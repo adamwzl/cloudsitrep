@@ -96,7 +96,7 @@ def ami_details(ec2, image_ids: set[str]) -> dict[str, dict]:
         except Exception:  # noqa: BLE001 - e.g. older APIs without IncludeDeprecated
             try:
                 imgs = ec2.describe_images(**kwargs)["Images"]
-            except Exception:  # noqa: BLE001
+            except Exception:  # noqa: BLE001  # nosec B112 - unreadable batch: those instances fall back to platform-only OS info
                 continue
         for img in imgs:
             found[img["ImageId"]] = img

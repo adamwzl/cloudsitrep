@@ -26,6 +26,28 @@ def _cell(v: Any) -> Any:
     return v
 
 
+# Characters that make Excel/LibreOffice treat a CSV cell as a formula (OWASP "CSV injection").
+_FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
+
+
+def _csv_safe(v: Any) -> Any:
+    """Neutralise text that a spreadsheet would execute, e.g. a tag value of =HYPERLINK(...)."""
+    v = _cell(v)
+    if isinstance(v, str) and v.startswith(_FORMULA_PREFIXES):
+        return "'" + v
+    return v
+
+
+def _neutralise_formulas(wb) -> None:
+    """CloudCensus never writes formulas, so any cell openpyxl parsed as one came from AWS data
+    (a tag, name or description starting with '='). Store it as plain text instead."""
+    for ws in wb.worksheets:
+        for row in ws.iter_rows():
+            for c in row:
+                if c.data_type == "f":
+                    c.data_type = "s"
+
+
 def _columns(rows: list[dict]) -> list[str]:
     cols: list[str] = []
     for r in rows:
@@ -266,6 +288,7 @@ def _save_workbook(wb, res: ScanResult, path: Path, title: str) -> Path:
     props.lastModifiedBy = author
     props.title = title
     props.created = props.modified = res.started.astimezone(timezone.utc).replace(tzinfo=None)
+    _neutralise_formulas(wb)
     wb.save(path)
     _rewrite_app_props(path)
     return path
@@ -333,13 +356,13 @@ def write_csv(res: ScanResult, directory: Path) -> Path:
             w = csv.DictWriter(fh, fieldnames=cols)
             w.writeheader()
             for r in rows:
-                w.writerow({c: _cell(r.get(c, "")) for c in cols})
+                w.writerow({c: _csv_safe(r.get(c, "")) for c in cols})
     summary = os_summary(res)
     if summary:
         with open(directory / "OS Summary.csv", "w", newline="", encoding="utf-8") as fh:
             w = csv.DictWriter(fh, fieldnames=list(summary[0]))
             w.writeheader()
-            w.writerows(summary)
+            w.writerows({k: _csv_safe(v) for k, v in r.items()} for r in summary)
     return directory
 
 
