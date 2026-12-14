@@ -201,3 +201,26 @@ def test_file_names_and_properties(tmp_path):
     assert "openpyxl" not in blob and "microsoft excel" in blob
     wb = load_workbook(p1[0])
     assert wb.properties.creator == wb.properties.lastModifiedBy == res.arn.split("/")[-1]
+
+
+@mock_aws
+def test_errors_go_to_separate_workbook(tmp_path):
+    from cloudcensus.output import write_all
+    res = run_scan(AwsContext(), select(["vpcs", "ec2_instances"]), [REGION], quiet=True)
+    res.errors.append({"Collector": "vpcs", "Region": REGION, "Severity": "error",
+                       "Code": "AccessDenied", "Message": "not authorized to perform ec2:DescribeVpcs"})
+    paths = write_all(res, tmp_path, ["xlsx", "csv", "json"], "TestSystem")
+    report, csvdir, js, errs = paths
+    assert errs.name.endswith(" - Scan Errors.xlsx")
+    wb = load_workbook(report)
+    assert "Errors" not in wb.sheetnames
+    cells = [str(c.value) for row in wb["Summary"].iter_rows() for c in row if c.value is not None]
+    assert not any("error" in v.lower() for v in cells)
+    assert not any("rror" in f.name for f in csvdir.iterdir())
+    assert "errors" not in json.loads(js.read_text())
+    ews = load_workbook(errs)["Scan Errors"]
+    vals = [c.value for row in ews.iter_rows() for c in row]
+    assert "AccessDenied" in vals and "VPCs" in vals
+    # No errors -> no errors workbook
+    res.errors.clear()
+    assert not any("Scan Errors" in p.name for p in write_all(res, tmp_path / "clean", ["xlsx"], "TestSystem"))

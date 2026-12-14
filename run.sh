@@ -50,24 +50,42 @@ cc() { "$PY" -m cloudcensus "$@"; }
 
 package_results() {
   if [ -d "$RUN_DIR" ] && [ -n "$(ls -A "$RUN_DIR" 2>/dev/null)" ]; then
-    # Name the zip after the report itself, e.g. "<System name> - AWS Asset Inventory - Dec 2026.zip"
-    local stem
-    stem="$(cd "$RUN_DIR" && ls -1 | grep -E '\.(xlsx|json)$' | head -1)"
+    # Name the zip after the report itself, e.g. "<System name> - AWS Asset Inventory - Dec 2026.zip".
+    # The "- Scan Errors.xlsx" workbook (if any) is kept out of the zip and offered separately.
+    local stem errfile
+    stem="$(cd "$RUN_DIR" && ls -1 | grep -E '\.(xlsx|json)$' | grep -v ' - Scan Errors' | head -1 || true)"
     stem="${stem%.*}"
     [ -n "$stem" ] || stem="AWS Asset Inventory $STAMP"
+    errfile="$(cd "$RUN_DIR" && ls -1 | grep ' - Scan Errors.*\.xlsx$' | head -1 || true)"
     local zipf="$OUT_ROOT/$stem.zip" n=2
     while [ -e "$zipf" ]; do zipf="$OUT_ROOT/$stem ($n).zip"; n=$((n + 1)); done
-    if command -v zip >/dev/null 2>&1; then
-      (cd "$RUN_DIR" && zip -qr "$zipf" .)
-    else
-      "$PY" -c 'import shutil,sys; shutil.make_archive(sys.argv[1][:-4], "zip", sys.argv[2])' "$zipf" "$RUN_DIR"
+    "$PY" - "$zipf" "$RUN_DIR" <<'PYZIP'
+import os, sys, zipfile
+dest, root = sys.argv[1], sys.argv[2]
+with zipfile.ZipFile(dest, "w", zipfile.ZIP_DEFLATED) as z:
+    for d, _, files in os.walk(root):
+        for f in sorted(files):
+            if " - Scan Errors" in f:
+                continue
+            full = os.path.join(d, f)
+            z.write(full, os.path.relpath(full, root))
+PYZIP
+    local errcopy=""
+    if [ -n "$errfile" ]; then
+      errcopy="$OUT_ROOT/$errfile"; n=2
+      while [ -e "$errcopy" ]; do errcopy="$OUT_ROOT/${errfile%.xlsx} ($n).xlsx"; n=$((n + 1)); done
+      cp "$RUN_DIR/$errfile" "$errcopy"
     fi
     echo
     echo "============================================================"
-    echo " Report files:   $RUN_DIR"
-    echo " Download this:  $zipf"
-    echo " (the name contains spaces - paste the whole line after 'Download this:')"
-    echo " (CloudShell: Actions -> Download file -> paste the path above)"
+    echo " Report:       $zipf"
+    if [ -n "$errcopy" ]; then
+      echo " Scan errors:  $errcopy"
+      echo "               (separate file - some resources could not be read)"
+    fi
+    echo
+    echo " CloudShell: Actions -> Download file -> paste the full path"
+    echo " (names contain spaces - copy everything after the label)"
     echo "============================================================"
   fi
 }

@@ -64,7 +64,7 @@ Each EC2 instance gets `OS` (e.g. *Windows Server 2016*, *RHEL 7*), `OSVersion` 
 
 ## Permissions
 
-Everything is read-only. Either attach the AWS-managed `ReadOnlyAccess` (or `SecurityAudit` + `ViewOnlyAccess`), or use the least-privilege policy in `policies/cloudcensus-readonly.json` (regenerate it with `cloudcensus policy`). If a call is denied, the scan continues and logs it on the **Errors** sheet.
+Everything is read-only. Either attach the AWS-managed `ReadOnlyAccess` (or `SecurityAudit` + `ViewOnlyAccess`), or use the least-privilege policy in `policies/cloudcensus-readonly.json` (regenerate it with `cloudcensus policy`). If a call is denied, the scan continues. Failures are kept out of the report and written to a separate `<title> - Scan Errors.xlsx` workbook, which is only created when something failed.
 
 ## Adding a resource type
 

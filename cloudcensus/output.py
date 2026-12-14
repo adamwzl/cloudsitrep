@@ -35,12 +35,8 @@ def _columns(rows: list[dict]) -> list[str]:
     return cols
 
 
-def _summary_rows(res: ScanResult) -> list[tuple[str, str, int, int]]:
-    out = []
-    for col in res.collectors:
-        errs = sum(1 for e in res.errors if e["Collector"] == col.key and e["Severity"] == "error")
-        out.append((col.title, col.group, len(res.rows.get(col.key, [])), errs))
-    return out
+def _summary_rows(res: ScanResult) -> list[tuple[str, str, int]]:
+    return [(col.title, col.group, len(res.rows.get(col.key, []))) for col in res.collectors]
 
 
 def os_summary(res: ScanResult) -> list[dict]:
@@ -162,7 +158,6 @@ def write_xlsx(res: ScanResult, path: Path, account_name: str = "") -> Path:
             cell.font, cell.fill = head_font, head_fill
 
     total = sum(len(v) for v in res.rows.values())
-    n_err = sum(e["Severity"] == "error" for e in res.errors)
     ws.append((report_title(res, account_name),))
     ws.cell(row=1, column=1).font = Font(bold=True, size=14)
     ws.append(())
@@ -172,15 +167,11 @@ def write_xlsx(res: ScanResult, path: Path, account_name: str = "") -> Path:
         ("Regions scanned", f"{len(res.regions)} (breakdown below)"),
         ("Date (UTC)", ts(res.started)),
         ("Total resources", total),
-        ("Errors", n_err if n_err else "none"),
     ]
     for label, value in meta:
         ws.append((label, value))
         ws.cell(row=ws.max_row, column=1).font = Font(bold=True)
         ws.cell(row=ws.max_row, column=2).alignment = left
-        if label == "Errors" and n_err:
-            ws.cell(row=ws.max_row, column=2).hyperlink = "#'Errors'!A1"
-            ws.cell(row=ws.max_row, column=2).font = link_font
     os_link_row = None
     if res.rows.get("ec2_instances"):
         ws.append(("Operating systems", "OS Summary ->"))
@@ -188,7 +179,7 @@ def write_xlsx(res: ScanResult, path: Path, account_name: str = "") -> Path:
         os_link_row = ws.max_row
     ws.append(())
 
-    used_titles = {"Summary", "Errors", "OS Summary"}
+    used_titles = {"Summary", "OS Summary"}
     sheet_for: dict[str, str] = {}
     for col in res.collectors:
         title = re.sub(r"[\[\]:*?/\\]", "", col.title)[:31]
@@ -199,15 +190,15 @@ def write_xlsx(res: ScanResult, path: Path, account_name: str = "") -> Path:
         used_titles.add(title)
         sheet_for[col.key] = title
 
-    table_header(("Resource type", "Group", "Count", "Errors"))
-    for (title, group, count, errs), col in zip(_summary_rows(res), res.collectors):
-        ws.append((title, group_label.get(group, group), count, errs or ""))
+    table_header(("Resource type", "Group", "Count"))
+    for (title, group, count), col in zip(_summary_rows(res), res.collectors):
+        ws.append((title, group_label.get(group, group), count))
         r = ws.max_row
         if count:
             ws.cell(row=r, column=1).hyperlink = f"#'{sheet_for[col.key]}'!A1"
             ws.cell(row=r, column=1).font = link_font
         else:
-            for c in range(1, 5):
+            for c in range(1, 4):
                 ws.cell(row=r, column=c).font = grey
     ws.append(())
 
@@ -217,22 +208,17 @@ def write_xlsx(res: ScanResult, path: Path, account_name: str = "") -> Path:
         for row in rows:
             reg = row.get("Region", "")
             per_region[reg] = per_region.get(reg, 0) + 1
-    err_region: dict[str, int] = {}
-    for e in res.errors:
-        if e["Severity"] == "error":
-            err_region[e["Region"]] = err_region.get(e["Region"], 0) + 1
-    table_header(("Region", "Resources", "Errors"))
+    table_header(("Region", "Resources"))
     for reg, cnt in sorted(per_region.items(), key=lambda kv: (kv[1] == 0, -kv[1], kv[0])):
-        ws.append((reg, cnt, err_region.get(reg, "") or ""))
+        ws.append((reg, cnt))
         ws.cell(row=ws.max_row, column=2).alignment = left
         if cnt == 0:
-            for c in range(1, 4):
+            for c in range(1, 3):
                 ws.cell(row=ws.max_row, column=c).font = grey
 
     ws.column_dimensions["A"].width = 34
     ws.column_dimensions["B"].width = 24
     ws.column_dimensions["C"].width = 11
-    ws.column_dimensions["D"].width = 9
     ws.sheet_view.showGridLines = False
 
     # OS summary
@@ -268,27 +254,72 @@ def write_xlsx(res: ScanResult, path: Path, account_name: str = "") -> Path:
             sh.auto_filter.ref = sh.dimensions
         autosize(sh, rows, cols)
 
-    # Errors
-    if res.errors:
-        sh = wb.create_sheet("Errors")
-        cols = ["Collector", "Region", "Severity", "Code", "Message"]
-        sh.append(cols)
-        for e in sorted(res.errors, key=lambda e: (e["Severity"], e["Collector"], e["Region"])):
-            sh.append([e[c] for c in cols])
-        style_header(sh, len(cols))
-        sh.auto_filter.ref = sh.dimensions
-        autosize(sh, res.errors, cols)
+    return _save_workbook(wb, res, path, report_title(res, account_name))
 
+
+def _save_workbook(wb, res: ScanResult, path: Path, title: str) -> Path:
+    """Save with the scan's caller as author and Excel-standard document properties."""
     path.parent.mkdir(parents=True, exist_ok=True)
     author = caller_name(res.arn)
     props = wb.properties
     props.creator = author
     props.lastModifiedBy = author
-    props.title = report_title(res, account_name)
+    props.title = title
     props.created = props.modified = res.started.astimezone(timezone.utc).replace(tzinfo=None)
     wb.save(path)
     _rewrite_app_props(path)
     return path
+
+
+def errors_title(res: ScanResult, account_name: str = "") -> str:
+    return f"{report_title(res, account_name)} - Scan Errors"
+
+
+def write_errors_xlsx(res: ScanResult, path: Path, account_name: str = "") -> Path:
+    """Separate workbook listing every API call that failed or was skipped during the scan."""
+    from openpyxl import Workbook
+    from openpyxl.styles import Alignment, Font, PatternFill
+    from openpyxl.utils import get_column_letter
+
+    def font(**kw):
+        kw.setdefault("name", "Calibri")
+        kw.setdefault("size", 11)
+        return Font(**kw)
+
+    titles = {c.key: c.title for c in res.collectors}
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Scan Errors"
+    ws.append((errors_title(res, account_name),))
+    ws["A1"].font = font(bold=True, size=14)
+    ws.append(())
+    real = sum(e["Severity"] == "error" for e in res.errors)
+    for label, value in (
+        ("Account", res.account + (f" ({account_name})" if account_name else "")),
+        ("Date (UTC)", res.started.astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")),
+        ("Errors", real),
+        ("Not enabled / not available", len(res.errors) - real),
+    ):
+        ws.append((label, value))
+        ws.cell(row=ws.max_row, column=1).font = font(bold=True)
+        ws.cell(row=ws.max_row, column=2).alignment = Alignment(horizontal="left")
+    ws.append(())
+    cols = ["Resource type", "Region", "Severity", "Code", "Message"]
+    ws.append(cols)
+    hdr = ws.max_row
+    for c in range(1, len(cols) + 1):
+        cell = ws.cell(row=hdr, column=c)
+        cell.font, cell.fill = font(bold=True, color="FFFFFF"), PatternFill("solid", fgColor="1F3B57")
+    for e in sorted(res.errors, key=lambda e: (e["Severity"] != "error", titles.get(e["Collector"], ""),
+                                                e["Region"])):
+        ws.append((titles.get(e["Collector"], e["Collector"]), e["Region"], e["Severity"], e["Code"],
+                   e["Message"]))
+    ws.auto_filter.ref = f"A{hdr}:E{ws.max_row}"
+    ws.freeze_panes = f"A{hdr + 1}"
+    for i, w in enumerate((32, 16, 10, 28, 100), 1):
+        ws.column_dimensions[get_column_letter(i)].width = w
+    ws.sheet_view.showGridLines = False
+    return _save_workbook(wb, res, path, errors_title(res, account_name))
 
 
 def write_csv(res: ScanResult, directory: Path) -> Path:
@@ -309,11 +340,6 @@ def write_csv(res: ScanResult, directory: Path) -> Path:
             w = csv.DictWriter(fh, fieldnames=list(summary[0]))
             w.writeheader()
             w.writerows(summary)
-    if res.errors:
-        with open(directory / "Errors.csv", "w", newline="", encoding="utf-8") as fh:
-            w = csv.DictWriter(fh, fieldnames=["Collector", "Region", "Severity", "Code", "Message"])
-            w.writeheader()
-            w.writerows(res.errors)
     return directory
 
 
@@ -330,7 +356,6 @@ def write_json(res: ScanResult, path: Path) -> Path:
         "started": res.started, "finished": res.finished,
         "resources": {k: v for k, v in res.rows.items()},
         "os_summary": os_summary(res),
-        "errors": res.errors,
     }
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(doc, default=default, indent=2), encoding="utf-8")
@@ -349,4 +374,6 @@ def write_all(res: ScanResult, out_dir: Path, formats: list[str], account_name: 
             written.append(write_json(res, _unique(out_dir / f"{base}.json")))
         else:
             raise ValueError(f"unknown format {fmt!r}; choose from {', '.join(FORMATS)}")
+    if res.errors:  # kept out of the report itself; written as its own workbook
+        written.append(write_errors_xlsx(res, _unique(out_dir / f"{base} - Scan Errors.xlsx"), account_name))
     return written

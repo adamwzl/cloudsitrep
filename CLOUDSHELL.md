@@ -33,11 +33,11 @@ When the run finishes it prints something like:
  Download this:  /home/cloudshell-user/cloudcensus-output/<System name> - AWS Asset Inventory - Dec 2026.zip
 ```
 
-Go to **Actions -> Download file**, paste that path, and download it. The zip contains the Excel workbook (Summary, one sheet per resource type, and Errors) plus a folder of CSVs.
+Go to **Actions -> Download file**, paste that path, and download it. The zip contains the Excel workbook (Summary, OS Summary, one sheet per resource type) plus a folder of CSVs. If anything could not be read, a separate **Scan errors** file is printed under the zip path; download it the same way. It is never inside the report zip.
 
 ## Notes
 
-- **Permissions:** CloudShell runs with the permissions of the console role you're signed in with. A read-only role is enough, such as `ReadOnlyAccess` or `SecurityAudit` + `ViewOnlyAccess`, or the least-privilege policy in `policies/cloudcensus-readonly.json`. Anything that's denied is logged on the **Errors** sheet, and the scan continues.
+- **Permissions:** CloudShell runs with the permissions of the console role you're signed in with. A read-only role is enough, such as `ReadOnlyAccess` or `SecurityAudit` + `ViewOnlyAccess`, or the least-privilege policy in `policies/cloudcensus-readonly.json`. Anything that's denied goes into the separate Scan Errors workbook, and the scan continues.
 - **GovCloud:** detected automatically. FIPS endpoints are used by default (`--no-fips` turns that off).
 - **Throttling:** in large accounts, add `-w 4` to use fewer parallel API calls.
 - **Storage:** CloudShell's home directory is 1 GB and persists between sessions. Clear old reports with `rm -rf ~/cloudcensus-output`. Reports contain account data, so delete them from CloudShell once you've downloaded them.
