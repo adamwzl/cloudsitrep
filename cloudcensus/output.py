@@ -64,8 +64,56 @@ def report_title(res: ScanResult, account_name: str = "") -> str:
     return f"{name} - AWS Asset Inventory - {month}" if name else f"AWS Asset Inventory - {month}"
 
 
-def base_name(res: ScanResult) -> str:
-    return f"cloudcensus_{res.account}_{res.started.strftime('%Y%m%dT%H%M%SZ')}"
+def caller_name(arn: str) -> str:
+    """Person/role behind the credentials: user/jdoe -> jdoe, assumed-role/Role/jdoe -> jdoe."""
+    tail = arn.split(":", 5)[-1] if arn else ""
+    if tail == "root":
+        return "root"
+    parts = tail.split("/")
+    return parts[-1] if len(parts) > 1 else tail
+
+
+def safe_filename(text: str) -> str:
+    """Keep letters, digits, spaces and . _ - so the name survives every OS and download path."""
+    cleaned = re.sub(r"[^\w .\-]", "", text, flags=re.UNICODE)
+    return re.sub(r"\s+", " ", cleaned).strip(" .-") or "AWS Asset Inventory"
+
+
+def base_name(res: ScanResult, account_name: str = "") -> str:
+    return safe_filename(report_title(res, account_name))
+
+
+def _unique(path: Path) -> Path:
+    """Don't overwrite an earlier report from the same month: add " (2)", " (3)", ..."""
+    if not path.exists():
+        return path
+    n = 2
+    while True:
+        cand = path.with_name(f"{path.stem} ({n}){path.suffix}")
+        if not cand.exists():
+            return cand
+        n += 1
+
+
+# Extended properties as Excel itself writes them (replaces openpyxl's "Openpyxl x.y" stamp).
+_EXCEL_APP_XML = (
+    '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n'
+    '<Properties xmlns="http://schemas.openxmlformats.org/officeDocument/2006/extended-properties" '
+    'xmlns:vt="http://schemas.openxmlformats.org/officeDocument/2006/docPropsVTypes">'
+    "<Application>Microsoft Excel</Application><DocSecurity>0</DocSecurity><ScaleCrop>false</ScaleCrop>"
+    "<LinksUpToDate>false</LinksUpToDate><SharedDoc>false</SharedDoc>"
+    "<HyperlinksChanged>false</HyperlinksChanged><AppVersion>16.0300</AppVersion></Properties>"
+)
+
+
+def _rewrite_app_props(path: Path) -> None:
+    import zipfile
+    tmp = path.with_suffix(".tmp")
+    with zipfile.ZipFile(path) as src, zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as dst:
+        for item in src.infolist():
+            data = _EXCEL_APP_XML.encode() if item.filename == "docProps/app.xml" else src.read(item.filename)
+            dst.writestr(item, data)
+    tmp.replace(path)
 
 
 def write_xlsx(res: ScanResult, path: Path, account_name: str = "") -> Path:
@@ -232,7 +280,14 @@ def write_xlsx(res: ScanResult, path: Path, account_name: str = "") -> Path:
         autosize(sh, res.errors, cols)
 
     path.parent.mkdir(parents=True, exist_ok=True)
+    author = caller_name(res.arn)
+    props = wb.properties
+    props.creator = author
+    props.lastModifiedBy = author
+    props.title = report_title(res, account_name)
+    props.created = props.modified = res.started.astimezone(timezone.utc).replace(tzinfo=None)
     wb.save(path)
+    _rewrite_app_props(path)
     return path
 
 
@@ -243,19 +298,19 @@ def write_csv(res: ScanResult, directory: Path) -> Path:
         if not rows:
             continue
         cols = _columns(rows)
-        with open(directory / f"{col.key}.csv", "w", newline="", encoding="utf-8") as fh:
+        with open(directory / f"{safe_filename(col.title)}.csv", "w", newline="", encoding="utf-8") as fh:
             w = csv.DictWriter(fh, fieldnames=cols)
             w.writeheader()
             for r in rows:
                 w.writerow({c: _cell(r.get(c, "")) for c in cols})
     summary = os_summary(res)
     if summary:
-        with open(directory / "ec2_os_summary.csv", "w", newline="", encoding="utf-8") as fh:
+        with open(directory / "OS Summary.csv", "w", newline="", encoding="utf-8") as fh:
             w = csv.DictWriter(fh, fieldnames=list(summary[0]))
             w.writeheader()
             w.writerows(summary)
     if res.errors:
-        with open(directory / "_errors.csv", "w", newline="", encoding="utf-8") as fh:
+        with open(directory / "Errors.csv", "w", newline="", encoding="utf-8") as fh:
             w = csv.DictWriter(fh, fieldnames=["Collector", "Region", "Severity", "Code", "Message"])
             w.writeheader()
             w.writerows(res.errors)
@@ -283,15 +338,15 @@ def write_json(res: ScanResult, path: Path) -> Path:
 
 
 def write_all(res: ScanResult, out_dir: Path, formats: list[str], account_name: str = "") -> list[Path]:
-    base = base_name(res)
+    base = base_name(res, account_name)
     written = []
     for fmt in formats:
         if fmt == "xlsx":
-            written.append(write_xlsx(res, out_dir / f"{base}.xlsx", account_name))
+            written.append(write_xlsx(res, _unique(out_dir / f"{base}.xlsx"), account_name))
         elif fmt == "csv":
-            written.append(write_csv(res, out_dir / f"{base}_csv"))
+            written.append(write_csv(res, _unique(out_dir / f"{base} CSV")))
         elif fmt == "json":
-            written.append(write_json(res, out_dir / f"{base}.json"))
+            written.append(write_json(res, _unique(out_dir / f"{base}.json")))
         else:
             raise ValueError(f"unknown format {fmt!r}; choose from {', '.join(FORMATS)}")
     return written

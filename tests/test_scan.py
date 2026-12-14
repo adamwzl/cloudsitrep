@@ -74,7 +74,7 @@ def test_full_scan_and_outputs(tmp_path):
     wb = load_workbook(paths[0])
     assert "Summary" in wb.sheetnames and "EC2 Instances" in wb.sheetnames
     assert wb["EC2 Instances"].max_row == 2
-    assert (paths[1] / "ec2_instances.csv").exists()
+    assert (paths[1] / "EC2 Instances.csv").exists()
     assert json.loads(paths[2].read_text())["account"] == aws.account
 
 
@@ -183,3 +183,21 @@ def test_report_title(tmp_path):
     assert wb["Summary"]["A1"].value == f"<System name> - AWS Asset Inventory - {month}"
     wb = load_workbook(write_xlsx(res, tmp_path / "b.xlsx", ""))
     assert wb["Summary"]["A1"].value == f"AWS Asset Inventory - {month}"
+
+
+@mock_aws
+def test_file_names_and_properties(tmp_path):
+    import zipfile
+    from cloudcensus.output import write_all
+    res = run_scan(AwsContext(), select(["vpcs"]), [REGION], quiet=True)
+    month = res.started.strftime("%b %Y")
+    p1 = write_all(res, tmp_path, ["xlsx", "csv"], "example_system")
+    assert p1[0].name == f"example_system - AWS Asset Inventory - {month}.xlsx"
+    assert (p1[1] / "VPCs.csv").exists()
+    p2 = write_all(res, tmp_path, ["xlsx"], "example_system")
+    assert p2[0].name.endswith(f"{month} (2).xlsx")
+    with zipfile.ZipFile(p1[0]) as z:
+        blob = (z.read("docProps/core.xml") + z.read("docProps/app.xml")).decode().lower()
+    assert "openpyxl" not in blob and "microsoft excel" in blob
+    wb = load_workbook(p1[0])
+    assert wb.properties.creator == wb.properties.lastModifiedBy == res.arn.split("/")[-1]

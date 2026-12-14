@@ -30,7 +30,7 @@ Groups for `-s`: `core`, `iam`, `security`, `stack`. Formats for `-f`: `xlsx`, `
 When the run finishes it prints something like:
 
 ```
- Download this:  /home/cloudshell-user/cloudcensus-output/cloudcensus-report-20261211T013420Z.zip
+ Download this:  /home/cloudshell-user/cloudcensus-output/<System name> - AWS Asset Inventory - Dec 2026.zip
 ```
 
 Go to **Actions -> Download file**, paste that path, and download it. The zip contains the Excel workbook (Summary, one sheet per resource type, and Errors) plus a folder of CSVs.

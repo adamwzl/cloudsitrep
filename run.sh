@@ -7,7 +7,7 @@
 #   ./run.sh list | policy | help
 #
 # Results go to ~/cloudcensus-output/<timestamp>/ and are zipped to
-# ~/cloudcensus-output/cloudcensus-report-<timestamp>.zip for download.
+# ~/cloudcensus-output/"<Friendly name> - AWS Asset Inventory - <Mon YYYY>.zip" for download.
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -50,7 +50,13 @@ cc() { "$PY" -m cloudcensus "$@"; }
 
 package_results() {
   if [ -d "$RUN_DIR" ] && [ -n "$(ls -A "$RUN_DIR" 2>/dev/null)" ]; then
-    local zipf="$OUT_ROOT/cloudcensus-report-$STAMP.zip"
+    # Name the zip after the report itself, e.g. "<System name> - AWS Asset Inventory - Dec 2026.zip"
+    local stem
+    stem="$(cd "$RUN_DIR" && ls -1 | grep -E '\.(xlsx|json)$' | head -1)"
+    stem="${stem%.*}"
+    [ -n "$stem" ] || stem="AWS Asset Inventory $STAMP"
+    local zipf="$OUT_ROOT/$stem.zip" n=2
+    while [ -e "$zipf" ]; do zipf="$OUT_ROOT/$stem ($n).zip"; n=$((n + 1)); done
     if command -v zip >/dev/null 2>&1; then
       (cd "$RUN_DIR" && zip -qr "$zipf" .)
     else
@@ -60,6 +66,7 @@ package_results() {
     echo "============================================================"
     echo " Report files:   $RUN_DIR"
     echo " Download this:  $zipf"
+    echo " (the name contains spaces - paste the whole line after 'Download this:')"
     echo " (CloudShell: Actions -> Download file -> paste the path above)"
     echo "============================================================"
   fi
