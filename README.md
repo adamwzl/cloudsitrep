@@ -38,7 +38,10 @@ cloudcensus policy > cloudcensus-readonly.json   # least-privilege IAM policy fo
 | `-o/--output` | Output directory (default `./output`) |
 | `-n/--account-name` | Friendly name shown on the Summary sheet |
 | `-w/--workers` | Parallel API workers (default 8; lower it if you hit throttling) |
-| `--fips / --no-fips` | Force FIPS endpoints on/off. **Default: on in GovCloud, off elsewhere** |
+| `--fips / --no-fips` | Force FIPS endpoints on/off. **Default: on in GovCloud, off elsewhere**. With FIPS on there is never a fallback to a non-FIPS endpoint |
+| `--iiw-template PATH` | Fill your copy of the official FedRAMP Integrated Inventory Workbook template |
+| `--no-iiw`, `--no-evidence` | Skip the IIW / NIST 800-53 evidence workbooks (both written by default) |
+| `--audit-log PATH` | Append a JSON audit record of the run (`run.sh` always does, to `~/cloudcensus-output/audit.log`) |
 
 ## What it collects
 
@@ -57,10 +60,14 @@ Each EC2 instance gets `OS` (e.g. *Windows Server 2016*, *RHEL 7*), `OSVersion` 
 2. **Launch AMI name**: e.g. `Windows_Server-2022-English-...`, `RHEL-8.6.0_HVM-...`. This is the OS at launch.
 3. **EC2 platform**: family only, e.g. *RHEL (version unknown)*. This is used when the AMI was deleted or has a custom name.
 
+## FedRAMP
+
+Each scan also writes a **FedRAMP Integrated Inventory Workbook** (SSP Appendix M) and a **NIST SP 800-53 Rev. 5 evidence** workbook. The CloudShell bundle ships with an SBOM and a SHA-256 manifest that is verified before every run. See [FEDRAMP.md](FEDRAMP.md) for how this fits your ATO, and suggested SSP language.
+
 ## GovCloud notes
 
 - The partition comes from the caller ARN (`arn:aws-us-gov:...`), so GovCloud keys work even if your default region is a commercial one.
-- FIPS endpoints are used automatically. Services without a FIPS endpoint (IAM, Route 53, OpenSearch, Security Hub) use the standard GovCloud endpoint. If a FIPS endpoint can't be reached, the scan falls back to the standard endpoint for that call.
+- FIPS endpoints are used automatically for every service, chosen by the AWS SDK's endpoint rules (e.g. `s3-fips`, `kms-fips`, `es-fips`; for EC2, IAM and others the standard GovCloud hostname is the FIPS endpoint). There is no fallback to non-FIPS endpoints.
 - Services that aren't offered in a region are skipped instead of being reported as errors.
 
 ## Permissions

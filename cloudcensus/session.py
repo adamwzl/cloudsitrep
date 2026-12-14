@@ -10,9 +10,11 @@ from botocore.exceptions import BotoCoreError, ClientError
 
 HOME_REGION = {"aws": "us-east-1", "aws-us-gov": "us-gov-west-1", "aws-cn": "cn-north-1"}
 
-# Services without a FIPS endpoint in one or more GovCloud regions. Requests to these
-# go to the standard (still TLS-encrypted, GovCloud-resident) endpoint.
-NO_FIPS = {"route53", "iam", "es", "opensearch", "securityhub"}
+# FIPS: when enabled, every client is created with use_fips_endpoint=True and the AWS SDK's
+# own endpoint rules choose the FIPS endpoint for each service. In GovCloud that is often the
+# standard hostname (e.g. ec2.us-gov-west-1.amazonaws.com, iam.us-gov.amazonaws.com, which are
+# FIPS endpoints), and a separate "-fips" host where one exists (s3-fips, kms-fips, lambda-fips,
+# es-fips, securityhub-fips). There is never a fallback to a non-FIPS endpoint.
 
 
 class AwsContext:
@@ -26,8 +28,11 @@ class AwsContext:
         self._cache: dict[str, Any] = {}
         self._lock = threading.Lock()
         self._max_attempts = max_attempts
+        self.endpoints: set[str] = set()   # every AWS host contacted during this run (audit)
 
         bootstrap_region = self.session.region_name or "us-east-1"
+        # Use FIPS for the very first call too: forced on, or automatic for a GovCloud region.
+        self._bootstrap_fips = fips if fips is not None else bootstrap_region.startswith("us-gov-")
         ident = self._sts_identity(bootstrap_region)
         self.arn: str = ident["Arn"]
         self.account: str = ident["Account"]
@@ -41,18 +46,32 @@ class AwsContext:
         self.fips: bool = (self.partition == "aws-us-gov") if fips is None else fips
 
     # ---- identity / regions -------------------------------------------------
+    def _sts_client(self, region: str, fips: bool):
+        client = self.session.client("sts", region_name=region,
+                                     config=Config(use_fips_endpoint=fips, user_agent_extra="cloudcensus"))
+        self._track(client)
+        return client
+
     def _sts_identity(self, region: str) -> dict:
         try:
-            return self.session.client("sts", region_name=region).get_caller_identity()
+            return self._sts_client(region, self._bootstrap_fips).get_caller_identity()
         except ClientError as exc:
             # A commercial default region with GovCloud keys (or vice versa) fails here;
             # retry against the other partition before giving up.
             if region.startswith("us-gov-"):
                 raise
             try:
-                return self.session.client("sts", region_name="us-gov-west-1").get_caller_identity()
+                return self._sts_client("us-gov-west-1", True).get_caller_identity()
             except (ClientError, BotoCoreError):
                 raise exc
+
+    def _track(self, client) -> None:
+        """Record the host of every request (for the audit log and FIPS evidence)."""
+        def hook(request, **_):
+            host = request.url.split("/")[2] if "://" in request.url else request.url
+            with self._lock:
+                self.endpoints.add(host)
+        client.meta.events.register("before-send", hook)
 
     def _region_in_partition(self, region: str) -> bool:
         return region in self.session.get_available_regions("ec2", partition_name=self.partition)
@@ -79,7 +98,7 @@ class AwsContext:
 
     # ---- clients --------------------------------------------------------------
     def client(self, service: str, region: str, fips: bool | None = None):
-        use_fips = (self.fips if fips is None else fips) and service not in NO_FIPS
+        use_fips = self.fips if fips is None else fips
         key = (service, region, use_fips)
         with self._lock:
             if key not in self._clients:
@@ -88,7 +107,9 @@ class AwsContext:
                     use_fips_endpoint=use_fips,
                     user_agent_extra="cloudcensus",
                 )
-                self._clients[key] = self.session.client(service, region_name=region, config=cfg)
+                client = self.session.client(service, region_name=region, config=cfg)
+                self._track(client)
+                self._clients[key] = client
             return self._clients[key]
 
     def cached(self, key: str, factory):

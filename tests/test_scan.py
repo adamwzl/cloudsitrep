@@ -83,8 +83,11 @@ def test_cli_scan_subset(tmp_path, capsys):
     seed()
     rc = main(["scan", "-r", REGION, "-s", "core,iam_users", "-f", "xlsx", "-o", str(tmp_path), "-q"])
     assert rc == 0
-    out = capsys.readouterr().out.strip()
+    outs = capsys.readouterr().out.strip().splitlines()
+    out = outs[0]
     assert out.endswith(".xlsx") and os.path.exists(out)
+    assert any("Integrated Inventory Workbook" in o for o in outs)
+    assert any("NIST 800-53 Evidence" in o for o in outs)
     wb = load_workbook(out)
     assert "IAM Users" in wb.sheetnames and "KMS Customer-Managed Keys" not in wb.sheetnames
 
@@ -113,7 +116,9 @@ def test_govcloud_partition_and_fips(monkeypatch):
     assert aws.fips is True
     assert aws.home_region == "us-gov-west-1"
     assert aws.client("ec2", "us-gov-west-1").meta.config.use_fips_endpoint is True
-    assert not aws.client("route53", "us-gov-west-1").meta.config.use_fips_endpoint
+    # Every service uses FIPS in GovCloud - no exception list
+    for svc in ("route53", "iam", "opensearch", "securityhub", "kms", "lambda"):
+        assert aws.client(svc, "us-gov-west-1").meta.config.use_fips_endpoint is True, svc
     # Capture the real request host: S3 should go to the s3-fips endpoint.
     s3 = aws.client("s3", "us-gov-west-1")
     hosts = []
@@ -250,7 +255,7 @@ def test_region_shortcut_govcloud(monkeypatch):
 @mock_aws
 def test_menu_us_regions(tmp_path, monkeypatch, capsys):
     # profile, groups=1 (core), no per-type pick, regions choice 1 (US), format 1 (xlsx), outdir, name
-    answers = iter(["", "1", "n", "1", "1", str(tmp_path), "TestSystem"])
+    answers = iter(["", "1", "n", "1", "1", str(tmp_path), "TestSystem", "y", ""])
     monkeypatch.setattr("builtins.input", lambda *_: next(answers))
     import cloudcensus.cli as cli
     seen = {}
@@ -281,3 +286,125 @@ def test_formula_injection_neutralised(tmp_path):
     assert evil in names  # still shown, as plain text
     text = (csvdir / "VPCs.csv").read_text()
     assert "'=HYPERLINK" in text and "'+cmd" in text and "'@SUM" in text and "'-2+3" in text
+
+
+def test_fips_endpoint_hosts_govcloud(monkeypatch):
+    """Resolve real request hosts (no network): GovCloud must use FIPS hosts where they exist."""
+    import botocore.session
+    from botocore.config import Config
+    monkeypatch.setenv("AWS_ACCESS_KEY_ID", "t")
+    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "t")
+    sess = botocore.session.get_session()
+    expect = {"opensearch": "es-fips.us-gov-west-1", "securityhub": "securityhub-fips.us-gov-west-1",
+              "kms": "kms-fips.us-gov-west-1", "lambda": "lambda-fips.us-gov-west-1",
+              "s3": "s3-fips.us-gov-west-1"}
+    ops = {"opensearch": "list_domain_names", "securityhub": "describe_hub", "kms": "list_keys",
+           "lambda": "list_functions", "s3": "list_buckets"}
+
+    class Stop(Exception):
+        pass
+
+    for svc, host in expect.items():
+        c = sess.create_client(svc, region_name="us-gov-west-1", config=Config(use_fips_endpoint=True))
+        seen = []
+
+        def hook(request, **_):
+            seen.append(request.url)
+            raise Stop
+
+        c.meta.events.register("before-send", hook)
+        with pytest.raises(Stop):
+            getattr(c, ops[svc])()
+        assert host in seen[0], (svc, seen)
+
+
+@mock_aws
+def test_endpoints_are_recorded():
+    aws = AwsContext()
+    run_scan(aws, select(["vpcs"]), [REGION], quiet=True)
+    assert any("ec2" in h for h in aws.endpoints) and any("sts" in h for h in aws.endpoints)
+
+
+@mock_aws
+def test_iiw_generated_and_template(tmp_path):
+    from openpyxl import Workbook
+    from cloudcensus.iiw import IIW_COLUMNS, write_iiw
+    ec2 = boto3.client("ec2", region_name=REGION)
+    ami = ec2.describe_images(Owners=["amazon"])["Images"][0]["ImageId"]
+    ec2.run_instances(ImageId=ami, MinCount=1, MaxCount=1, TagSpecifications=[{
+        "ResourceType": "instance", "Tags": [{"Key": "Name", "Value": "web"}, {"Key": "Owner", "Value": "Adam Z"},
+                                             {"Key": "Function", "Value": "=CMD()"}]}])
+    res = run_scan(AwsContext(), select(["ec2_instances"]), [REGION], quiet=True)
+
+    gen = load_workbook(write_iiw(res, tmp_path / "gen.xlsx", "TestSystem"))["Inventory"]
+    head = [c.value for c in gen[1]]
+    assert head == IIW_COLUMNS
+    row = dict(zip(head, [c.value for c in gen[2]]))
+    assert row["UNIQUE ASSET IDENTIFIER"].startswith("i-") and row["Physical/Virtual"] == "Virtual"
+    assert row["System Administrator/Owner"] == "Adam Z" and row["Asset Type"] == "AWS EC2 Instance"
+    assert row["Function"] == "=CMD()" and gen.cell(row=2, column=head.index("Function") + 1).data_type == "s"
+
+    # A template laid out like a newer official version: title rows, renamed/extra columns, a sample row
+    t = Workbook()
+    ws = t.active
+    ws.title = "Inventory"
+    ws["A1"] = "FedRAMP Integrated Inventory Workbook"
+    hdr = ["UNIQUE ASSET IDENTIFIER", "IPv4 or IPv6\nAddress", "Virtual", "Public", "DNS Name or URL",
+           "OS Name and Version", "Asset Type", "Diagram Label", "Serial #/Asset Tag#", "End-of-Life", "Notes"]
+    for i, h in enumerate(hdr, 1):
+        ws.cell(row=3, column=i, value=h)
+    ws.cell(row=4, column=1, value="EXAMPLE-ROW")
+    ws.cell(row=4, column=11, value="=1+1")  # template's own formula in an unmapped column must survive
+    t.save(tmp_path / "template.xlsx")
+    out = load_workbook(write_iiw(res, tmp_path / "filled.xlsx", "TestSystem", tmp_path / "template.xlsx"))["Inventory"]
+    assert out["A1"].value == "FedRAMP Integrated Inventory Workbook"
+    assert out["A4"].value.startswith("i-") and out["C4"].value == "Virtual" and out["G4"].value == "AWS EC2 Instance"
+    assert out["I4"].value.startswith("i-")
+    assert out["K4"].data_type == "f"
+
+
+@mock_aws
+def test_evidence_findings(tmp_path):
+    from cloudcensus.evidence import run_checks, write_evidence
+    seed()
+    boto3.client("iam").create_login_profile(UserName="alice", Password="Passw0rd!Passw0rd!")
+    res = run_scan(AwsContext(), select(["all"]), [REGION], quiet=True)
+    findings, checked = run_checks(res)
+    by = {(f.control, f.resource) for f in findings}
+    assert ("IA-2(2)", "alice") in by                       # console user without MFA
+    assert any(c == "SC-7" for c, _ in by)                   # SSH open to the world (seed)
+    assert ("AC-6", "too-broad") in by                       # *:* policy
+    assert any(c == "AU-2" for c, _ in by)                   # no CloudTrail
+    assert checked["CM-8"] > 0
+    wb = load_workbook(write_evidence(res, tmp_path / "ev.xlsx", "TestSystem"))
+    assert wb.sheetnames == ["Control Summary", "Findings", "Method"]
+    statuses = {r[0].value: r[2].value for r in wb["Control Summary"].iter_rows(min_row=5) if r[0].value}
+    assert statuses["IA-2(2)"] == "Findings" and statuses["CM-8"] == "No findings"
+
+
+@mock_aws
+def test_audit_log(tmp_path):
+    from cloudcensus.audit import append_audit_record
+    from cloudcensus.output import write_all
+    aws = AwsContext()
+    res = run_scan(aws, select(["vpcs"]), [REGION], quiet=True)
+    outs = write_all(res, tmp_path / "out", ["xlsx"], "TestSystem", iiw=True, evidence=True)
+    log = tmp_path / "audit.log"
+    append_audit_record(log, aws, res, outs, "TestSystem")
+    append_audit_record(log, aws, res, outs, "TestSystem")
+    lines = [json.loads(x) for x in log.read_text().splitlines()]
+    assert len(lines) == 2 and oct(log.stat().st_mode)[-3:] == "600"
+    rec = lines[0]
+    assert rec["target"]["account"] == aws.account and rec["operator"]["caller_arn"] == aws.arn
+    assert rec["crypto"]["endpoints_contacted"] and len(rec["outputs"]) == 3
+    assert all(len(o["sha256"]) == 64 for o in rec["outputs"])
+
+
+@mock_aws
+def test_evidence_status_with_nothing_to_check(tmp_path):
+    from cloudcensus.evidence import write_evidence
+    res = run_scan(AwsContext(), select(["acm_certificates", "kms_keys"]), [REGION], quiet=True)
+    wb = load_workbook(write_evidence(res, tmp_path / "ev.xlsx"))
+    st = {r[0].value: r[2].value for r in wb["Control Summary"].iter_rows(min_row=5) if r[0].value}
+    assert st["SC-17"] == "No applicable resources found" and st["SC-12"] == "No applicable resources found"
+    assert st["AC-6"].startswith("Not assessed")

@@ -52,7 +52,7 @@ def _columns(rows: list[dict]) -> list[str]:
     cols: list[str] = []
     for r in rows:
         for k in r:
-            if k not in cols:
+            if k not in cols and not k.startswith("_"):  # "_" keys are internal (raw tags, ARNs)
                 cols.append(k)
     return cols
 
@@ -279,7 +279,7 @@ def write_xlsx(res: ScanResult, path: Path, account_name: str = "") -> Path:
     return _save_workbook(wb, res, path, report_title(res, account_name))
 
 
-def _save_workbook(wb, res: ScanResult, path: Path, title: str) -> Path:
+def _save_workbook(wb, res: ScanResult, path: Path, title: str, neutralise: bool = True) -> Path:
     """Save with the scan's caller as author and Excel-standard document properties."""
     path.parent.mkdir(parents=True, exist_ok=True)
     author = caller_name(res.arn)
@@ -288,7 +288,8 @@ def _save_workbook(wb, res: ScanResult, path: Path, title: str) -> Path:
     props.lastModifiedBy = author
     props.title = title
     props.created = props.modified = res.started.astimezone(timezone.utc).replace(tzinfo=None)
-    _neutralise_formulas(wb)
+    if neutralise:
+        _neutralise_formulas(wb)
     wb.save(path)
     _rewrite_app_props(path)
     return path
@@ -377,7 +378,8 @@ def write_json(res: ScanResult, path: Path) -> Path:
     doc = {
         "account": res.account, "partition": res.partition, "caller": res.arn, "regions": res.regions,
         "started": res.started, "finished": res.finished,
-        "resources": {k: v for k, v in res.rows.items()},
+        "resources": {k: [{c: v for c, v in r.items() if not c.startswith("_")} for r in rows]
+                      for k, rows in res.rows.items()},
         "os_summary": os_summary(res),
     }
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -385,7 +387,8 @@ def write_json(res: ScanResult, path: Path) -> Path:
     return path
 
 
-def write_all(res: ScanResult, out_dir: Path, formats: list[str], account_name: str = "") -> list[Path]:
+def write_all(res: ScanResult, out_dir: Path, formats: list[str], account_name: str = "",
+              iiw: bool = False, iiw_template: Path | None = None, evidence: bool = False) -> list[Path]:
     base = base_name(res, account_name)
     written = []
     for fmt in formats:
@@ -397,6 +400,14 @@ def write_all(res: ScanResult, out_dir: Path, formats: list[str], account_name: 
             written.append(write_json(res, _unique(out_dir / f"{base}.json")))
         else:
             raise ValueError(f"unknown format {fmt!r}; choose from {', '.join(FORMATS)}")
+    if iiw or iiw_template:
+        from .iiw import write_iiw
+        written.append(write_iiw(res, _unique(out_dir / f"{base} - Integrated Inventory Workbook.xlsx"),
+                                 account_name, iiw_template))
+    if evidence:
+        from .evidence import write_evidence
+        written.append(write_evidence(res, _unique(out_dir / f"{base} - NIST 800-53 Evidence.xlsx"),
+                                      account_name))
     if res.errors:  # kept out of the report itself; written as its own workbook
         written.append(write_errors_xlsx(res, _unique(out_dir / f"{base} - Scan Errors.xlsx"), account_name))
     return written

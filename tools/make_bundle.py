@@ -1,0 +1,132 @@
+#!/usr/bin/env python3
+"""Build the self-contained CloudShell bundle reproducibly.
+
+    python3 tools/make_bundle.py OUT_DIR
+
+Creates OUT_DIR/cloudcensus/ with:
+  cloudcensus/ policies/ run.sh docs        the tool
+  vendor/ vendor-aws/ vendor-urllib3*/      pinned third-party packages (pure Python)
+  sbom.cdx.json                             CycloneDX 1.5 SBOM, with SHA-256 of each wheel
+  SHA256SUMS                                hash of every file; run.sh verifies it before each run
+and OUT_DIR/cloudcensus-cloudshell.zip.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import shutil
+import subprocess  # nosec B404 - build-time only, fixed argument lists, no shell
+import sys
+import tempfile
+import uuid
+import zipfile
+from datetime import datetime, timezone
+from email.parser import Parser
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+from cloudcensus import __version__  # noqa: E402
+
+# (target dir, python version used for resolution, pinned requirements)
+VENDOR = [
+    ("vendor", "3.9", ["openpyxl==3.1.5", "et_xmlfile==2.0.0"]),
+    ("vendor-aws", "3.9", ["boto3==1.42.97", "botocore==1.42.97", "s3transfer==0.16.1", "jmespath==1.1.0",
+                           "python-dateutil==2.9.0.post0", "six==1.17.0"]),
+    ("vendor-urllib3", "3.10", ["urllib3==2.8.0"]),          # Python 3.10+: fully patched
+    ("vendor-urllib3-py39", "3.9", ["urllib3==1.26.20"]),    # Python 3.9: last line botocore supports
+]
+COPY = ["cloudcensus", "policies", "run.sh", "LICENSE", "README.md", "CLOUDSHELL.md", "SECURITY.md",
+        "FEDRAMP.md"]
+
+
+def sha256(path: Path) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as fh:
+        for chunk in iter(lambda: fh.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def pip(*args: str) -> None:
+    subprocess.run([sys.executable, "-m", "pip", *args], check=True)  # nosec B603
+
+
+def main(out: Path) -> Path:
+    dest = out / "cloudcensus"
+    if dest.exists():
+        shutil.rmtree(dest)
+    dest.mkdir(parents=True)
+    for name in COPY:
+        src = ROOT / name
+        if src.is_dir():
+            shutil.copytree(src, dest / name, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+        elif src.exists():
+            shutil.copy2(src, dest / name)
+    (dest / "run.sh").chmod(0o755)
+
+    components = []
+    with tempfile.TemporaryDirectory() as tmp:
+        for target, pyver, reqs in VENDOR:
+            wheels = Path(tmp) / target
+            pip("download", "-q", "--no-deps", "--only-binary=:all:", "--implementation", "py", "--abi", "none",
+                "--platform", "any", "--python-version", pyver, "-d", str(wheels), *reqs)
+            for whl in sorted(wheels.glob("*.whl")):
+                pip("install", "-q", "--no-deps", "--no-index", "--target", str(dest / target), str(whl))
+                with zipfile.ZipFile(whl) as z:
+                    meta_name = next(n for n in z.namelist() if n.endswith(".dist-info/METADATA"))
+                    meta = Parser().parsestr(z.read(meta_name).decode("utf-8", "replace"))
+                lic = meta.get("License-Expression") or (meta.get("License") or "").split("\n")[0][:80]
+                if not lic:
+                    lic = next((c.split("::")[-1].strip() for c in meta.get_all("Classifier") or []
+                                if c.startswith("License ::")), "")
+                name, ver = meta["Name"], meta["Version"]
+                components.append({
+                    "type": "library", "bom-ref": f"pkg:pypi/{name.lower()}@{ver}", "name": name,
+                    "version": ver, "purl": f"pkg:pypi/{name.lower()}@{ver}",
+                    "hashes": [{"alg": "SHA-256", "content": sha256(whl)}],
+                    "licenses": [{"license": {"name": lic}}] if lic else [],
+                    "properties": [{"name": "cloudcensus:bundle-dir", "value": target},
+                                   {"name": "cloudcensus:wheel", "value": whl.name}],
+                })
+            shutil.rmtree(dest / target / "bin", ignore_errors=True)
+
+    sbom = {
+        "bomFormat": "CycloneDX", "specVersion": "1.5", "version": 1,
+        "serialNumber": f"urn:uuid:{uuid.uuid4()}",
+        "metadata": {
+            "timestamp": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            "component": {"type": "application", "bom-ref": f"cloudcensus@{__version__}", "name": "cloudcensus",
+                          "version": __version__, "licenses": [{"license": {"id": "MIT"}}]},
+        },
+        "components": components,
+        "dependencies": [{"ref": f"cloudcensus@{__version__}", "dependsOn": [c["bom-ref"] for c in components]}],
+    }
+    (dest / "sbom.cdx.json").write_text(json.dumps(sbom, indent=2) + "\n")
+
+    for p in dest.rglob("__pycache__"):
+        shutil.rmtree(p, ignore_errors=True)
+    files = sorted(p for p in dest.rglob("*") if p.is_file() and p.name != "SHA256SUMS")
+    (dest / "SHA256SUMS").write_text(
+        "".join(f"{sha256(p)}  {p.relative_to(dest).as_posix()}\n" for p in files))
+
+    zpath = out / "cloudcensus-cloudshell.zip"
+    zpath.unlink(missing_ok=True)
+    with zipfile.ZipFile(zpath, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as z:
+        for p in sorted(dest.rglob("*")):
+            info = zipfile.ZipInfo.from_file(p, p.relative_to(out).as_posix())
+            if p.is_dir():
+                z.writestr(info, b"")
+                continue
+            info.compress_type = zipfile.ZIP_DEFLATED
+            z.writestr(info, p.read_bytes())
+    print(f"bundle: {zpath}")
+    print(f"SHA256SUMS digest: {sha256(dest / 'SHA256SUMS')}")
+    print(f"zip sha256:        {sha256(zpath)}")
+    return zpath
+
+
+if __name__ == "__main__":
+    if len(sys.argv) != 2:
+        sys.exit(__doc__)
+    main(Path(sys.argv[1]).resolve())

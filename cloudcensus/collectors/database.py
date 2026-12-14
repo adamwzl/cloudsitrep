@@ -1,5 +1,5 @@
 from ..registry import collector
-from ..util import join, paginate, tags_str
+from ..util import join, paginate, tag_dict, tags_str
 
 
 @collector("rds_instances", "RDS DB Instances", "core", "rds", actions=["rds:DescribeDBInstances"])
@@ -23,7 +23,10 @@ def rds_instances(ctx):
             "CACertificate": d.get("CACertificateIdentifier"),
             "Endpoint": (d.get("Endpoint") or {}).get("Address", ""),
             "VpcId": (d.get("DBSubnetGroup") or {}).get("VpcId", ""),
+            "Port": (d.get("Endpoint") or {}).get("Port", ""),
             "Tags": tags_str(d.get("TagList")),
+            "_tags": tag_dict(d.get("TagList")),
+            "_arn": d.get("DBInstanceArn", ""),
         })
     return rows
 

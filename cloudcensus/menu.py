@@ -69,6 +69,14 @@ def run_menu() -> int:
     fmts = _pick_many("Output formats:", [(f, f) for f in FORMATS], default_all=False) or ["xlsx"]
     out = Path(_ask("Output directory", os.environ.get("CLOUDCENSUS_OUTPUT", "output")))
     name = _ask("Friendly account name for the report (optional)", "")
+    fedramp = not _ask("Also write the FedRAMP IIW and NIST 800-53 evidence workbooks? (Y/n)",
+                       "y").lower().startswith("n")
+    template = None
+    if fedramp:
+        t = _ask("Path to your official FedRAMP IIW template (blank = generate one)", "")
+        template = Path(t).expanduser() if t else None
+    audit = os.environ.get("CLOUDCENSUS_AUDIT_LOG")
 
     print()
-    return do_scan(profile, regions, services, fmts, out, account_name=name)
+    return do_scan(profile, regions, services, fmts, out, account_name=name, iiw=fedramp,
+                   iiw_template=template, evidence=fedramp, audit_log=Path(audit) if audit else None)

@@ -7,8 +7,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 
-from botocore.exceptions import (BotoCoreError, ClientError, EndpointConnectionError,
-                                 NoCredentialsError)
+from botocore.exceptions import BotoCoreError, ClientError, NoCredentialsError
 
 from .registry import Collector
 from .session import AwsContext, RegionContext
@@ -35,14 +34,9 @@ class ScanResult:
 
 
 def _run_one(aws: AwsContext, col: Collector, region: str) -> list[dict]:
-    ctx = RegionContext(aws, region)
-    try:
-        rows = col.func(ctx)
-    except EndpointConnectionError:
-        if not aws.fips:
-            raise
-        # No FIPS endpoint for this service/region: fall back to the standard endpoint.
-        rows = col.func(RegionContext(aws, region, fips=False))
+    # No fallback: with FIPS on, a service without a reachable FIPS endpoint is reported as
+    # an error and skipped - it is never retried against a non-FIPS endpoint.
+    rows = col.func(RegionContext(aws, region))
     out = []
     for row in rows or []:
         out.append({"Account": aws.account, "Region": "global" if col.is_global else region, **row})

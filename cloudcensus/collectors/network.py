@@ -94,6 +94,7 @@ def load_balancers(ctx):
             "SslPolicies": join(sorted({lst.get("SslPolicy") for lst in listeners if lst.get("SslPolicy")})),
             "SecurityGroups": join(lb.get("SecurityGroups", [])),
             "CreatedTime": lb.get("CreatedTime"),
+            "_arn": lb.get("LoadBalancerArn", ""),
         })
     elb = ctx.client("elb")
     for lb in paginate(elb, "describe_load_balancers", "LoadBalancerDescriptions"):

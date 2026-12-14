@@ -31,6 +31,7 @@ def opensearch_domains(ctx):
                 "FineGrainedAccessControl": (d.get("AdvancedSecurityOptions") or {}).get("Enabled"),
                 "SAML": ((d.get("AdvancedSecurityOptions") or {}).get("SAMLOptions") or {}).get("Enabled"),
                 "Endpoint": d.get("Endpoint") or join((d.get("Endpoints") or {}).values()),
+                "_arn": d.get("ARN", ""),
             })
     return rows
 
@@ -60,7 +61,10 @@ def eks_clusters(ctx):
             "AuthMode": (c.get("accessConfig") or {}).get("authenticationMode", ""),
             "Nodegroups": join(nodegroups),
             "VpcId": vpc.get("vpcId"),
+            "Endpoint": c.get("endpoint", ""),
             "CreatedAt": c.get("createdAt"),
+            "_arn": c.get("arn", ""),
+            "_tags": dict(c.get("tags") or {}),
         })
     return rows
 

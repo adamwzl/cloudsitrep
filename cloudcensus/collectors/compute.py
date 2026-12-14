@@ -1,6 +1,6 @@
 from ..osinfo import ami_details, classify, ssm_inventory
 from ..registry import collector
-from ..util import join, name_tag, paginate, tags_str
+from ..util import join, name_tag, paginate, tag_dict, tags_str
 
 
 @collector("ec2_instances", "EC2 Instances", "core", "ec2",
@@ -27,6 +27,13 @@ def ec2_instances(ctx):
             "SubnetId": i.get("SubnetId"),
             "PrivateIp": i.get("PrivateIpAddress"),
             "PublicIp": i.get("PublicIpAddress"),
+            "Ipv6": join(a.get("Ipv6Address") for n in i.get("NetworkInterfaces", [])
+                         for a in n.get("Ipv6Addresses", [])),
+            "PrivateDnsName": i.get("PrivateDnsName", ""),
+            "PublicDnsName": i.get("PublicDnsName", ""),
+            "MacAddress": next((n.get("MacAddress") for n in i.get("NetworkInterfaces", [])
+                                if (n.get("Attachment") or {}).get("DeviceIndex") == 0),
+                               (i.get("NetworkInterfaces") or [{}])[0].get("MacAddress", "")),
             "ImageId": i.get("ImageId"),
             "KeyName": i.get("KeyName"),
             "IamInstanceProfile": (i.get("IamInstanceProfile") or {}).get("Arn", "").split("/")[-1],
@@ -35,6 +42,7 @@ def ec2_instances(ctx):
             "RootVolumes": join(b["Ebs"]["VolumeId"] for b in i.get("BlockDeviceMappings", []) if "Ebs" in b),
             "LaunchTime": i.get("LaunchTime"),
             "Tags": tags_str(i.get("Tags")),
+            "_tags": tag_dict(i.get("Tags")),
         })
     return rows
 
@@ -97,5 +105,6 @@ def lambda_functions(ctx):
             "TracingMode": (f.get("TracingConfig") or {}).get("Mode"),
             "LastModified": f.get("LastModified"),
             "Description": f.get("Description"),
+            "_arn": f.get("FunctionArn", ""),
         })
     return rows

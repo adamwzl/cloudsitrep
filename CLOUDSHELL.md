@@ -20,6 +20,8 @@ It works in both commercial and **GovCloud** CloudShell. Nothing needs to be ins
 ./run.sh -r us-gov-west-1,us-gov-east-1    # only these regions
 ./run.sh -s iam,security -n "PROD-GOV"     # only some groups, with a friendly account name on the report
 ./run.sh -s ec2_instances,security_group_rules -f xlsx,json
+./run.sh --iiw-template "FedRAMP IIW.xlsx"  # fill your official IIW template (upload it first)
+./run.sh verify                            # check the bundle against SHA256SUMS
 ./run.sh list                              # every collector you can pass to -s
 ./run.sh help                              # all options
 ```
@@ -34,9 +36,13 @@ When the run finishes it prints something like:
  Download this:  /home/cloudshell-user/cloudcensus-output/<System name> - AWS Asset Inventory - Dec 2026.zip
 ```
 
-Go to **Actions -> Download file**, paste that path, and download it. The zip contains the Excel workbook (Summary, OS Summary, one sheet per resource type) plus a folder of CSVs. If anything could not be read, a separate **Scan errors** file is printed under the zip path; download it the same way. It is never inside the report zip.
+Go to **Actions -> Download file**, paste that path, and download it. The zip contains the inventory workbook (Summary, OS Summary, one sheet per resource type), the **FedRAMP Integrated Inventory Workbook**, the **NIST 800-53 Evidence** workbook, and a folder of CSVs. If anything could not be read, a separate **Scan errors** file is printed under the zip path; download it the same way. It is never inside the report zip.
 
 ## Notes
+
+- **Integrity:** every run first checks all bundle files against `SHA256SUMS` and stops if anything was altered. `./run.sh verify` shows the manifest digest to record in your CM records.
+- **Audit log:** each run appends a JSON record to `~/cloudcensus-output/audit.log` (who, when, account, regions, FIPS endpoints used, output hashes).
+- **FedRAMP:** see FEDRAMP.md.
 
 - **Permissions:** CloudShell runs with the permissions of the console role you're signed in with. A read-only role is enough, such as `ReadOnlyAccess` or `SecurityAudit` + `ViewOnlyAccess`, or the least-privilege policy in `policies/cloudcensus-readonly.json`. Anything that's denied goes into the separate Scan Errors workbook, and the scan continues.
 - **GovCloud:** detected automatically. FIPS endpoints are used by default (`--no-fips` turns that off).

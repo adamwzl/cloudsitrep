@@ -4,7 +4,7 @@
 #   ./run.sh                     full scan: every service, every enabled region -> Excel + CSV, zipped
 #   ./run.sh menu                interactive menu
 #   ./run.sh -r us-gov-west-1 -s iam,security     any `cloudcensus scan` options
-#   ./run.sh list | policy | help
+#   ./run.sh list | policy | verify | help
 #
 # Results go to ~/cloudcensus-output/<timestamp>/ and are zipped to
 # ~/cloudcensus-output/"<Friendly name> - AWS Asset Inventory - <Mon YYYY>.zip" for download.
@@ -59,6 +59,45 @@ if ! has_boto3 "$PY"; then
   fi
 fi
 
+# ---- Integrity (SI-7) ---------------------------------------------------------
+# Every file of the bundle is listed with its SHA-256 in SHA256SUMS. Before anything runs,
+# all of them are re-hashed; a changed, missing or unexpected code file stops the run.
+VERIFY='import hashlib, os, sys
+root, verbose = sys.argv[1], sys.argv[2] == "1"
+man = os.path.join(root, "SHA256SUMS")
+if not os.path.isfile(man):
+    print("integrity: SHA256SUMS manifest is missing - refusing to run", file=sys.stderr); sys.exit(3)
+listed, bad = {}, []
+for line in open(man, encoding="utf-8"):
+    digest, _, rel = line.rstrip("\n").partition("  ")
+    listed[rel] = digest
+for rel, digest in listed.items():
+    p = os.path.join(root, rel)
+    if not os.path.isfile(p):
+        bad.append("missing:  " + rel); continue
+    h = hashlib.sha256()
+    with open(p, "rb") as fh:
+        for chunk in iter(lambda: fh.read(1 << 20), b""):
+            h.update(chunk)
+    if h.hexdigest() != digest:
+        bad.append("modified: " + rel)
+for d, dirs, files in os.walk(root):
+    dirs[:] = [x for x in dirs if x != "__pycache__"]
+    for f in files:
+        rel = os.path.relpath(os.path.join(d, f), root).replace(os.sep, "/")
+        if rel != "SHA256SUMS" and rel not in listed and f.endswith((".py", ".sh", ".pth", ".so", ".pyc")):
+            bad.append("unexpected code: " + rel)
+if bad:
+    print("integrity: CHECK FAILED - the bundle has been altered:", file=sys.stderr)
+    for b in bad[:20]:
+        print("  " + b, file=sys.stderr)
+    sys.exit(3)
+if verbose:
+    print("integrity: OK - %d files match SHA256SUMS" % len(listed))
+    h = hashlib.sha256(open(man, "rb").read()).hexdigest()
+    print("SHA256SUMS digest: " + h)'
+verify_bundle() { (cd / && "$PY" -I -c "$VERIFY" "$HERE" "${1:-0}"); }
+
 # Launch with an explicit, fixed import path (no current directory, no PYTHONPATH).
 LAUNCH='import sys
 sys.path[:] = sys.argv[1].split(":") + [p for p in sys.path if p not in ("", ".")]
@@ -73,15 +112,17 @@ package_results() {
   if [ -d "$RUN_DIR" ] && [ -n "$(ls -A "$RUN_DIR" 2>/dev/null)" ]; then
     # Name the zip after the report itself, e.g. "<System name> - AWS Asset Inventory - Dec 2026.zip".
     # The "- Scan Errors.xlsx" workbook (if any) is kept out of the zip and offered separately.
-    local stem="" errfile="" f
+    local stem="" best="" errfile="" f
     for f in "$RUN_DIR"/*.xlsx "$RUN_DIR"/*.json; do
       [ -e "$f" ] || continue
       f="$(basename "$f")"
       case "$f" in
         *" - Scan Errors"*) errfile="$f" ;;
-        *) [ -n "$stem" ] || stem="${f%.*}" ;;
+        # the main report has the shortest name (the IIW and evidence workbooks add a suffix)
+        *) if [ -z "$best" ] || [ "${#f}" -lt "${#best}" ]; then best="$f"; fi ;;
       esac
     done
+    stem="${best%.*}"
     [ -n "$stem" ] || stem="AWS Asset Inventory $STAMP"
     local zipf="$OUT_ROOT/$stem.zip" n=2
     while [ -e "$zipf" ]; do zipf="$OUT_ROOT/$stem ($n).zip"; n=$((n + 1)); done
@@ -109,12 +150,16 @@ PYZIP
       echo " Scan errors:  $errcopy"
       echo "               (separate file - some resources could not be read)"
     fi
+    echo " Audit log:    $OUT_ROOT/audit.log"
     echo
     echo " CloudShell: Actions -> Download file -> paste the full path"
     echo " (names contain spaces - copy everything after the label)"
     echo "============================================================"
   fi
 }
+
+if [ "${1:-}" = "verify" ]; then verify_bundle 1; exit $?; fi
+verify_bundle 0 || exit 3
 
 case "${1:-}" in
   help|-h|--help)
@@ -124,7 +169,7 @@ case "${1:-}" in
   policy)  cc policy "${@:2}"; exit 0 ;;
   menu)
     mkdir -p "$RUN_DIR"
-    CLOUDCENSUS_OUTPUT="$RUN_DIR" cc menu || rc=$?
+    CLOUDCENSUS_OUTPUT="$RUN_DIR" CLOUDCENSUS_AUDIT_LOG="$OUT_ROOT/audit.log" cc menu || rc=$?
     package_results; exit "${rc:-0}" ;;
   *)
     mkdir -p "$RUN_DIR"
@@ -134,6 +179,6 @@ case "${1:-}" in
     has_fmt=0; for a in "$@"; do case "$a" in -f|--format|--format=*) has_fmt=1;; esac; done
     [ "$has_fmt" -eq 1 ] || set -- "$@" -f xlsx,csv
     rc=0
-    cc scan -o "$RUN_DIR" "$@" || rc=$?
+    cc scan -o "$RUN_DIR" --audit-log "$OUT_ROOT/audit.log" "$@" || rc=$?
     package_results; exit "$rc" ;;
 esac

@@ -49,6 +49,14 @@ def build_parser() -> argparse.ArgumentParser:
                       help="force FIPS endpoints (default: on in GovCloud, off elsewhere)")
     fips.add_argument("--no-fips", dest="fips", action="store_false", help="never use FIPS endpoints")
     s.add_argument("-q", "--quiet", action="store_true", help="no progress output")
+    s.add_argument("--no-iiw", dest="iiw", action="store_false", default=True,
+                   help="skip the FedRAMP Integrated Inventory Workbook (written by default)")
+    s.add_argument("--iiw-template", type=Path, default=None,
+                   help="fill your copy of the official FedRAMP IIW template instead of a generated one")
+    s.add_argument("--no-evidence", dest="evidence", action="store_false", default=True,
+                   help="skip the NIST 800-53 evidence workbook (written by default)")
+    s.add_argument("--audit-log", type=Path, default=None,
+                   help="append a JSON audit record of this run to this file")
 
     sub.add_parser("list", help="list collectors and groups")
     pol = sub.add_parser("policy", help="print a least-privilege read-only IAM policy")
@@ -96,7 +104,7 @@ def resolve_regions(aws, requested: list[str] | None) -> list[str]:
 
 
 def do_scan(profile, regions, services, formats, output, account_name="", workers=8, fips=None,
-            quiet=False) -> int:
+            quiet=False, iiw=True, iiw_template=None, evidence=True, audit_log=None) -> int:
     for f in formats:
         if f not in FORMATS:
             print(f"error: unknown format {f!r} (choose from {', '.join(FORMATS)})", file=sys.stderr)
@@ -125,8 +133,15 @@ def do_scan(profile, regions, services, formats, output, account_name="", worker
         print(f"error: {exc}", file=sys.stderr)
         return 2
 
+    if iiw_template and not Path(iiw_template).is_file():
+        print(f"error: IIW template not found: {iiw_template}", file=sys.stderr)
+        return 2
     result = run_scan(aws, collectors, regions, workers=workers, quiet=quiet)
-    paths = write_all(result, output, formats, account_name)
+    paths = write_all(result, output, formats, account_name, iiw=iiw, iiw_template=iiw_template,
+                      evidence=evidence)
+    if audit_log:
+        from .audit import append_audit_record
+        append_audit_record(Path(audit_log), aws, result, paths, account_name)
     for p in paths:
         print(p)
     return 1 if any(e["Severity"] == "error" for e in result.errors) and \
@@ -144,7 +159,8 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(iam_policy(args.services), indent=2))
         return 0
     return do_scan(args.profile, args.regions, args.services, args.format, args.output,
-                   args.account_name, args.workers, args.fips, args.quiet)
+                   args.account_name, args.workers, args.fips, args.quiet, args.iiw, args.iiw_template,
+                   args.evidence, args.audit_log)
 
 
 if __name__ == "__main__":
