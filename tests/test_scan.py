@@ -377,7 +377,8 @@ def test_evidence_findings(tmp_path):
     assert any(c == "AU-2" for c, _ in by)                   # no CloudTrail
     assert checked["CM-8"] > 0
     wb = load_workbook(write_evidence(res, tmp_path / "ev.xlsx", "TestSystem"))
-    assert wb.sheetnames == ["Control Summary", "Findings", "Method"]
+    assert wb.sheetnames[:2] == ["Control Summary", "Findings"] and wb.sheetnames[-1] == "Method"
+    assert {"Security Group Rules", "CloudTrail Trails", "GuardDuty", "Security Hub"} <= set(wb.sheetnames)
     statuses = {r[0].value: r[2].value for r in wb["Control Summary"].iter_rows(min_row=5) if r[0].value}
     assert statuses["IA-2(2)"] == "Findings" and statuses["CM-8"] == "No findings"
 
@@ -408,3 +409,29 @@ def test_evidence_status_with_nothing_to_check(tmp_path):
     st = {r[0].value: r[2].value for r in wb["Control Summary"].iter_rows(min_row=5) if r[0].value}
     assert st["SC-17"] == "No applicable resources found" and st["SC-12"] == "No applicable resources found"
     assert st["AC-6"].startswith("Not assessed")
+
+
+@mock_aws
+def test_security_sheets_only_in_security_workbook(tmp_path):
+    from cloudcensus.output import SECURITY_SHEETS, write_all
+    seed()
+    res = run_scan(AwsContext(), select(["all"]), [REGION], quiet=True)
+    titles = {c.key: c.title for c in res.collectors}
+    sec_titles = {titles[k] for k in SECURITY_SHEETS}
+    paths = write_all(res, tmp_path, ["xlsx", "csv", "json"], "TestSystem", iiw=True, evidence=True)
+    inv_xlsx, inv_csv, inv_json, iiw_x, sec_x = paths[:5]
+    inv = load_workbook(inv_xlsx)
+    assert not sec_titles & set(inv.sheetnames)
+    summary_text = " ".join(str(c.value) for row in inv["Summary"].iter_rows() for c in row if c.value)
+    assert not any(t in summary_text for t in sec_titles)
+    assert not any(f.stem in sec_titles for f in inv_csv.iterdir())
+    assert not set(SECURITY_SHEETS) & set(json.loads(inv_json.read_text())["resources"])
+    sec = load_workbook(sec_x)
+    assert sec_titles <= set(sec.sheetnames)
+    sg = sec["Security Group Rules"]
+    assert sg.max_row > 1 and "OpenToWorld" in [c.value for c in sg[1]]
+
+    # --no-evidence: security data is still delivered (without the control analysis), never dropped
+    p2 = write_all(res, tmp_path / "noev", ["xlsx"], "TestSystem", evidence=False)
+    sec2 = load_workbook([p for p in p2 if "Security Evidence" in p.name][0])
+    assert "Control Summary" not in sec2.sheetnames and sec_titles <= set(sec2.sheetnames)

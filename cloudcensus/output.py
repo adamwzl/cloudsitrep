@@ -212,7 +212,7 @@ def write_xlsx(res: ScanResult, path: Path, account_name: str = "") -> Path:
     used_titles = {"Summary", "OS Summary"}
     sheet_for: dict[str, str] = {}
     for col in res.collectors:
-        title = re.sub(r"[\[\]:*?/\\]", "", col.title)[:31]
+        title = re.sub(r"\s+", " ", re.sub(r"[\[\]:*?/\\]", " ", col.title)).strip()[:31]
         n = 2
         while title in used_titles:
             title = f"{title[:28]}_{n}"
@@ -395,27 +395,46 @@ def write_json(res: ScanResult, path: Path) -> Path:
     return path
 
 
+# Security-configuration sheets: delivered in the security evidence workbook, never in the inventory.
+SECURITY_SHEETS = ("security_group_rules", "cloudtrail_trails", "config_recorders", "guardduty_detectors",
+                   "securityhub", "kms_keys")
+
+
+def split_inventory(res: ScanResult) -> tuple[ScanResult, list]:
+    """Inventory view of the scan (security sheets removed) and the security collectors that ran."""
+    from dataclasses import replace
+    inv_cols = [c for c in res.collectors if c.key not in SECURITY_SHEETS]
+    sec_cols = [c for c in res.collectors if c.key in SECURITY_SHEETS]
+    inv = replace(res, collectors=inv_cols,
+                  rows={k: v for k, v in res.rows.items() if k not in SECURITY_SHEETS})
+    return inv, sec_cols
+
+
 def write_all(res: ScanResult, out_dir: Path, formats: list[str], account_name: str = "",
               iiw: bool = False, iiw_template: Path | None = None, evidence: bool = False) -> list[Path]:
     base = base_name(res, account_name)
+    inv, sec_cols = split_inventory(res)
     written = []
     for fmt in formats:
         if fmt == "xlsx":
-            written.append(write_xlsx(res, _unique(out_dir / f"{base}.xlsx"), account_name))
+            written.append(write_xlsx(inv, _unique(out_dir / f"{base}.xlsx"), account_name))
         elif fmt == "csv":
-            written.append(write_csv(res, _unique(out_dir / f"{base} CSV")))
+            written.append(write_csv(inv, _unique(out_dir / f"{base} CSV")))
         elif fmt == "json":
-            written.append(write_json(res, _unique(out_dir / f"{base}.json")))
+            written.append(write_json(inv, _unique(out_dir / f"{base}.json")))
         else:
             raise ValueError(f"unknown format {fmt!r}; choose from {', '.join(FORMATS)}")
     if iiw or iiw_template:
         from .iiw import write_iiw
-        written.append(write_iiw(res, _unique(out_dir / f"{base} - Integrated Inventory Workbook.xlsx"),
+        written.append(write_iiw(inv, _unique(out_dir / f"{base} - Integrated Inventory Workbook.xlsx"),
                                  account_name, iiw_template))
-    if evidence:
+    if evidence or sec_cols:
+        # Written whenever security data was collected, so it is never lost; the control
+        # analysis sheets are included unless --no-evidence was given.
         from .evidence import write_evidence
         written.append(write_evidence(
-            res, _unique(out_dir / f"{safe_filename(security_title(res, account_name))}.xlsx"), account_name))
+            res, _unique(out_dir / f"{safe_filename(security_title(res, account_name))}.xlsx"), account_name,
+            include_checks=evidence))
     if res.errors:  # kept out of the report itself; written as its own workbook
         written.append(write_errors_xlsx(res, _unique(out_dir / f"{base} - Scan Errors.xlsx"), account_name))
     return written

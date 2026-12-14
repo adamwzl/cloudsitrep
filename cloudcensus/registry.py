@@ -12,7 +12,7 @@ from typing import Callable
 GROUPS: dict[str, str] = {
     "core": "Core infrastructure (EC2, EBS, VPC, ELB, RDS, S3)",
     "iam": "IAM & identity",
-    "security": "Security & compliance (CloudTrail, Config, GuardDuty, Security Hub, KMS)",
+    "security": "Security & compliance (CloudTrail, Config, GuardDuty, Security Hub, KMS) - security workbook",
     "stack": "Platform services (OpenSearch, EKS, Lambda, Route 53, ACM)",
 }
 

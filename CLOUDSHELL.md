@@ -41,7 +41,7 @@ Go to **Actions -> Download file**, paste that path, and download it. Up to thre
 | Line | File | Contains |
 |---|---|---|
 | **Asset inventory** | `<name> - AWS Asset Inventory - <Mon YYYY>.zip` | The inventory workbook (Summary, OS Summary, one sheet per resource type), the **FedRAMP Integrated Inventory Workbook**, and a folder of CSVs |
-| **Security evidence** | `<name> - NIST 800-53 Security Evidence - <Mon YYYY>.xlsx` | Security findings mapped to NIST 800-53 controls. Never inside the inventory zip. |
+| **Security evidence** | `<name> - NIST 800-53 Security Evidence - <Mon YYYY>.xlsx` | Security findings mapped to NIST 800-53 controls, plus the security-configuration sheets: Security Group Rules, CloudTrail, AWS Config, GuardDuty, Security Hub, KMS keys. Never inside the inventory zip. |
 | **Scan errors** | `... - Scan Errors.xlsx` | Only if something could not be read |
 
 Download each one the same way.

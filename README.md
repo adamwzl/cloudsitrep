@@ -52,6 +52,8 @@ cloudcensus policy > cloudcensus-readonly.json   # least-privilege IAM policy fo
 | `security` | CloudTrail trails (logging, multi-region, log validation, KMS), AWS Config recorders, GuardDuty detectors with active finding counts by severity, Security Hub standards, customer-managed KMS keys with rotation status |
 | `stack` | OpenSearch domains (encryption, TLS policy, FGAC/SAML, VPC), EKS clusters (endpoint exposure, logging, secrets encryption, node groups), Lambda functions, Route 53 zones, ACM certificates with days to expiry |
 
+Security-configuration data (security group rules, CloudTrail, AWS Config, GuardDuty, Security Hub, KMS keys) goes to the separate **NIST 800-53 Security Evidence** workbook, not to the asset inventory.
+
 ## Operating system detection
 
 Each EC2 instance gets `OS` (e.g. *Windows Server 2016*, *RHEL 7*), `OSVersion` (*10.0.14393*, *7.9*), `OSSupport` (flags end-of-life releases such as Windows 2012 R2 and RHEL 6/7), `OSSource` and `SSMAgent` columns. An **OS Summary** sheet counts instances per OS. Sources, best first:

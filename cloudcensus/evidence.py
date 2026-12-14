@@ -301,12 +301,12 @@ def run_checks(res: ScanResult) -> tuple[list[Finding], dict[str, int]]:
     return f, checked
 
 
-def write_evidence(res: ScanResult, path: Path, account_name: str = "") -> Path:
+def write_evidence(res: ScanResult, path: Path, account_name: str = "", include_checks: bool = True) -> Path:
     from openpyxl import Workbook
     from openpyxl.styles import Alignment, Font, PatternFill
     from openpyxl.utils import get_column_letter
 
-    from .output import _save_workbook, security_title
+    from .output import SECURITY_SHEETS, _cell, _columns, _save_workbook, security_title
 
     def font(**kw):
         kw.setdefault("name", "Calibri")
@@ -320,6 +320,11 @@ def write_evidence(res: ScanResult, path: Path, account_name: str = "") -> Path:
     title = security_title(res, account_name)
 
     wb = Workbook()
+    if not include_checks:
+        wb.remove(wb.active)
+        _add_security_sheets(wb, res, SECURITY_SHEETS, _cell, _columns, font, head)
+        _add_method(wb, res, font)
+        return _save_workbook(wb, res, path, title)
     ws = wb.active
     ws.title = "Control Summary"
     ws.append((title,))
@@ -377,6 +382,36 @@ def write_evidence(res: ScanResult, path: Path, account_name: str = "") -> Path:
     if findings:
         fs.auto_filter.ref = fs.dimensions
 
+    _add_security_sheets(wb, res, SECURITY_SHEETS, _cell, _columns, font, head)
+    _add_method(wb, res, font)
+    return _save_workbook(wb, res, path, title)
+
+
+def _add_security_sheets(wb, res: ScanResult, keys, _cell, _columns, font, head) -> None:
+    """One sheet per security-configuration resource type (moved here from the inventory)."""
+    from openpyxl.utils import get_column_letter
+    titles = {c.key: c.title for c in res.collectors}
+    for key in keys:
+        if key not in res.rows:
+            continue  # not scanned this run
+        rows = res.rows[key]
+        ws = wb.create_sheet(titles.get(key, key)[:31])
+        cols = _columns(rows) or ["Account", "Region", "(no resources found)"]
+        ws.append(cols)
+        for r in rows:
+            ws.append([_cell(r.get(c, "")) for c in cols])
+        for c in range(1, len(cols) + 1):
+            ws.cell(row=1, column=c).font, ws.cell(row=1, column=c).fill = head
+        ws.freeze_panes = "A2"
+        if rows:
+            ws.auto_filter.ref = ws.dimensions
+        for i, name in enumerate(cols, 1):
+            width = max([len(str(name))] + [min(len(str(_cell(r.get(name, "")))), 60) for r in rows[:500]])
+            ws.column_dimensions[get_column_letter(i)].width = max(10, width + 2)
+
+
+def _add_method(wb, res: ScanResult, font) -> None:
+    from openpyxl.styles import Alignment
     ms = wb.create_sheet("Method")
     for line in (
         ("How this evidence was produced",),
@@ -398,4 +433,3 @@ def write_evidence(res: ScanResult, path: Path, account_name: str = "") -> Path:
         ms.cell(row=r, column=2).alignment = Alignment(wrap_text=True, vertical="top")
     ms.column_dimensions["A"].width = 14
     ms.column_dimensions["B"].width = 110
-    return _save_workbook(wb, res, path, title)
