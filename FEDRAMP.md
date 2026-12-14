@@ -9,7 +9,7 @@ What makes that straightforward:
 | Concern | How CloudCensus handles it |
 |---|---|
 | Where it runs | In AWS CloudShell, which AWS lists as in scope for FedRAMP Moderate (US East/West) and FedRAMP High (GovCloud). Nothing is installed and no data leaves AWS. |
-| What it can change | Nothing. It's read-only; see `policies/cloudcensus-readonly.json` (54 Describe/List/Get actions plus `iam:GenerateCredentialReport`). |
+| What it can change | Nothing. It's read-only; see `policies/cloudcensus-readonly.json` (55 Describe/List/Get actions plus `iam:GenerateCredentialReport`). |
 | FIPS 140 endpoints (SC-13) | On by default in GovCloud. Every API call goes to the FIPS endpoint chosen by the AWS SDK's endpoint rules, with **no fallback** to non-FIPS endpoints. Every endpoint contacted is recorded in the audit log. |
 | Integrity (SI-7) | `run.sh` re-hashes every file against `SHA256SUMS` before each run and refuses to run if anything was changed, removed or added. Run `./run.sh verify` to check by hand. |
 | Supply chain (SR-3, SR-4, CM-10) | `sbom.cdx.json` is a CycloneDX 1.5 SBOM: every third-party package with its exact version, licence and the SHA-256 of its PyPI wheel. No packages are downloaded at runtime. |
@@ -22,7 +22,7 @@ What makes that straightforward:
 |---|---|
 | `<name> - AWS Asset Inventory - <Mon YYYY>.xlsx` | CM-8 component inventory, **including installed software per instance** (Software Inventory / Software Summary, from SSM Inventory); supporting evidence for CA-7 continuous monitoring |
 | `... - Integrated Inventory Workbook.xlsx` | **SSP Appendix M (IIW)**, and the monthly ConMon inventory. Use `--iiw-template <path>` to fill your copy of the official FedRAMP template. |
-| `<name> - NIST 800-53 Security Evidence - <Mon YYYY>.xlsx` | Automated configuration evidence mapped to 22 Rev. 5 controls; findings can feed POA&M items. Also holds the security-configuration sheets (Patch Compliance, Security Group Rules, CloudTrail, AWS Config, GuardDuty, Security Hub, KMS). **Delivered separately from the inventory**, never inside the inventory zip. |
+| `<name> - NIST 800-53 Security Evidence - <Mon YYYY>.xlsx` | Automated configuration evidence mapped to 22 Rev. 5 controls; findings can feed POA&M items. Also holds the security-configuration sheets (Patch Compliance, Patch Details, Security Group Rules, CloudTrail, AWS Config, GuardDuty, Security Hub, KMS). **Delivered separately from the inventory**, never inside the inventory zip. |
 | `... - Scan Errors.xlsx` | Shows the inventory's completeness: anything that couldn't be read |
 | `audit.log` | AU-2/AU-3 record of the scan activity |
 

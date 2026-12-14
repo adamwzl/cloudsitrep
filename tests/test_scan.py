@@ -557,3 +557,82 @@ def test_software_and_patch_outputs(tmp_path):
     assert any(r == "i-ccc" and "Never scanned" in i for r, _, i in si2)
     assert any(r == "i-ddd" and "Not managed" in i for r, _, i in si2)
     assert not any(r == "i-aaa" for r, _, _ in si2)
+
+
+def test_instance_links_to_its_software(tmp_path):
+    import datetime as dt
+    from cloudcensus.output import write_all
+    from cloudcensus.registry import select as sel
+    from cloudcensus.runner import ScanResult
+    sw, pc = _software_and_patch_rows()
+    ec2 = [{"Account": "123456789012", "Region": REGION, "InstanceId": i, "Name": n, "State": "running"}
+           for i, n in (("i-aaa", "web1"), ("i-bbb", "db1"), ("i-ccc", "app1"))]
+    res = ScanResult("123456789012", "aws", "arn:aws:iam::123456789012:user/jdoe", [REGION],
+                     started=dt.datetime.now(dt.timezone.utc), finished=dt.datetime.now(dt.timezone.utc),
+                     rows={"ec2_instances": ec2, "software_inventory": sw},
+                     collectors=sel(["ec2_instances", "software_inventory"]))
+    wb = load_workbook(write_all(res, tmp_path, ["xlsx"], "TestSystem")[0])
+    ec2_ws, sw_ws = wb["EC2 Instances"], wb["Software Inventory"]
+    hdr = [c.value for c in ec2_ws[1]]
+    sw_hdr = [c.value for c in sw_ws[1]]
+    for r in range(2, ec2_ws.max_row + 1):
+        iid = ec2_ws.cell(row=r, column=hdr.index("InstanceId") + 1).value
+        cell = ec2_ws.cell(row=r, column=hdr.index("InstalledSoftware") + 1)
+        if iid == "i-ccc":                      # no software -> no link
+            assert cell.hyperlink is None
+            continue
+        target = int(cell.hyperlink.location.split("!A")[1])
+        assert sw_ws.cell(row=target, column=sw_hdr.index("InstanceId") + 1).value == iid
+        # the block is contiguous and the first row links back to the instance
+        block = [sw_ws.cell(row=x, column=sw_hdr.index("InstanceId") + 1).value
+                 for x in range(target, target + int(cell.value.split()[0]))]
+        assert set(block) == {iid}
+        back = sw_ws.cell(row=target, column=sw_hdr.index("InstanceId") + 1).hyperlink.location
+        assert back == f"'EC2 Instances'!A{r}"
+
+
+def test_patch_details_and_links(tmp_path):
+    import datetime as dt
+    from cloudcensus.collectors.software import patch_details
+    from cloudcensus.evidence import write_evidence
+    from cloudcensus.registry import select as sel
+    from cloudcensus.runner import ScanResult
+    t0 = dt.datetime(2026, 12, 1, tzinfo=dt.timezone.utc)
+    pt = lambda title, state, kb="KB1", cls="SecurityUpdates", sev="Important", cve="": {
+        "Title": title, "KBId": kb, "Classification": cls, "Severity": sev, "State": state,
+        "InstalledTime": t0, "CVEIds": cve}
+    ctx = _stubbed_ctx({
+        "ssm": [("describe_instance_information", {"InstanceInformationList": [
+                    {"InstanceId": "i-aaa"}, {"InstanceId": "i-bbb"}]}),
+                ("describe_instance_patches", {"Patches": [
+                    pt("openssl-3.0.7-25", "INSTALLED"), pt("kernel-5.14.0-427", "NOT_APPLICABLE"),
+                    pt("curl-8.5.0-2", "MISSING", cve="CVE-2026-0001,CVE-2026-0002")]}),
+                ("describe_instance_patches", {"Patches": [pt("KB5034439", "FAILED", kb="KB5034439")]})],
+        "ec2": [EC2_NAMES]})
+    rows = [{"Account": "123456789012", "Region": REGION, **r} for r in patch_details(ctx)]
+    aaa = [r for r in rows if r["InstanceId"] == "i-aaa"]
+    assert [r["State"] for r in aaa] == ["Missing", "Installed"]       # needs-attention first; N/A dropped
+    assert aaa[0]["CVEs"].startswith("CVE-2026-0001") and aaa[0]["InstanceName"] == "web1"
+
+    compliance = [{"Account": "123456789012", "Region": REGION, "InstanceId": i, "InstanceName": n,
+                   "PatchStatus": s} for i, n, s in (("i-aaa", "web1", "Non-compliant"),
+                                                      ("i-bbb", "db1", "Non-compliant"),
+                                                      ("i-ccc", "app1", "Never scanned by Patch Manager"))]
+    res = ScanResult("123456789012", "aws", "arn:aws:iam::123456789012:user/jdoe", [REGION],
+                     started=dt.datetime.now(dt.timezone.utc), finished=dt.datetime.now(dt.timezone.utc),
+                     rows={"patch_compliance": compliance, "patch_details": rows},
+                     collectors=sel(["patch_compliance", "patch_details"]))
+    wb = load_workbook(write_evidence(res, tmp_path / "sec.xlsx", "TestSystem"))
+    pc, pd = wb["Patch Compliance"], wb["Patch Details"]
+    hdr, dhdr = [c.value for c in pc[1]], [c.value for c in pd[1]]
+    for r in range(2, pc.max_row + 1):
+        iid = pc.cell(row=r, column=hdr.index("InstanceId") + 1).value
+        cell = pc.cell(row=r, column=hdr.index("PatchDetails") + 1)
+        if iid == "i-ccc":
+            assert cell.hyperlink is None and not cell.value
+            continue
+        target = int(cell.hyperlink.location.split("!A")[1])
+        n = int(cell.value.split()[0])
+        block = {pd.cell(row=x, column=dhdr.index("InstanceId") + 1).value for x in range(target, target + n)}
+        assert block == {iid}
+        assert pd.cell(row=target, column=dhdr.index("InstanceId") + 1).hyperlink.location == f"'Patch Compliance'!A{r}"

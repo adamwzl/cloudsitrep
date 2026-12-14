@@ -94,3 +94,42 @@ def patch_compliance(ctx):
             "PatchGroup": s.get("PatchGroup", ""),
         })
     return rows
+
+
+# Order patches so what needs attention comes first within each instance.
+_STATE_ORDER = {"MISSING": 0, "FAILED": 1, "AVAILABLE_SECURITY_UPDATE": 2, "INSTALLED_PENDING_REBOOT": 3,
+                "INSTALLED_REJECTED": 4, "INSTALLED": 5, "INSTALLED_OTHER": 6}
+_STATE_LABEL = {"MISSING": "Missing", "FAILED": "Failed", "AVAILABLE_SECURITY_UPDATE": "Security update available",
+                "INSTALLED_PENDING_REBOOT": "Installed (reboot pending)", "INSTALLED_REJECTED": "Installed (rejected)",
+                "INSTALLED": "Installed", "INSTALLED_OTHER": "Installed (other)"}
+
+
+@collector("patch_details", "Patch Details", "security", "ssm",
+           actions=["ssm:DescribeInstanceInformation", "ssm:DescribeInstancePatches", "ec2:DescribeInstances"])
+def patch_details(ctx):
+    """Every patch Patch Manager knows about per instance (installed, missing, failed...).
+    NOT_APPLICABLE patches are skipped - they are usually thousands per instance and not installed."""
+    ssm = ctx.client("ssm")
+    managed = [i["InstanceId"] for i in paginate(ssm, "describe_instance_information", "InstanceInformationList")
+               if i.get("InstanceId", "").startswith(("i-", "mi-"))]
+    if not managed:
+        return []
+    names = _instance_names(ctx)
+    rows = []
+    for iid in managed:
+        patches = [p for p in paginate(ssm, "describe_instance_patches", "Patches", InstanceId=iid)
+                   if p.get("State") != "NOT_APPLICABLE"]
+        patches.sort(key=lambda p: (_STATE_ORDER.get(p.get("State"), 9), str(p.get("Title", "")).lower()))
+        for p in patches:
+            rows.append({
+                "InstanceId": iid,
+                "InstanceName": names.get(iid, ""),
+                "State": _STATE_LABEL.get(p.get("State"), p.get("State", "")),
+                "Title": p.get("Title", ""),
+                "KBId": p.get("KBId", ""),
+                "Classification": p.get("Classification", ""),
+                "Severity": p.get("Severity", ""),
+                "CVEs": p.get("CVEIds", ""),
+                "InstalledTime": p.get("InstalledTime", ""),
+            })
+    return rows

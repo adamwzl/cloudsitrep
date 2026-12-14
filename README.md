@@ -60,8 +60,8 @@ Instance-level data comes from **AWS Systems Manager**, so it covers instances w
 
 | Data | Where it appears | What must be enabled in AWS |
 |---|---|---|
-| Installed applications/packages | **Software Inventory** and **Software Summary** sheets (asset inventory), plus an `InstalledSoftware` count per instance on the EC2 sheet | SSM **Inventory** collection: Systems Manager > Inventory > *Setup Inventory* (creates a State Manager association running `AWS-GatherSoftwareInventory`), or a Quick Setup Host Management configuration |
-| Missing/failed patches | **Patch Compliance** sheet and SI-2 findings (security evidence workbook); *Patch Level* column of the IIW | **Patch Manager** scans: a patch policy or scheduled `AWS-RunPatchBaseline` with Operation=Scan (or Install) |
+| Installed applications/packages | **Software Inventory** and **Software Summary** sheets (asset inventory). On the EC2 sheet, each instance's `InstalledSoftware` cell (e.g. "214 packages") **links to that instance's software**, and its first software row links back. | SSM **Inventory** collection: Systems Manager > Inventory > *Setup Inventory* (creates a State Manager association running `AWS-GatherSoftwareInventory`), or a Quick Setup Host Management configuration |
+| Patches per instance | **Patch Compliance** (counts) and **Patch Details** (every installed, missing and failed patch, with KB, severity and CVEs) in the security evidence workbook. Each instance's `PatchDetails` cell (e.g. "125 patches") **links to its patch list**, missing and failed first. Also SI-2 findings and the IIW *Patch Level* column. | **Patch Manager** scans: a patch policy or scheduled `AWS-RunPatchBaseline` with Operation=Scan (or Install) |
 
 The inventory Summary sheet shows coverage, for example "38 of 42 running instances inventoried". Running instances with no inventory are marked *Not collected* on the EC2 sheet, and instances without patch data are listed as SI-2 findings.
 

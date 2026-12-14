@@ -424,10 +424,23 @@ def _add_security_sheets(wb, res: ScanResult, keys, _cell, _columns, font, head)
     """One sheet per security-configuration resource type (moved here from the inventory)."""
     from openpyxl.utils import get_column_letter
     titles = {c.key: c.title for c in res.collectors}
+    prepared = dict(res.rows)
+    if "patch_details" in prepared:
+        # one contiguous block per instance (stable sort keeps Missing/Failed first within it)
+        prepared["patch_details"] = sorted(
+            prepared["patch_details"],
+            key=lambda r: ((r.get("InstanceName") or "~").lower(), r.get("InstanceId", "")))
+        if "patch_compliance" in prepared:
+            per: dict[str, int] = {}
+            for r in prepared["patch_details"]:
+                per[r["InstanceId"]] = per.get(r["InstanceId"], 0) + 1
+            prepared["patch_compliance"] = [
+                {**r, "PatchDetails": f"{per[r['InstanceId']]} patches" if per.get(r["InstanceId"]) else ""}
+                for r in prepared["patch_compliance"]]
     for key in keys:
-        if key not in res.rows:
+        if key not in prepared:
             continue  # not scanned this run
-        rows = res.rows[key]
+        rows = prepared[key]
         ws = wb.create_sheet(titles.get(key, key)[:31])
         cols = _columns(rows) or ["Account", "Region", "(no resources found)"]
         ws.append(cols)
@@ -441,6 +454,10 @@ def _add_security_sheets(wb, res: ScanResult, keys, _cell, _columns, font, head)
         for i, name in enumerate(cols, 1):
             width = max([len(str(name))] + [min(len(str(_cell(r.get(name, "")))), 60) for r in rows[:500]])
             ws.column_dimensions[get_column_letter(i)].width = max(10, width + 2)
+    from openpyxl.styles import Font
+    from .output import link_blocks
+    link_blocks(wb, titles.get("patch_compliance", "Patch Compliance"), titles.get("patch_details", "Patch Details"),
+                Font(name="Calibri", size=11, color="0563C1", underline="single"), link_header="PatchDetails")
 
 
 def _add_method(wb, res: ScanResult, font) -> None:

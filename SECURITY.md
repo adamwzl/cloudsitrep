@@ -4,7 +4,7 @@ Reviewed 2026-12-14 (CloudCensus code, `run.sh`, and every bundled third-party p
 
 ## What CloudCensus can and cannot do
 
-- **Read-only in AWS.** The IAM policy has 55 actions. All but one are `Describe*`, `List*` or `Get*`. The exception, `iam:GenerateCredentialReport`, asks IAM to build its standard credentials report and doesn't change any configuration. It's included in AWS's own `SecurityAudit` policy. There are no create, put, update, delete, attach, tag, start, stop or invoke calls (checked by scanning the source code). `policies/cloudcensus-readonly.json` lists exactly these actions, so a role using it physically can't change anything.
+- **Read-only in AWS.** The IAM policy has 56 actions. All but one are `Describe*`, `List*` or `Get*`. The exception, `iam:GenerateCredentialReport`, asks IAM to build its standard credentials report and doesn't change any configuration. It's included in AWS's own `SecurityAudit` policy. There are no create, put, update, delete, attach, tag, start, stop or invoke calls (checked by scanning the source code). `policies/cloudcensus-readonly.json` lists exactly these actions, so a role using it physically can't change anything.
 - **No secrets collected.** It doesn't read Lambda environment variables, EC2 user data, Secrets Manager or SSM parameter values, or access key secrets. It doesn't print or store credentials.
 - **No outbound traffic except AWS APIs**, over TLS with certificate verification on (boto3's default; it's never turned off).
 - **No shell execution, `eval`, `exec` or pickle**, and no downloads or installs at runtime.

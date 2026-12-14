@@ -236,7 +236,7 @@ def write_xlsx(res: ScanResult, path: Path, account_name: str = "") -> Path:
         ws.append((title, group_label.get(group, group), count))
         r = ws.max_row
         if count:
-            ws.cell(row=r, column=1).hyperlink = f"#'{sheet_for[col.key]}'!A1"
+            internal_link(ws.cell(row=r, column=1), sheet_for[col.key])
             ws.cell(row=r, column=1).font = link_font
         else:
             for c in range(1, 4):
@@ -282,7 +282,8 @@ def write_xlsx(res: ScanResult, path: Path, account_name: str = "") -> Path:
                     cell.fill = warn
         if os_link_row:
             cell = ws.cell(row=os_link_row, column=2)
-            cell.hyperlink, cell.font = "#'OS Summary'!A1", link_font
+            internal_link(cell, "OS Summary")
+            cell.font = link_font
 
     # Software summary (distinct software, how many instances have it)
     sw = software_summary(res)
@@ -297,7 +298,8 @@ def write_xlsx(res: ScanResult, path: Path, account_name: str = "") -> Path:
         autosize(sh, sw, cols)
         if sw_link_row:
             cell = ws.cell(row=sw_link_row, column=2)
-            cell.hyperlink, cell.font = "#'Software Summary'!A1", link_font
+            internal_link(cell, "Software Summary")
+            cell.font = link_font
 
     # One sheet per collector
     for col in res.collectors:
@@ -312,7 +314,41 @@ def write_xlsx(res: ScanResult, path: Path, account_name: str = "") -> Path:
             sh.auto_filter.ref = sh.dimensions
         autosize(sh, rows, cols)
 
+    if "ec2_instances" in sheet_for and "software_inventory" in sheet_for:
+        link_blocks(wb, sheet_for["ec2_instances"], sheet_for["software_inventory"], link_font)
     return _save_workbook(wb, res, path, report_title(res, account_name))
+
+
+def internal_link(cell, sheet: str, row: int = 1) -> None:
+    """A real in-workbook hyperlink (location), not an external '#...' target."""
+    from openpyxl.worksheet.hyperlink import Hyperlink
+    cell.hyperlink = Hyperlink(ref=cell.coordinate, location=f"'{sheet}'!A{row}")
+
+
+def link_blocks(wb, src: str, dst: str, link_font, id_header: str = "InstanceId",
+                link_header: str = "InstalledSoftware") -> None:
+    """For each row of sheet `src`, turn its `link_header` cell into a link to the first row of
+    that instance's (contiguous) block on sheet `dst`; that first row links back."""
+    if src not in wb.sheetnames or dst not in wb.sheetnames:
+        return
+    s_ws, d_ws = wb[src], wb[dst]
+    s_hdr, d_hdr = [c.value for c in s_ws[1]], [c.value for c in d_ws[1]]
+    if id_header not in s_hdr or link_header not in s_hdr or id_header not in d_hdr:
+        return
+    d_id = d_hdr.index(id_header) + 1
+    first_row: dict[str, int] = {}
+    for r in range(2, d_ws.max_row + 1):
+        first_row.setdefault(d_ws.cell(row=r, column=d_id).value, r)
+    s_id, s_link = s_hdr.index(id_header) + 1, s_hdr.index(link_header) + 1
+    for r in range(2, s_ws.max_row + 1):
+        iid = s_ws.cell(row=r, column=s_id).value
+        if iid in first_row:
+            cell = s_ws.cell(row=r, column=s_link)
+            internal_link(cell, dst, first_row[iid])
+            cell.font = link_font
+            back = d_ws.cell(row=first_row[iid], column=d_id)
+            internal_link(back, src, r)
+            back.font = link_font
 
 
 def _save_workbook(wb, res: ScanResult, path: Path, title: str, neutralise: bool = True) -> Path:
@@ -432,7 +468,7 @@ def write_json(res: ScanResult, path: Path) -> Path:
 NOT_RESOURCES = ("software_inventory",)
 
 # Security-configuration sheets: delivered in the security evidence workbook, never in the inventory.
-SECURITY_SHEETS = ("patch_compliance", "security_group_rules", "cloudtrail_trails", "config_recorders",
+SECURITY_SHEETS = ("patch_compliance", "patch_details", "security_group_rules", "cloudtrail_trails", "config_recorders",
                    "guardduty_detectors", "securityhub", "kms_keys")
 
 
@@ -442,6 +478,13 @@ def split_inventory(res: ScanResult) -> tuple[ScanResult, list]:
     inv_cols = [c for c in res.collectors if c.key not in SECURITY_SHEETS]
     sec_cols = [c for c in res.collectors if c.key in SECURITY_SHEETS]
     rows = {k: v for k, v in res.rows.items() if k not in SECURITY_SHEETS}
+    if "software_inventory" in rows:
+        # Group each instance's software together (by instance name, then ID), A-Z within it,
+        # so the EC2 sheet can link straight to one instance's block.
+        rows["software_inventory"] = sorted(
+            rows["software_inventory"],
+            key=lambda r: ((r.get("InstanceName") or "~").lower(), r.get("InstanceId", ""),
+                           str(r.get("Software", "")).lower(), str(r.get("Version", ""))))
     if "software_inventory" in rows and "ec2_instances" in rows:
         # Per-instance software coverage on the EC2 sheet (copies - the scan result is untouched)
         per: dict[str, int] = {}

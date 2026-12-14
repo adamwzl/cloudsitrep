@@ -58,6 +58,7 @@
         "securityhub:GetEnabledStandards",
         "ssm:DescribeInstanceInformation",
         "ssm:DescribeInstancePatchStates",
+        "ssm:DescribeInstancePatches",
         "ssm:GetInventory",
         "sts:GetCallerIdentity"
       ],
