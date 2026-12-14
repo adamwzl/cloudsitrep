@@ -306,7 +306,7 @@ def write_evidence(res: ScanResult, path: Path, account_name: str = "") -> Path:
     from openpyxl.styles import Alignment, Font, PatternFill
     from openpyxl.utils import get_column_letter
 
-    from .output import _save_workbook, report_title
+    from .output import _save_workbook, security_title
 
     def font(**kw):
         kw.setdefault("name", "Calibri")
@@ -317,7 +317,7 @@ def write_evidence(res: ScanResult, path: Path, account_name: str = "") -> Path:
     sev_fill = {"High": "F8CBAD", "Moderate": "FFE699", "Low": "DDEBF7"}
     findings, checked = run_checks(res)
     ran = set(res.rows)
-    title = f"{report_title(res, account_name)} - NIST 800-53 Evidence"
+    title = security_title(res, account_name)
 
     wb = Workbook()
     ws = wb.active

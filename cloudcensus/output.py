@@ -82,6 +82,14 @@ def report_title(res: ScanResult, account_name: str = "") -> str:
     return f"{name} - AWS Asset Inventory - {month}" if name else f"AWS Asset Inventory - {month}"
 
 
+def security_title(res: ScanResult, account_name: str = "") -> str:
+    """Title of the security evidence workbook - deliberately distinct from the inventory report."""
+    month = res.started.strftime("%b %Y")
+    name = account_name.strip()
+    return (f"{name} - NIST 800-53 Security Evidence - {month}" if name
+            else f"NIST 800-53 Security Evidence - {month}")
+
+
 def caller_name(arn: str) -> str:
     """Person/role behind the credentials: user/jdoe -> jdoe, assumed-role/Role/jdoe -> jdoe."""
     tail = arn.split(":", 5)[-1] if arn else ""
@@ -406,8 +414,8 @@ def write_all(res: ScanResult, out_dir: Path, formats: list[str], account_name: 
                                  account_name, iiw_template))
     if evidence:
         from .evidence import write_evidence
-        written.append(write_evidence(res, _unique(out_dir / f"{base} - NIST 800-53 Evidence.xlsx"),
-                                      account_name))
+        written.append(write_evidence(
+            res, _unique(out_dir / f"{safe_filename(security_title(res, account_name))}.xlsx"), account_name))
     if res.errors:  # kept out of the report itself; written as its own workbook
         written.append(write_errors_xlsx(res, _unique(out_dir / f"{base} - Scan Errors.xlsx"), account_name))
     return written

@@ -87,7 +87,7 @@ def test_cli_scan_subset(tmp_path, capsys):
     out = outs[0]
     assert out.endswith(".xlsx") and os.path.exists(out)
     assert any("Integrated Inventory Workbook" in o for o in outs)
-    assert any("NIST 800-53 Evidence" in o for o in outs)
+    assert any("NIST 800-53 Security Evidence" in o and "Asset Inventory" not in o for o in outs)
     wb = load_workbook(out)
     assert "IAM Users" in wb.sheetnames and "KMS Customer-Managed Keys" not in wb.sheetnames
 

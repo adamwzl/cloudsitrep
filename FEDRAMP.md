@@ -22,7 +22,7 @@ What makes that straightforward:
 |---|---|
 | `<name> - AWS Asset Inventory - <Mon YYYY>.xlsx` | CM-8 component inventory; supporting evidence for CA-7 continuous monitoring |
 | `... - Integrated Inventory Workbook.xlsx` | **SSP Appendix M (IIW)**, and the monthly ConMon inventory. Use `--iiw-template <path>` to fill your copy of the official FedRAMP template. |
-| `... - NIST 800-53 Evidence.xlsx` | Automated configuration evidence mapped to 21 Rev. 5 controls; findings can feed POA&M items |
+| `<name> - NIST 800-53 Security Evidence - <Mon YYYY>.xlsx` | Automated configuration evidence mapped to 21 Rev. 5 controls; findings can feed POA&M items. **Delivered separately from the inventory**, never inside the inventory zip. |
 | `... - Scan Errors.xlsx` | Shows the inventory's completeness: anything that couldn't be read |
 | `audit.log` | AU-2/AU-3 record of the scan activity |
 
