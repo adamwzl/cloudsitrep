@@ -57,6 +57,13 @@ def os_summary(res: ScanResult) -> list[dict]:
     return sorted(counts.values(), key=lambda c: (-c["Total"], c["OS"]))
 
 
+def report_title(res: ScanResult, account_name: str = "") -> str:
+    """e.g. "PROD-GOV - AWS Asset Inventory - Dec 2026" (friendly name omitted if not given)."""
+    month = res.started.strftime("%b %Y")
+    name = account_name.strip()
+    return f"{name} - AWS Asset Inventory - {month}" if name else f"AWS Asset Inventory - {month}"
+
+
 def base_name(res: ScanResult) -> str:
     return f"cloudcensus_{res.account}_{res.started.strftime('%Y%m%dT%H%M%SZ')}"
 
@@ -108,7 +115,7 @@ def write_xlsx(res: ScanResult, path: Path, account_name: str = "") -> Path:
 
     total = sum(len(v) for v in res.rows.values())
     n_err = sum(e["Severity"] == "error" for e in res.errors)
-    ws.append(("CloudCensus inventory report",))
+    ws.append((report_title(res, account_name),))
     ws.cell(row=1, column=1).font = Font(bold=True, size=14)
     ws.append(())
     meta = [

@@ -172,3 +172,14 @@ def test_ssm_beats_ami():
                     "PingStatus": "Online"},
                    {"Name": "Windows_Server-2016-English-Full-Base-2020.01.01"})
     assert row["OS"] == "Windows Server 2022" and row["OSSource"] == "SSM agent" and row["SSMAgent"] == "Online"
+
+
+@mock_aws
+def test_report_title(tmp_path):
+    from cloudcensus.output import write_xlsx
+    res = run_scan(AwsContext(), select(["vpcs"]), [REGION], quiet=True)
+    month = res.started.strftime("%b %Y")
+    wb = load_workbook(write_xlsx(res, tmp_path / "a.xlsx", "TestSystem"))
+    assert wb["Summary"]["A1"].value == f"<System name> - AWS Asset Inventory - {month}"
+    wb = load_workbook(write_xlsx(res, tmp_path / "b.xlsx", ""))
+    assert wb["Summary"]["A1"].value == f"AWS Asset Inventory - {month}"
