@@ -57,6 +57,8 @@
         "securityhub:DescribeHub",
         "securityhub:GetEnabledStandards",
         "ssm:DescribeInstanceInformation",
+        "ssm:DescribeInstancePatchStates",
+        "ssm:GetInventory",
         "sts:GetCallerIdentity"
       ],
       "Resource": "*"

@@ -10,9 +10,9 @@ from dataclasses import dataclass, field
 from typing import Callable
 
 GROUPS: dict[str, str] = {
-    "core": "Core infrastructure (EC2, EBS, VPC, ELB, RDS, S3)",
+    "core": "Core infrastructure (EC2, EBS, VPC, ELB, RDS, S3, installed software)",
     "iam": "IAM & identity",
-    "security": "Security & compliance (CloudTrail, Config, GuardDuty, Security Hub, KMS) - security workbook",
+    "security": "Security & compliance (CloudTrail, Config, GuardDuty, Security Hub, KMS, patching) - security workbook",
     "stack": "Platform services (OpenSearch, EKS, Lambda, Route 53, ACM)",
 }
 
@@ -47,7 +47,7 @@ def collector(key: str, title: str, group: str, service: str, *, is_global: bool
 
 def load_all() -> dict[str, Collector]:
     """Import every collector module so they register themselves."""
-    from .collectors import compute, network, storage, database, iam, security, platform  # noqa: F401
+    from .collectors import compute, network, storage, database, iam, security, platform, software  # noqa: F401
     return COLLECTORS
 
 

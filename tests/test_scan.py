@@ -435,3 +435,125 @@ def test_security_sheets_only_in_security_workbook(tmp_path):
     p2 = write_all(res, tmp_path / "noev", ["xlsx"], "TestSystem", evidence=False)
     sec2 = load_workbook([p for p in p2 if "Security Evidence" in p.name][0])
     assert "Control Summary" not in sec2.sheetnames and sec_titles <= set(sec2.sheetnames)
+
+
+def _stubbed_ctx(responses):
+    """A collector context whose clients replay canned AWS responses (SSM APIs aren't in moto)."""
+    import datetime as dt
+    import botocore.session
+    from botocore.stub import Stubber
+    sess = botocore.session.get_session()
+    clients = {}
+    for svc, calls in responses.items():
+        c = sess.create_client(svc, region_name=REGION, aws_access_key_id="t", aws_secret_access_key="t")
+        st = Stubber(c)
+        for op, resp in calls:
+            st.add_response(op, resp)
+        st.activate()
+        clients[svc] = c
+
+    class Ctx:
+        region = REGION
+        account = "123456789012"
+        partition = "aws"
+
+        def client(self, service, region=None):
+            return clients[service]
+    return Ctx()
+
+
+EC2_NAMES = ("describe_instances", {"Reservations": [{"Instances": [
+    {"InstanceId": "i-aaa", "Tags": [{"Key": "Name", "Value": "web1"}]},
+    {"InstanceId": "i-bbb", "Tags": [{"Key": "Name", "Value": "db1"}]},
+    {"InstanceId": "i-ccc", "Tags": [{"Key": "Name", "Value": "app1"}]}]}]})
+
+
+def _software_and_patch_rows():
+    import datetime as dt
+    from cloudcensus.collectors.software import patch_compliance, software_inventory
+    app = lambda n, v, p="Red Hat, Inc.": {"Name": n, "Version": v, "Publisher": p, "Architecture": "x86_64"}
+    sw_ctx = _stubbed_ctx({
+        "ssm": [("get_inventory", {"Entities": [
+            {"Id": "i-aaa", "Data": {"AWS:Application": {"TypeName": "AWS:Application", "SchemaVersion": "1.1",
+                                                          "CaptureTime": "2026-12-10T00:00:00Z",
+                                                          "Content": [app("openssl", "3.0.7"), app("nginx", "1.24.0")]}}},
+            {"Id": "i-bbb", "Data": {"AWS:Application": {"TypeName": "AWS:Application", "SchemaVersion": "1.1",
+                                                          "CaptureTime": "2026-12-10T00:00:00Z",
+                                                          "Content": [app("openssl", "3.0.7"),
+                                                                      app("=HYPERLINK(1)", "1")]}}},
+            {"Id": "i-ccc", "Data": {}}]})],
+        "ec2": [EC2_NAMES]})
+    now = dt.datetime.now(dt.timezone.utc)
+    pc_ctx = _stubbed_ctx({
+        "ssm": [("describe_instance_information", {"InstanceInformationList": [
+                    {"InstanceId": "i-aaa"}, {"InstanceId": "i-bbb"}, {"InstanceId": "i-ccc"}]}),
+                ("describe_instance_patch_states", {"InstancePatchStates": [
+                    {"InstanceId": "i-aaa", "PatchGroup": "default", "BaselineId": "pb-0123456789abcdef0", "OperationStartTime": now,
+                     "OperationEndTime": now, "Operation": "Scan", "MissingCount": 0, "FailedCount": 0,
+                     "InstalledCount": 120},
+                    {"InstanceId": "i-bbb", "PatchGroup": "default", "BaselineId": "pb-0123456789abcdef0", "OperationStartTime": now,
+                     "OperationEndTime": now, "Operation": "Install", "MissingCount": 5, "FailedCount": 1,
+                     "CriticalNonCompliantCount": 2, "SecurityNonCompliantCount": 1, "InstalledCount": 80}]})],
+        "ec2": [EC2_NAMES]})
+    tag = lambda rows: [{"Account": "123456789012", "Region": REGION, **r} for r in rows]
+    return tag(software_inventory(sw_ctx)), tag(patch_compliance(pc_ctx))
+
+
+def test_software_and_patch_collectors():
+    sw, pc = _software_and_patch_rows()
+    assert len(sw) == 4 and {r["InstanceName"] for r in sw} == {"web1", "db1"}
+    assert {(r["Software"], r["Version"]) for r in sw} >= {("openssl", "3.0.7"), ("nginx", "1.24.0")}
+    by = {r["InstanceId"]: r for r in pc}
+    assert by["i-aaa"]["PatchStatus"] == "Compliant"
+    assert by["i-bbb"]["PatchStatus"] == "Non-compliant" and by["i-bbb"]["MissingCount"] == 5
+    assert by["i-ccc"]["PatchStatus"] == "Never scanned by Patch Manager"
+
+
+def test_software_and_patch_outputs(tmp_path):
+    import datetime as dt
+    from cloudcensus.evidence import run_checks
+    from cloudcensus.output import write_all
+    from cloudcensus.registry import select as sel
+    from cloudcensus.runner import ScanResult
+    sw, pc = _software_and_patch_rows()
+    ec2 = [{"Account": "123456789012", "Region": REGION, "InstanceId": i, "Name": n, "State": "running",
+            "OS": "RHEL 8", "OSVersion": "8.6", "InstanceType": "t3.micro", "IMDSv2Required": True}
+           for i, n in (("i-aaa", "web1"), ("i-bbb", "db1"), ("i-ccc", "app1"), ("i-ddd", "nossm"))]
+    res = ScanResult("123456789012", "aws", "arn:aws:iam::123456789012:user/jdoe", [REGION],
+                     started=dt.datetime.now(dt.timezone.utc), finished=dt.datetime.now(dt.timezone.utc),
+                     rows={"ec2_instances": ec2, "software_inventory": sw, "patch_compliance": pc},
+                     collectors=sel(["ec2_instances", "software_inventory", "patch_compliance"]))
+    inv_x, inv_csv, iiw_x, sec_x = write_all(res, tmp_path, ["xlsx", "csv"], "TestSystem", iiw=True, evidence=True)
+
+    inv = load_workbook(inv_x)
+    assert {"Software Summary", "Software Inventory"} <= set(inv.sheetnames)
+    assert "Patch Compliance" not in inv.sheetnames
+    summ = [[c.value for c in r] for r in inv["Software Summary"].iter_rows()]
+    openssl = next(r for r in summ if r[0] == "openssl")
+    assert openssl[3] == 2  # on two instances
+    assert inv["Software Inventory"].cell(row=1, column=1).value == "Account"
+    assert all(c.data_type != "f" for row in inv["Software Inventory"].iter_rows() for c in row)
+    ec2_hdr = [c.value for c in inv["EC2 Instances"][1]]
+    col = ec2_hdr.index("InstalledSoftware")
+    vals = {r[ec2_hdr.index("InstanceId")].value: r[col].value for r in inv["EC2 Instances"].iter_rows(min_row=2)}
+    assert vals["i-aaa"] == "2 packages" and vals["i-ddd"].startswith("Not collected")
+    summary_text = " ".join(str(c.value) for r in inv["Summary"].iter_rows() for c in r if c.value)
+    assert "2 of 4 running instances inventoried" in summary_text
+    meta = {r[0].value: r[1].value for r in inv["Summary"].iter_rows(max_row=10) if r[0].value}
+    assert meta["Total resources"] == 4  # instances only - packages are not counted as resources
+    assert (inv_csv / "Software Summary.csv").exists() and not (inv_csv / "Patch Compliance.csv").exists()
+
+    sec = load_workbook(sec_x)
+    assert "Patch Compliance" in sec.sheetnames
+
+    iiw = load_workbook(iiw_x)["Inventory"]
+    hdr = [c.value for c in iiw[1]]
+    pl = {r[0].value: r[hdr.index("Patch Level")].value for r in iiw.iter_rows(min_row=2)}
+    assert pl["i-aaa"].startswith("Compliant: 0 missing") and "5 missing" in pl["i-bbb"]
+
+    findings, _ = run_checks(res)
+    si2 = {(f.resource, f.severity, f.issue) for f in findings if f.control == "SI-2"}
+    assert ("i-bbb", "High", "5 missing patches (3 critical/security)") in si2
+    assert any(r == "i-ccc" and "Never scanned" in i for r, _, i in si2)
+    assert any(r == "i-ddd" and "Not managed" in i for r, _, i in si2)
+    assert not any(r == "i-aaa" for r, _, _ in si2)

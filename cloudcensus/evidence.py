@@ -16,6 +16,7 @@ from .util import days_since
 INACTIVE_DAYS = 90      # AC-2(3) disable inactive accounts (org-defined)
 KEY_AGE_DAYS = 90       # IA-5 authenticator refresh (org-defined)
 CERT_WARN_DAYS = 30     # SC-17 certificate expiry warning
+STALE_PATCH_DAYS = 35   # SI-2 patch scan data older than a monthly cycle
 ADMIN_PORTS_OK_PUBLIC = {"80", "443"}
 
 CONTROLS = {
@@ -39,6 +40,7 @@ CONTROLS = {
     "SC-13": "Cryptographic Protection",
     "SC-17": "Public Key Infrastructure Certificates",
     "SC-28": "Protection of Information at Rest",
+    "SI-2": "Flaw Remediation",
     "SI-4": "System Monitoring",
 }
 
@@ -56,6 +58,7 @@ CONTROL_SOURCES = {
     "SC-17": ["acm_certificates"],
     "SC-28": ["ebs_volumes", "ebs_snapshots", "rds_instances", "rds_clusters", "s3_buckets",
               "opensearch_domains", "eks_clusters"],
+    "SI-2": ["patch_compliance"],
     "SI-4": ["guardduty_detectors"],
 }
 
@@ -206,6 +209,36 @@ def run_checks(res: ScanResult) -> tuple[list[Finding], dict[str, int]]:
             if (d.get("BackupRetentionDays") or 0) == 0:
                 add("CP-9", "High", "RDS", rid, d.get("Region"), "Automated backups are disabled",
                     "Set a backup retention period that meets your CP-9 parameters.")
+
+    # ---- Flaw remediation (Patch Manager) ------------------------------------------------------
+    if "patch_compliance" in R:
+        patched = {p["InstanceId"] for p in R["patch_compliance"]}
+        for i in R.get("ec2_instances", []):
+            if i.get("State") == "running" and i["InstanceId"] not in patched:
+                count("SI-2", 1)
+                add("SI-2", "Moderate", "EC2 Instance", i["InstanceId"], i.get("Region"),
+                    "Not managed by Systems Manager - patch state unknown",
+                    "Install/register the SSM agent and include the instance in Patch Manager scans.")
+        for p in R["patch_compliance"]:
+            count("SI-2", 1)
+            iid, reg = p["InstanceId"], p.get("Region")
+            if not p.get("LastOperation"):
+                add("SI-2", "Moderate", "EC2 Instance", iid, reg, "Never scanned by Patch Manager",
+                    "Run AWS-RunPatchBaseline (Scan) on a schedule, e.g. via a patch policy.")
+                continue
+            crit = (p.get("CriticalNonCompliant") or 0) + (p.get("SecurityNonCompliant") or 0)
+            if p.get("MissingCount"):
+                add("SI-2", "High" if crit else "Moderate", "EC2 Instance", iid, reg,
+                    f"{p['MissingCount']} missing patches"
+                    + (f" ({crit} critical/security)" if crit else ""),
+                    "Install missing patches within your SI-2 remediation timeframes or record a POA&M item.")
+            if p.get("FailedCount"):
+                add("SI-2", "Moderate", "EC2 Instance", iid, reg, f"{p['FailedCount']} patches failed to install",
+                    "Investigate the failed installation and re-run patching.")
+            age = days_since(p.get("LastOperationEnd"))
+            if age is not None and age > STALE_PATCH_DAYS:
+                add("SI-2", "Low", "EC2 Instance", iid, reg, f"Last Patch Manager scan was {age} days ago",
+                    "Scan at least monthly so ConMon data is current.")
 
     # ---- Boundary protection ---------------------------------------------------------------------
     for r in R.get("security_group_rules", []):

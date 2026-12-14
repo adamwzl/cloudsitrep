@@ -187,7 +187,8 @@ def write_xlsx(res: ScanResult, path: Path, account_name: str = "") -> Path:
             cell = ws.cell(row=ws.max_row, column=c)
             cell.font, cell.fill = head_font, head_fill
 
-    total = sum(len(v) for v in res.rows.values())
+    # Installed packages are attributes of instances, not resources: keep them out of the totals
+    total = sum(len(v) for k, v in res.rows.items() if k not in NOT_RESOURCES)
     ws.append((report_title(res, account_name),))
     ws.cell(row=1, column=1).font = Font(bold=True, size=14)
     ws.append(())
@@ -202,14 +203,24 @@ def write_xlsx(res: ScanResult, path: Path, account_name: str = "") -> Path:
         ws.append((label, value))
         ws.cell(row=ws.max_row, column=1).font = Font(bold=True)
         ws.cell(row=ws.max_row, column=2).alignment = left
-    os_link_row = None
+    os_link_row = sw_link_row = None
     if res.rows.get("ec2_instances"):
         ws.append(("Operating systems", "OS Summary ->"))
         ws.cell(row=ws.max_row, column=1).font = Font(bold=True)
         os_link_row = ws.max_row
+    if "software_inventory" in res.rows:
+        running = [r for r in res.rows.get("ec2_instances", []) if r.get("State") == "running"]
+        with_sw = {r["InstanceId"] for r in res.rows["software_inventory"]}
+        covered = sum(r["InstanceId"] in with_sw for r in running)
+        ws.append(("Installed software", f"{covered} of {len(running)} running instances inventoried"))
+        ws.cell(row=ws.max_row, column=1).font = Font(bold=True)
+        ws.cell(row=ws.max_row, column=2).alignment = left
+        if res.rows["software_inventory"]:
+            ws.append(("", "Software Summary ->"))
+            sw_link_row = ws.max_row
     ws.append(())
 
-    used_titles = {"Summary", "OS Summary"}
+    used_titles = {"Summary", "OS Summary", "Software Summary"}
     sheet_for: dict[str, str] = {}
     for col in res.collectors:
         title = re.sub(r"\s+", " ", re.sub(r"[\[\]:*?/\\]", " ", col.title)).strip()[:31]
@@ -234,7 +245,9 @@ def write_xlsx(res: ScanResult, path: Path, account_name: str = "") -> Path:
 
     # Resources per region, busiest first; empty regions listed last in grey.
     per_region = {r: 0 for r in res.regions}
-    for rows in res.rows.values():
+    for key, rows in res.rows.items():
+        if key in NOT_RESOURCES:
+            continue
         for row in rows:
             reg = row.get("Region", "")
             per_region[reg] = per_region.get(reg, 0) + 1
@@ -270,6 +283,21 @@ def write_xlsx(res: ScanResult, path: Path, account_name: str = "") -> Path:
         if os_link_row:
             cell = ws.cell(row=os_link_row, column=2)
             cell.hyperlink, cell.font = "#'OS Summary'!A1", link_font
+
+    # Software summary (distinct software, how many instances have it)
+    sw = software_summary(res)
+    if sw:
+        sh = wb.create_sheet("Software Summary", 2 if summary else 1)
+        cols = list(sw[0])
+        sh.append(cols)
+        for r in sw:
+            sh.append([r[c] for c in cols])
+        style_header(sh, len(cols))
+        sh.auto_filter.ref = sh.dimensions
+        autosize(sh, sw, cols)
+        if sw_link_row:
+            cell = ws.cell(row=sw_link_row, column=2)
+            cell.hyperlink, cell.font = "#'Software Summary'!A1", link_font
 
     # One sheet per collector
     for col in res.collectors:
@@ -372,6 +400,12 @@ def write_csv(res: ScanResult, directory: Path) -> Path:
             w = csv.DictWriter(fh, fieldnames=list(summary[0]))
             w.writeheader()
             w.writerows({k: _csv_safe(v) for k, v in r.items()} for r in summary)
+    sw = software_summary(res)
+    if sw:
+        with open(directory / "Software Summary.csv", "w", newline="", encoding="utf-8") as fh:
+            w = csv.DictWriter(fh, fieldnames=list(sw[0]))
+            w.writeheader()
+            w.writerows({k: _csv_safe(v) for k, v in r.items()} for r in sw)
     return directory
 
 
@@ -395,9 +429,11 @@ def write_json(res: ScanResult, path: Path) -> Path:
     return path
 
 
+NOT_RESOURCES = ("software_inventory",)
+
 # Security-configuration sheets: delivered in the security evidence workbook, never in the inventory.
-SECURITY_SHEETS = ("security_group_rules", "cloudtrail_trails", "config_recorders", "guardduty_detectors",
-                   "securityhub", "kms_keys")
+SECURITY_SHEETS = ("patch_compliance", "security_group_rules", "cloudtrail_trails", "config_recorders",
+                   "guardduty_detectors", "securityhub", "kms_keys")
 
 
 def split_inventory(res: ScanResult) -> tuple[ScanResult, list]:
@@ -405,9 +441,32 @@ def split_inventory(res: ScanResult) -> tuple[ScanResult, list]:
     from dataclasses import replace
     inv_cols = [c for c in res.collectors if c.key not in SECURITY_SHEETS]
     sec_cols = [c for c in res.collectors if c.key in SECURITY_SHEETS]
-    inv = replace(res, collectors=inv_cols,
-                  rows={k: v for k, v in res.rows.items() if k not in SECURITY_SHEETS})
+    rows = {k: v for k, v in res.rows.items() if k not in SECURITY_SHEETS}
+    if "software_inventory" in rows and "ec2_instances" in rows:
+        # Per-instance software coverage on the EC2 sheet (copies - the scan result is untouched)
+        per: dict[str, int] = {}
+        for r in rows["software_inventory"]:
+            per[r["InstanceId"]] = per.get(r["InstanceId"], 0) + 1
+        rows["ec2_instances"] = [
+            {**r, "InstalledSoftware": f"{per[r['InstanceId']]} packages" if per.get(r["InstanceId"])
+             else ("Not collected (SSM Inventory)" if r.get("State") == "running" else "")}
+            for r in rows["ec2_instances"]]
+    inv = replace(res, collectors=inv_cols, rows=rows)
     return inv, sec_cols
+
+
+def software_summary(res: ScanResult) -> list[dict]:
+    """Distinct software name/version/publisher with the number of instances it is installed on."""
+    groups: dict[tuple, set] = {}
+    for r in res.rows.get("software_inventory", []):
+        key = (r.get("Software", ""), r.get("Version", ""), r.get("Publisher", ""))
+        groups.setdefault(key, set()).add(r.get("InstanceId", ""))
+    out = []
+    for (name, ver, pub), ids in sorted(groups.items(), key=lambda kv: (kv[0][0].lower(), kv[0][1])):
+        ids_sorted = sorted(ids)
+        out.append({"Software": name, "Version": ver, "Publisher": pub, "Instances": len(ids_sorted),
+                    "InstanceIds": ", ".join(ids_sorted[:25]) + (" ..." if len(ids_sorted) > 25 else "")})
+    return out
 
 
 def write_all(res: ScanResult, out_dir: Path, formats: list[str], account_name: str = "",
@@ -426,7 +485,7 @@ def write_all(res: ScanResult, out_dir: Path, formats: list[str], account_name: 
             raise ValueError(f"unknown format {fmt!r}; choose from {', '.join(FORMATS)}")
     if iiw or iiw_template:
         from .iiw import write_iiw
-        written.append(write_iiw(inv, _unique(out_dir / f"{base} - Integrated Inventory Workbook.xlsx"),
+        written.append(write_iiw(res, _unique(out_dir / f"{base} - Integrated Inventory Workbook.xlsx"),
                                  account_name, iiw_template))
     if evidence or sec_cols:
         # Written whenever security data was collected, so it is never lost; the control

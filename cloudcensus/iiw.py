@@ -123,6 +123,18 @@ def _vendor(engine: str) -> str:
 def build_rows(res: ScanResult) -> list[dict]:
     rows: list[dict] = []
     R = res.rows
+    patches = {p["InstanceId"]: p for p in R.get("patch_compliance", [])}
+
+    def patch_level(iid: str) -> str:
+        p = patches.get(iid)
+        if not p:
+            return ""
+        if not p.get("LastOperation"):
+            return p.get("PatchStatus", "")
+        end = p.get("LastOperationEnd")
+        when = end.strftime("%Y-%m-%d") if hasattr(end, "strftime") else str(end or "")[:10]
+        return (f"{p.get('PatchStatus')}: {p.get('MissingCount', 0)} missing, {p.get('FailedCount', 0)} failed "
+                f"(Patch Manager {str(p.get('LastOperation')).lower()} {when})")
 
     for r in R.get("ec2_instances", []):
         ips = ", ".join(x for x in (r.get("PrivateIp"), r.get("PublicIp"), r.get("Ipv6")) if x)
@@ -142,6 +154,7 @@ def build_rows(res: ScanResult) -> list[dict]:
                    f"OS support: {r.get('OSSupport')}" if r.get("OSSupport") else "",
                    f"SSM: {r.get('SSMAgent')}" if r.get("SSMAgent") else "") if x),
                "Serial No. /Asset Tag": r.get("InstanceId"),
+               "Patch Level": _tag(r, "Patch Level") or patch_level(r.get("InstanceId", "")),
                "VLAN/Network ID": " / ".join(x for x in (r.get("VpcId"), r.get("SubnetId")) if x),
                "End-of-Life": r.get("OSSupport", "")}))
 

@@ -47,12 +47,23 @@ cloudcensus policy > cloudcensus-readonly.json   # least-privilege IAM policy fo
 
 | Group | Resource types |
 |---|---|
-| `core` | EC2 instances (incl. **OS and version**, IMDSv2 status), EBS volumes and owned snapshots, VPCs (flow-log status), subnets, security group rules (one row per rule with an `OpenToWorld` flag), ALB/NLB/classic load balancers with listeners and TLS policies, RDS instances and clusters, S3 buckets (encryption, versioning, public-access block, public policy, logging) |
+| `core` | EC2 instances (incl. **OS and version**, **installed software**, IMDSv2 status), EBS volumes and owned snapshots, VPCs (flow-log status), subnets, security group rules (one row per rule with an `OpenToWorld` flag), ALB/NLB/classic load balancers with listeners and TLS policies, RDS instances and clusters, S3 buckets (encryption, versioning, public-access block, public policy, logging) |
 | `iam` | Users (MFA, console access, access-key age and last use, from the credential report), roles (trusted principals, last used, inline admin), customer-managed policies (flags `*:*` admin), account password policy and summary |
 | `security` | CloudTrail trails (logging, multi-region, log validation, KMS), AWS Config recorders, GuardDuty detectors with active finding counts by severity, Security Hub standards, customer-managed KMS keys with rotation status |
 | `stack` | OpenSearch domains (encryption, TLS policy, FGAC/SAML, VPC), EKS clusters (endpoint exposure, logging, secrets encryption, node groups), Lambda functions, Route 53 zones, ACM certificates with days to expiry |
 
 Security-configuration data (security group rules, CloudTrail, AWS Config, GuardDuty, Security Hub, KMS keys) goes to the separate **NIST 800-53 Security Evidence** workbook, not to the asset inventory.
+
+## Installed software and patch status
+
+Instance-level data comes from **AWS Systems Manager**, so it covers instances where the SSM agent is running and registered (the `SSMAgent` column on the EC2 sheet shows this):
+
+| Data | Where it appears | What must be enabled in AWS |
+|---|---|---|
+| Installed applications/packages | **Software Inventory** and **Software Summary** sheets (asset inventory), plus an `InstalledSoftware` count per instance on the EC2 sheet | SSM **Inventory** collection: Systems Manager > Inventory > *Setup Inventory* (creates a State Manager association running `AWS-GatherSoftwareInventory`), or a Quick Setup Host Management configuration |
+| Missing/failed patches | **Patch Compliance** sheet and SI-2 findings (security evidence workbook); *Patch Level* column of the IIW | **Patch Manager** scans: a patch policy or scheduled `AWS-RunPatchBaseline` with Operation=Scan (or Install) |
+
+The inventory Summary sheet shows coverage, for example "38 of 42 running instances inventoried". Running instances with no inventory are marked *Not collected* on the EC2 sheet, and instances without patch data are listed as SI-2 findings.
 
 ## Operating system detection
 
