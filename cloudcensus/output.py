@@ -43,13 +43,33 @@ def _summary_rows(res: ScanResult) -> list[tuple[str, str, int, int]]:
     return out
 
 
+def os_summary(res: ScanResult) -> list[dict]:
+    """Instance counts per operating system (from the ec2_instances rows)."""
+    counts: dict[tuple[str, str], dict] = {}
+    for r in res.rows.get("ec2_instances", []):
+        key = (r.get("OS") or "Unknown", r.get("OSSupport", ""))
+        c = counts.setdefault(key, {"OS": key[0], "OSSupport": key[1], "Running": 0, "Stopped": 0,
+                                    "Other": 0, "Total": 0, "ViaSSM": 0})
+        state = r.get("State")
+        c["Running" if state == "running" else "Stopped" if state == "stopped" else "Other"] += 1
+        c["Total"] += 1
+        c["ViaSSM"] += r.get("OSSource") == "SSM agent"
+    return sorted(counts.values(), key=lambda c: (-c["Total"], c["OS"]))
+
+
 def base_name(res: ScanResult) -> str:
     return f"cloudcensus_{res.account}_{res.started.strftime('%Y%m%dT%H%M%SZ')}"
 
 
 def write_xlsx(res: ScanResult, path: Path, account_name: str = "") -> Path:
     from openpyxl import Workbook
-    from openpyxl.styles import Alignment, Font, PatternFill
+    from openpyxl.styles import Alignment, PatternFill
+    from openpyxl.styles import Font as _Font
+
+    def Font(**kw):  # noqa: N802 - always pin the workbook font so styled cells match
+        kw.setdefault("name", "Calibri")
+        kw.setdefault("size", 11)
+        return _Font(**kw)
     from openpyxl.utils import get_column_letter
 
     wb = Workbook()
@@ -71,23 +91,53 @@ def write_xlsx(res: ScanResult, path: Path, account_name: str = "") -> Path:
     # Summary
     ws = wb.active
     ws.title = "Summary"
+    left = Alignment(horizontal="left")
+    link_font = Font(color="0563C1", underline="single")
+    grey = Font(color="999999")
+    group_label = {"core": "Core infrastructure", "iam": "IAM & identity",
+                   "security": "Security & compliance", "stack": "Platform services"}
+
+    def ts(dt):
+        return dt.astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M:%S") if dt else ""
+
+    def table_header(cols):
+        ws.append(cols)
+        for c in range(1, len(cols) + 1):
+            cell = ws.cell(row=ws.max_row, column=c)
+            cell.font, cell.fill = head_font, head_fill
+
+    total = sum(len(v) for v in res.rows.values())
+    n_err = sum(e["Severity"] == "error" for e in res.errors)
+    secs = int((res.finished - res.started).total_seconds()) if res.finished else 0
+    ws.append(("CloudCensus inventory report",))
+    ws.cell(row=1, column=1).font = Font(bold=True, size=14)
+    ws.append(())
     meta = [
         ("Account", res.account + (f" ({account_name})" if account_name else "")),
         ("Caller", res.arn),
         ("Partition", res.partition),
-        ("Regions", ", ".join(res.regions)),
-        ("Started (UTC)", res.started.replace(tzinfo=None)),
-        ("Finished (UTC)", res.finished.replace(tzinfo=None) if res.finished else ""),
-        ("", ""),
+        ("Regions scanned", f"{len(res.regions)} (breakdown below)"),
+        ("Started (UTC)", ts(res.started)),
+        ("Finished (UTC)", ts(res.finished)),
+        ("Duration", f"{secs // 60}m {secs % 60:02d}s"),
+        ("Total resources", total),
+        ("Errors", n_err if n_err else "none"),
     ]
-    for r in meta:
-        ws.append(r)
+    for label, value in meta:
+        ws.append((label, value))
         ws.cell(row=ws.max_row, column=1).font = Font(bold=True)
-    hdr = ws.max_row + 1
-    ws.append(("Resource type", "Group", "Count", "Errors"))
-    for c in range(1, 5):
-        ws.cell(row=hdr, column=c).font, ws.cell(row=hdr, column=c).fill = head_font, head_fill
-    used_titles = {"Summary", "Errors"}
+        ws.cell(row=ws.max_row, column=2).alignment = left
+        if label == "Errors" and n_err:
+            ws.cell(row=ws.max_row, column=2).hyperlink = "#'Errors'!A1"
+            ws.cell(row=ws.max_row, column=2).font = link_font
+    os_link_row = None
+    if res.rows.get("ec2_instances"):
+        ws.append(("Operating systems", "OS Summary ->"))
+        ws.cell(row=ws.max_row, column=1).font = Font(bold=True)
+        os_link_row = ws.max_row
+    ws.append(())
+
+    used_titles = {"Summary", "Errors", "OS Summary"}
     sheet_for: dict[str, str] = {}
     for col in res.collectors:
         title = re.sub(r"[\[\]:*?/\\]", "", col.title)[:31]
@@ -97,16 +147,62 @@ def write_xlsx(res: ScanResult, path: Path, account_name: str = "") -> Path:
             n += 1
         used_titles.add(title)
         sheet_for[col.key] = title
+
+    table_header(("Resource type", "Group", "Count", "Errors"))
     for (title, group, count, errs), col in zip(_summary_rows(res), res.collectors):
-        ws.append((title, group, count, errs))
+        ws.append((title, group_label.get(group, group), count, errs or ""))
+        r = ws.max_row
         if count:
-            link = ws.cell(row=ws.max_row, column=1)
-            link.hyperlink = f"#'{sheet_for[col.key]}'!A1"
-            link.font = Font(color="0563C1", underline="single")
+            ws.cell(row=r, column=1).hyperlink = f"#'{sheet_for[col.key]}'!A1"
+            ws.cell(row=r, column=1).font = link_font
+        else:
+            for c in range(1, 5):
+                ws.cell(row=r, column=c).font = grey
+    ws.append(())
+
+    # Resources per region, busiest first; empty regions listed last in grey.
+    per_region = {r: 0 for r in res.regions}
+    for rows in res.rows.values():
+        for row in rows:
+            reg = row.get("Region", "")
+            per_region[reg] = per_region.get(reg, 0) + 1
+    err_region: dict[str, int] = {}
+    for e in res.errors:
+        if e["Severity"] == "error":
+            err_region[e["Region"]] = err_region.get(e["Region"], 0) + 1
+    table_header(("Region", "Resources", "Errors"))
+    for reg, cnt in sorted(per_region.items(), key=lambda kv: (kv[1] == 0, -kv[1], kv[0])):
+        ws.append((reg, cnt, err_region.get(reg, "") or ""))
+        ws.cell(row=ws.max_row, column=2).alignment = left
+        if cnt == 0:
+            for c in range(1, 4):
+                ws.cell(row=ws.max_row, column=c).font = grey
+
     ws.column_dimensions["A"].width = 34
-    ws.column_dimensions["B"].width = 70
-    ws.column_dimensions["C"].width = 10
-    ws.column_dimensions["D"].width = 10
+    ws.column_dimensions["B"].width = 24
+    ws.column_dimensions["C"].width = 11
+    ws.column_dimensions["D"].width = 9
+    ws.sheet_view.showGridLines = False
+
+    # OS summary
+    summary = os_summary(res)
+    if summary:
+        sh = wb.create_sheet("OS Summary", 1)
+        cols = list(summary[0])
+        sh.append(cols)
+        for r in summary:
+            sh.append([r[c] for c in cols])
+        style_header(sh, len(cols))
+        sh.auto_filter.ref = sh.dimensions
+        autosize(sh, summary, cols)
+        warn = PatternFill("solid", fgColor="FCE4D6")
+        for row in sh.iter_rows(min_row=2):
+            if row[1].value:
+                for cell in row:
+                    cell.fill = warn
+        if os_link_row:
+            cell = ws.cell(row=os_link_row, column=2)
+            cell.hyperlink, cell.font = "#'OS Summary'!A1", link_font
 
     # One sheet per collector
     for col in res.collectors:
@@ -149,6 +245,12 @@ def write_csv(res: ScanResult, directory: Path) -> Path:
             w.writeheader()
             for r in rows:
                 w.writerow({c: _cell(r.get(c, "")) for c in cols})
+    summary = os_summary(res)
+    if summary:
+        with open(directory / "ec2_os_summary.csv", "w", newline="", encoding="utf-8") as fh:
+            w = csv.DictWriter(fh, fieldnames=list(summary[0]))
+            w.writeheader()
+            w.writerows(summary)
     if res.errors:
         with open(directory / "_errors.csv", "w", newline="", encoding="utf-8") as fh:
             w = csv.DictWriter(fh, fieldnames=["Collector", "Region", "Severity", "Code", "Message"])
@@ -169,6 +271,7 @@ def write_json(res: ScanResult, path: Path) -> Path:
         "account": res.account, "partition": res.partition, "caller": res.arn, "regions": res.regions,
         "started": res.started, "finished": res.finished,
         "resources": {k: v for k, v in res.rows.items()},
+        "os_summary": os_summary(res),
         "errors": res.errors,
     }
     path.parent.mkdir(parents=True, exist_ok=True)

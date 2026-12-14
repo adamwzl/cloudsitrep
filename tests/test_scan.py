@@ -121,3 +121,54 @@ def test_govcloud_partition_and_fips(monkeypatch):
     s3.list_buckets()
     assert "s3-fips.us-gov-west-1" in hosts[0]
     assert set(aws.enabled_regions()) <= {"us-gov-west-1", "us-gov-east-1"}
+
+
+@pytest.mark.parametrize("text,ver,expected", [
+    ("Microsoft Windows Server 2016 Datacenter", "10.0.14393", "Windows Server 2016"),
+    ("Microsoft Windows Server 2022 Datacenter", "10.0.20348", "Windows Server 2022"),
+    ("Windows_Server-2012-R2_RTM-English-64Bit-Base-2023.01.11", "", "Windows Server 2012 R2"),
+    ("Microsoft Windows", "10.0.17763", "Windows Server 2019"),
+    ("Red Hat Enterprise Linux Server", "7.9", "RHEL 7"),
+    ("Red Hat Enterprise Linux", "8.6", "RHEL 8"),
+    ("RHEL-6.10_HVM-20190128-x86_64-0-Hourly2-GP2", "", "RHEL 6"),
+    ("RHEL-9.4.0_HVM-20240605-x86_64-82-Hourly2-GP3", "", "RHEL 9"),
+    ("Amazon Linux", "2", "Amazon Linux 2"),
+    ("al2023-ami-2023.5.20240624.0-kernel-6.1-x86_64", "", "Amazon Linux 2023"),
+    ("ubuntu/images/hvm-ssd/ubuntu-focal-20.04-amd64-server-20240531", "", "Ubuntu 20.04"),
+    ("golden-image-app-v3", "", ""),
+])
+def test_os_normalize(text, ver, expected):
+    from cloudcensus.osinfo import normalize
+    assert normalize(text, ver)[0] == expected
+
+
+@mock_aws
+def test_ec2_os_detection_from_ami(tmp_path):
+    ec2 = boto3.client("ec2", region_name=REGION)
+    src = ec2.describe_images(Owners=["amazon"])["Images"][0]["ImageId"]
+    inst = ec2.run_instances(ImageId=src, MinCount=1, MaxCount=1)["Instances"][0]["InstanceId"]
+    rhel = ec2.create_image(InstanceId=inst, Name="RHEL-7.9_HVM-20230809-x86_64-0-Hourly2-GP2")["ImageId"]
+    win = ec2.create_image(InstanceId=inst, Name="Windows_Server-2016-English-Full-Base-2024.01.10")["ImageId"]
+    ec2.run_instances(ImageId=rhel, MinCount=2, MaxCount=2)
+    ec2.run_instances(ImageId=win, MinCount=1, MaxCount=1)
+    res = run_scan(AwsContext(), select(["ec2_instances"]), [REGION], quiet=True)
+    by_ami = {r["ImageId"]: r for r in res.rows["ec2_instances"]}
+    assert by_ami[rhel]["OS"] == "RHEL 7" and by_ami[rhel]["OSVersion"] == "7.9"
+    assert by_ami[rhel]["OSSupport"].startswith("End of maintenance")
+    assert by_ami[win]["OS"] == "Windows Server 2016"
+    assert by_ami[rhel]["OSSource"].startswith("AMI name")
+
+    from cloudcensus.output import os_summary, write_all
+    summ = {s["OS"]: s for s in os_summary(res)}
+    assert summ["RHEL 7"]["Total"] == 2 and summ["Windows Server 2016"]["Running"] >= 1
+    wb = load_workbook(write_all(res, tmp_path, ["xlsx"])[0])
+    assert "OS Summary" in wb.sheetnames
+
+
+def test_ssm_beats_ami():
+    from cloudcensus.osinfo import classify
+    row = classify({"PlatformDetails": "Windows"},
+                   {"PlatformName": "Microsoft Windows Server 2022 Datacenter", "PlatformVersion": "10.0.20348",
+                    "PingStatus": "Online"},
+                   {"Name": "Windows_Server-2016-English-Full-Base-2020.01.01"})
+    assert row["OS"] == "Windows Server 2022" and row["OSSource"] == "SSM agent" and row["SSMAgent"] == "Online"

@@ -1,34 +1,41 @@
+from ..osinfo import ami_details, classify, ssm_inventory
 from ..registry import collector
 from ..util import join, name_tag, paginate, tags_str
 
 
 @collector("ec2_instances", "EC2 Instances", "core", "ec2",
-           actions=["ec2:DescribeInstances"])
+           actions=["ec2:DescribeInstances", "ec2:DescribeImages", "ssm:DescribeInstanceInformation"])
 def ec2_instances(ctx):
     ec2 = ctx.client("ec2")
+    instances = [i for res in paginate(ec2, "describe_instances", "Reservations") for i in res["Instances"]]
+    if not instances:
+        return []
+    ssm, ssm_note = ssm_inventory(ctx)
+    amis = ami_details(ec2, {i.get("ImageId") for i in instances})
     rows = []
-    for res in paginate(ec2, "describe_instances", "Reservations"):
-        for i in res["Instances"]:
-            rows.append({
-                "InstanceId": i["InstanceId"],
-                "Name": name_tag(i.get("Tags")),
-                "State": i.get("State", {}).get("Name"),
-                "InstanceType": i.get("InstanceType"),
-                "Platform": i.get("PlatformDetails") or i.get("Platform", "Linux/UNIX"),
-                "AvailabilityZone": i.get("Placement", {}).get("AvailabilityZone"),
-                "VpcId": i.get("VpcId"),
-                "SubnetId": i.get("SubnetId"),
-                "PrivateIp": i.get("PrivateIpAddress"),
-                "PublicIp": i.get("PublicIpAddress"),
-                "ImageId": i.get("ImageId"),
-                "KeyName": i.get("KeyName"),
-                "IamInstanceProfile": (i.get("IamInstanceProfile") or {}).get("Arn", "").split("/")[-1],
-                "IMDSv2Required": (i.get("MetadataOptions") or {}).get("HttpTokens") == "required",
-                "SecurityGroups": join(g["GroupId"] for g in i.get("SecurityGroups", [])),
-                "RootVolumes": join(b["Ebs"]["VolumeId"] for b in i.get("BlockDeviceMappings", []) if "Ebs" in b),
-                "LaunchTime": i.get("LaunchTime"),
-                "Tags": tags_str(i.get("Tags")),
-            })
+    for i in instances:
+        os_cols = classify(i, ssm.get(i["InstanceId"]), amis.get(i.get("ImageId")), ssm_note)
+        rows.append({
+            "InstanceId": i["InstanceId"],
+            "Name": name_tag(i.get("Tags")),
+            "State": i.get("State", {}).get("Name"),
+            "InstanceType": i.get("InstanceType"),
+            "Platform": i.get("PlatformDetails") or i.get("Platform", "Linux/UNIX"),
+            **os_cols,
+            "AvailabilityZone": i.get("Placement", {}).get("AvailabilityZone"),
+            "VpcId": i.get("VpcId"),
+            "SubnetId": i.get("SubnetId"),
+            "PrivateIp": i.get("PrivateIpAddress"),
+            "PublicIp": i.get("PublicIpAddress"),
+            "ImageId": i.get("ImageId"),
+            "KeyName": i.get("KeyName"),
+            "IamInstanceProfile": (i.get("IamInstanceProfile") or {}).get("Arn", "").split("/")[-1],
+            "IMDSv2Required": (i.get("MetadataOptions") or {}).get("HttpTokens") == "required",
+            "SecurityGroups": join(g["GroupId"] for g in i.get("SecurityGroups", [])),
+            "RootVolumes": join(b["Ebs"]["VolumeId"] for b in i.get("BlockDeviceMappings", []) if "Ebs" in b),
+            "LaunchTime": i.get("LaunchTime"),
+            "Tags": tags_str(i.get("Tags")),
+        })
     return rows
 
 

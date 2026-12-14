@@ -43,10 +43,18 @@ cloudcensus policy > cloudcensus-readonly.json   # least-privilege IAM policy fo
 
 | Group | Resource types |
 |---|---|
-| `core` | EC2 instances (incl. IMDSv2 status), EBS volumes and owned snapshots, VPCs (flow-log status), subnets, security group rules (one row per rule with an `OpenToWorld` flag), ALB/NLB/classic load balancers with listeners and TLS policies, RDS instances and clusters, S3 buckets (encryption, versioning, public-access block, public policy, logging) |
+| `core` | EC2 instances (incl. **OS and version**, IMDSv2 status), EBS volumes and owned snapshots, VPCs (flow-log status), subnets, security group rules (one row per rule with an `OpenToWorld` flag), ALB/NLB/classic load balancers with listeners and TLS policies, RDS instances and clusters, S3 buckets (encryption, versioning, public-access block, public policy, logging) |
 | `iam` | Users (MFA, console access, access-key age and last use, from the credential report), roles (trusted principals, last used, inline admin), customer-managed policies (flags `*:*` admin), account password policy and summary |
 | `security` | CloudTrail trails (logging, multi-region, log validation, KMS), AWS Config recorders, GuardDuty detectors with active finding counts by severity, Security Hub standards, customer-managed KMS keys with rotation status |
 | `stack` | OpenSearch domains (encryption, TLS policy, FGAC/SAML, VPC), EKS clusters (endpoint exposure, logging, secrets encryption, node groups), Lambda functions, Route 53 zones, ACM certificates with days to expiry |
+
+## Operating system detection
+
+Each EC2 instance gets `OS` (e.g. *Windows Server 2016*, *RHEL 7*), `OSVersion` (*10.0.14393*, *7.9*), `OSSupport` (flags end-of-life releases such as Windows 2012 R2 and RHEL 6/7), `OSSource` and `SSMAgent` columns. An **OS Summary** sheet counts instances per OS. Sources, best first:
+
+1. **SSM agent inventory**: the OS actually installed, including in-place upgrades. This needs the SSM agent running and registered.
+2. **Launch AMI name**: e.g. `Windows_Server-2022-English-...`, `RHEL-8.6.0_HVM-...`. This is the OS at launch.
+3. **EC2 platform**: family only, e.g. *RHEL (version unknown)*. This is used when the AMI was deleted or has a custom name.
 
 ## GovCloud notes
 
