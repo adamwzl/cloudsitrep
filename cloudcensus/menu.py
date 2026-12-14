@@ -53,8 +53,18 @@ def run_menu() -> int:
         opts = [(c.key, f"{c.title} ({c.group})") for c in COLLECTORS.values() if c.group in groups]
         services = _pick_many("Resource types:", opts) or groups
 
-    regions_raw = _ask("Regions (comma-separated, or 'all')", "all")
-    regions = [r.strip() for r in regions_raw.split(",") if r.strip()]
+    print("\nRegions:")
+    print("   1. All US regions (us-east-1, us-west-2, ... / us-gov-* in GovCloud)")
+    print("   2. All enabled regions")
+    print("   3. Choose specific regions")
+    choice = _ask("Choose 1-3", "1")
+    if choice == "2":
+        regions = ["all"]
+    elif choice == "3":
+        raw = _ask("Regions (comma-separated, e.g. us-east-1,us-west-2)", "")
+        regions = [r.strip() for r in raw.split(",") if r.strip()] or ["us"]
+    else:
+        regions = ["us"]
 
     fmts = _pick_many("Output formats:", [(f, f) for f in FORMATS], default_all=False) or ["xlsx"]
     out = Path(_ask("Output directory", os.environ.get("CLOUDCENSUS_OUTPUT", "output")))

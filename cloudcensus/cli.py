@@ -35,7 +35,8 @@ def build_parser() -> argparse.ArgumentParser:
     s = sub.add_parser("scan", help="run an inventory scan")
     s.add_argument("-p", "--profile", default=os.environ.get("AWS_PROFILE"), help="AWS profile name")
     s.add_argument("-r", "--regions", type=_csv_list, default=["all"],
-                   help="comma-separated regions, or 'all' (default: all enabled regions)")
+                   help="comma-separated regions; 'all' = every enabled region (default), "
+                        "'us' = enabled US regions only. Can be mixed: us,eu-west-1")
     s.add_argument("-s", "--services", type=_csv_list, default=["all"],
                    help=f"comma-separated groups ({', '.join(GROUPS)}) and/or collector keys; default all")
     s.add_argument("-f", "--format", type=_csv_list, default=["xlsx"],
@@ -73,6 +74,27 @@ def iam_policy(services: list[str]) -> dict:
             "Statement": [{"Sid": "CloudCensusReadOnly", "Effect": "Allow", "Action": actions, "Resource": "*"}]}
 
 
+def resolve_regions(aws, requested: list[str] | None) -> list[str]:
+    """Expand shortcuts: 'all' = every enabled region, 'us' = enabled US regions (us-*, incl. us-gov-*).
+    Shortcuts and explicit region names can be mixed, e.g. 'us,eu-west-1'."""
+    requested = [r.strip().lower() for r in (requested or ["all"]) if r.strip()] or ["all"]
+    enabled = None
+    out: list[str] = []
+    known = set(aws.session.get_available_regions("ec2", partition_name=aws.partition))
+    for r in requested:
+        if r in ("all", "us"):
+            enabled = enabled if enabled is not None else aws.enabled_regions()
+            picks = enabled if r == "all" else [x for x in enabled if x.startswith("us-")]
+            if not picks:
+                raise ValueError(f"no enabled {'US ' if r == 'us' else ''}regions found for this account")
+            out.extend(picks)
+        elif known and r not in known:
+            raise ValueError(f"region {r!r} is not in partition {aws.partition}")
+        else:
+            out.append(r)
+    return list(dict.fromkeys(out))  # de-duplicate, keep order
+
+
 def do_scan(profile, regions, services, formats, output, account_name="", workers=8, fips=None,
             quiet=False) -> int:
     for f in formats:
@@ -97,14 +119,11 @@ def do_scan(profile, regions, services, formats, output, account_name="", worker
         print(f"error: could not verify credentials: {exc}", file=sys.stderr)
         return 2
 
-    if not regions or regions == ["all"]:
-        regions = aws.enabled_regions()
-    else:
-        known = set(aws.session.get_available_regions("ec2", partition_name=aws.partition))
-        bad = [r for r in regions if known and r not in known]
-        if bad:
-            print(f"error: region(s) not in partition {aws.partition}: {', '.join(bad)}", file=sys.stderr)
-            return 2
+    try:
+        regions = resolve_regions(aws, regions)
+    except ValueError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
 
     result = run_scan(aws, collectors, regions, workers=workers, quiet=quiet)
     paths = write_all(result, output, formats, account_name)

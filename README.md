@@ -19,6 +19,7 @@ Requires Python 3.9+, `boto3` and `openpyxl`.
 ```bash
 cloudcensus                                   # interactive menu
 cloudcensus scan                              # everything, all enabled regions, Excel output
+cloudcensus scan -r us                        # US regions only
 cloudcensus scan -p govcloud-ro -r us-gov-west-1,us-gov-east-1 -f xlsx,json
 cloudcensus scan -s iam,security -n "PROD-GOV"     # only some groups, with a friendly name
 cloudcensus scan -s ec2_instances,security_group_rules -r us-east-1 -f csv
@@ -31,7 +32,7 @@ cloudcensus policy > cloudcensus-readonly.json   # least-privilege IAM policy fo
 | Option | Meaning |
 |---|---|
 | `-p/--profile` | AWS profile (defaults to `AWS_PROFILE` / default credential chain, so SSO, env vars and instance roles all work) |
-| `-r/--regions` | Comma-separated regions or `all` (default: every region enabled for the account) |
+| `-r/--regions` | Comma-separated regions, `all` (default: every enabled region) or `us` (enabled US regions only; mixable, e.g. `us,eu-west-1`) |
 | `-s/--services` | Groups (`core`, `iam`, `security`, `stack`) and/or collector keys |
 | `-f/--format` | `xlsx`, `csv`, `json` (comma-separated) |
 | `-o/--output` | Output directory (default `./output`) |

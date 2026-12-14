@@ -16,6 +16,7 @@ It works in both commercial and **GovCloud** CloudShell. Nothing needs to be ins
 ```bash
 ./run.sh                                   # everything, all enabled regions, Excel + CSV
 ./run.sh menu                              # interactive menu
+./run.sh -r us                             # US regions only (us-gov-* in GovCloud)
 ./run.sh -r us-gov-west-1,us-gov-east-1    # only these regions
 ./run.sh -s iam,security -n "PROD-GOV"     # only some groups, with a friendly account name on the report
 ./run.sh -s ec2_instances,security_group_rules -f xlsx,json

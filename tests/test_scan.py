@@ -224,3 +224,38 @@ def test_errors_go_to_separate_workbook(tmp_path):
     # No errors -> no errors workbook
     res.errors.clear()
     assert not any("Scan Errors" in p.name for p in write_all(res, tmp_path / "clean", ["xlsx"], "TestSystem"))
+
+
+@mock_aws
+def test_region_shortcuts():
+    from cloudcensus.cli import resolve_regions
+    aws = AwsContext()
+    us = resolve_regions(aws, ["us"])
+    assert us and all(r.startswith("us-") for r in us) and "us-east-1" in us and "us-west-2" in us
+    assert not any(r.startswith(("eu-", "ap-", "ca-", "sa-")) for r in us)
+    assert resolve_regions(aws, ["us", "eu-west-1"])[-1] == "eu-west-1"
+    assert len(resolve_regions(aws, ["all"])) > len(us)
+    assert resolve_regions(aws, ["us-east-1", "US-EAST-1"]) == ["us-east-1"]
+    with pytest.raises(ValueError):
+        resolve_regions(aws, ["us-gov-west-1"])  # wrong partition for commercial creds
+
+
+@mock_aws
+def test_region_shortcut_govcloud(monkeypatch):
+    from cloudcensus.cli import resolve_regions
+    monkeypatch.setenv("AWS_DEFAULT_REGION", "us-gov-west-1")
+    assert set(resolve_regions(AwsContext(), ["us"])) == {"us-gov-west-1", "us-gov-east-1"}
+
+
+@mock_aws
+def test_menu_us_regions(tmp_path, monkeypatch, capsys):
+    # profile, groups=1 (core), no per-type pick, regions choice 1 (US), format 1 (xlsx), outdir, name
+    answers = iter(["", "1", "n", "1", "1", str(tmp_path), "TestSystem"])
+    monkeypatch.setattr("builtins.input", lambda *_: next(answers))
+    import cloudcensus.cli as cli
+    seen = {}
+    real = cli.run_scan
+    monkeypatch.setattr(cli, "run_scan", lambda aws, cols, regions, **kw: seen.setdefault("r", regions) and real(
+        aws, cols[:1], regions[:1], **kw))
+    assert main([]) == 0
+    assert seen["r"] and all(r.startswith("us-") for r in seen["r"])
