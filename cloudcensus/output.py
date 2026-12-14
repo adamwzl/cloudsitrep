@@ -108,18 +108,14 @@ def write_xlsx(res: ScanResult, path: Path, account_name: str = "") -> Path:
 
     total = sum(len(v) for v in res.rows.values())
     n_err = sum(e["Severity"] == "error" for e in res.errors)
-    secs = int((res.finished - res.started).total_seconds()) if res.finished else 0
     ws.append(("CloudCensus inventory report",))
     ws.cell(row=1, column=1).font = Font(bold=True, size=14)
     ws.append(())
     meta = [
         ("Account", res.account + (f" ({account_name})" if account_name else "")),
-        ("Caller", res.arn),
         ("Partition", res.partition),
         ("Regions scanned", f"{len(res.regions)} (breakdown below)"),
-        ("Started (UTC)", ts(res.started)),
-        ("Finished (UTC)", ts(res.finished)),
-        ("Duration", f"{secs // 60}m {secs % 60:02d}s"),
+        ("Date (UTC)", ts(res.started)),
         ("Total resources", total),
         ("Errors", n_err if n_err else "none"),
     ]
