@@ -32,6 +32,8 @@ class ScanResult:
     rows: dict[str, list[dict]] = field(default_factory=dict)
     errors: list[dict] = field(default_factory=list)
     collectors: list[Collector] = field(default_factory=list)
+    fips: bool = False
+    boundary: str = ""       # authorization-boundary file used to scope the scan, if any
 
 
 def _run_one(aws: AwsContext, col: Collector, region: str) -> tuple[list[dict], list[dict]]:
@@ -57,7 +59,8 @@ def scan_status(result: "ScanResult") -> str:
 def run_scan(aws: AwsContext, collectors: list[Collector], regions: list[str],
              workers: int = 8, quiet: bool = False, timeout_minutes: float = 60) -> ScanResult:
     result = ScanResult(aws.account, aws.partition, aws.arn, regions,
-                        started=datetime.now(timezone.utc), collectors=collectors)
+                        started=datetime.now(timezone.utc), collectors=collectors,
+                        fips=bool(getattr(aws, "fips", False)))
     tasks: list[tuple[Collector, str]] = []
     for col in collectors:
         result.rows[col.key] = []

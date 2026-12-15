@@ -50,13 +50,19 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("-w", "--workers", type=int, default=8, help="parallel API workers (default 8)")
     fips = s.add_mutually_exclusive_group()
     fips.add_argument("--fips", dest="fips", action="store_true", default=None,
-                      help="force FIPS endpoints (default: on in GovCloud, off elsewhere)")
+                      help="use FIPS endpoints - set this for any federal system, Commercial or GovCloud "
+                           "(default: CLOUDCENSUS_FIPS=on|off|auto; auto = on in GovCloud only)")
     fips.add_argument("--no-fips", dest="fips", action="store_false", help="never use FIPS endpoints")
+    s.add_argument("--boundary", type=Path, default=None,
+                   help="authorization-boundary file: the regions (and optionally accounts) in scope, "
+                        "one per line; the scan is limited to them and refuses other accounts")
     s.add_argument("-q", "--quiet", action="store_true", help="no progress output")
-    s.add_argument("--no-iiw", dest="iiw", action="store_false", default=True,
-                   help="skip the FedRAMP Integrated Inventory Workbook (written by default)")
+    s.add_argument("--iiw", dest="iiw", action="store_true", default=False,
+                   help="also write the FedRAMP Integrated Inventory Workbook (for cloud service providers "
+                        "preparing a FedRAMP package; agencies usually do not need it)")
+    s.add_argument("--no-iiw", dest="iiw", action="store_false", help=argparse.SUPPRESS)  # pre-0.4 scripts
     s.add_argument("--iiw-template", type=Path, default=None,
-                   help="fill your copy of the official FedRAMP IIW template instead of a generated one")
+                   help="fill your copy of the official FedRAMP IIW template (implies --iiw)")
     s.add_argument("--no-evidence", dest="evidence", action="store_false", default=True,
                    help="skip the NIST 800-53 evidence workbook (written by default)")
     s.add_argument("--audit-log", type=Path, default=None,
@@ -110,8 +116,45 @@ def resolve_regions(aws, requested: list[str] | None) -> list[str]:
     return list(dict.fromkeys(out))  # de-duplicate, keep order
 
 
+def fips_setting(flag: bool | None) -> bool | None:
+    """--fips/--no-fips wins; else CLOUDCENSUS_FIPS=on|off|auto; auto (None) = on in GovCloud only."""
+    if flag is not None:
+        return flag
+    env = os.environ.get("CLOUDCENSUS_FIPS", "auto").strip().lower()
+    if env in ("1", "on", "true", "yes"):
+        return True
+    if env in ("0", "off", "false", "no"):
+        return False
+    if env not in ("", "auto"):
+        raise ValueError(f"CLOUDCENSUS_FIPS must be on, off or auto (got {env!r})")
+    return None
+
+
+def read_boundary(path: Path) -> tuple[list[str], list[str]]:
+    """Parse an authorization-boundary file -> (regions, accounts).
+    One entry per line; '#' starts a comment. 12-digit lines are account IDs, the rest regions.
+    'account: 123456789012' and 'region: us-gov-west-1' prefixes are accepted too."""
+    regions, accounts = [], []
+    for raw in Path(path).read_text(encoding="utf-8").splitlines():
+        line = raw.split("#", 1)[0].strip().lower()
+        if not line:
+            continue
+        kind, _, value = line.partition(":") if ":" in line else ("", "", line)
+        value = value.strip()
+        if kind == "account" or (not kind and value.isdigit() and len(value) == 12):
+            accounts.append(value)
+        elif kind in ("", "region"):
+            regions.append(value)
+        else:
+            raise ValueError(f"{path}: unrecognised line {raw.strip()!r}")
+    if not regions:
+        raise ValueError(f"{path}: no regions listed")
+    return list(dict.fromkeys(regions)), accounts
+
+
 def do_scan(profile, regions, services, formats, output, account_name="", workers=8, fips=None,
-            quiet=False, iiw=True, iiw_template=None, evidence=True, audit_log=None, zip_output=True) -> int:
+            quiet=False, iiw=False, iiw_template=None, evidence=True, audit_log=None, zip_output=True,
+            boundary=None) -> int:
     for f in formats:
         if f not in FORMATS:
             print(f"error: unknown format {f!r} (choose from {', '.join(FORMATS)})", file=sys.stderr)
@@ -119,6 +162,12 @@ def do_scan(profile, regions, services, formats, output, account_name="", worker
     try:
         collectors = select(services)
     except ValueError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    try:
+        fips = fips_setting(fips)
+        bregions, baccounts = read_boundary(boundary) if boundary else (None, [])
+    except (OSError, ValueError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
     try:
@@ -134,16 +183,31 @@ def do_scan(profile, regions, services, formats, output, account_name="", worker
         print(f"error: could not verify credentials: {exc}", file=sys.stderr)
         return 2
 
+    if baccounts and aws.account not in baccounts:
+        print(f"error: account {aws.account} is not in the boundary file {boundary} "
+              f"({', '.join(baccounts)}); refusing to scan it", file=sys.stderr)
+        return 2
     try:
-        regions = resolve_regions(aws, regions)
+        if bregions is not None:
+            # The boundary decides the regions. -r can only narrow it, never widen it.
+            in_scope = resolve_regions(aws, bregions)
+            asked = resolve_regions(aws, regions) if regions not in (None, ["all"]) else in_scope
+            outside = [r for r in asked if r not in in_scope]
+            if outside:
+                raise ValueError(f"region(s) {', '.join(outside)} are outside the boundary file {boundary}")
+            regions = asked
+        else:
+            regions = resolve_regions(aws, regions)
     except ValueError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
+    iiw = iiw or bool(iiw_template)
 
     if iiw_template and not Path(iiw_template).is_file():
         print(f"error: IIW template not found: {iiw_template}", file=sys.stderr)
         return 2
     result = run_scan(aws, collectors, regions, workers=workers, quiet=quiet)
+    result.boundary = f"{Path(boundary).name} ({len(regions)} region{'' if len(regions) == 1 else 's'})" if boundary else ""
     output = Path(output)
     if zip_output:
         # Write into a private staging folder, then package everything into one zip in `output`.
@@ -197,7 +261,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     return do_scan(args.profile, args.regions, args.services, args.format, args.output,
                    args.account_name, args.workers, args.fips, args.quiet, args.iiw, args.iiw_template,
-                   args.evidence, args.audit_log, args.zip)
+                   args.evidence, args.audit_log, args.zip, args.boundary)
 
 
 if __name__ == "__main__":

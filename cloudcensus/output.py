@@ -202,6 +202,9 @@ def write_xlsx(res: ScanResult, path: Path, account_name: str = "") -> Path:
         ("Account", res.account + (f" ({account_name})" if account_name else "")),
         ("Partition", res.partition),
         ("Regions scanned", f"{len(res.regions)} (breakdown below)"),
+        ("Scope", f"Authorization boundary file {res.boundary}" if res.boundary
+         else "Regions chosen at scan time (no boundary file)"),
+        ("API endpoints", "FIPS" if res.fips else "Standard (non-FIPS)"),
         ("Date (UTC)", ts(res.started)),
         ("Total resources", total),
         ("Scan status", _status_text(res)),

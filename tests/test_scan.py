@@ -102,7 +102,7 @@ def test_cli_scan_subset(tmp_path, capsys, monkeypatch):
     result_file = tmp_path / "result.txt"
     monkeypatch.setenv("CLOUDCENSUS_RESULT_FILE", str(result_file))
     rc = main(["scan", "-r", REGION, "-s", "core,iam_users,security_group_rules", "-n", "Example",
-               "-o", str(tmp_path / "out"), "-q"])
+               "-o", str(tmp_path / "out"), "-q", "--iiw"])
     assert rc == 0
     out = capsys.readouterr().out.strip().splitlines()
     assert len(out) == 1 and out[0].endswith("Example - AWS Reports - " + out[0].split(" - ")[-1])
@@ -137,7 +137,7 @@ def test_cli_no_zip_keeps_separate_files(tmp_path, capsys):
     assert rc == 0
     outs = capsys.readouterr().out.strip().splitlines()
     assert outs[0].endswith(".xlsx") and os.path.exists(outs[0])
-    assert any("Integrated Inventory Workbook" in o for o in outs)
+    assert not any("Integrated Inventory Workbook" in o for o in outs)   # IIW is opt-in since 0.4
 
 
 def test_bad_args():
@@ -308,7 +308,9 @@ def test_region_shortcut_govcloud(monkeypatch):
 @mock_aws
 def test_menu_us_regions(tmp_path, monkeypatch, capsys):
     # profile, groups=1 (core), no per-type pick, regions choice 1 (US), format 1 (xlsx), outdir, name
-    answers = iter(["", "1", "n", "1", "1", str(tmp_path), "TestSystem", "y", ""])
+    # then evidence=y, IIW=n, FIPS=n
+    monkeypatch.delenv("CLOUDCENSUS_FIPS", raising=False)
+    answers = iter(["", "1", "n", "1", "1", str(tmp_path), "TestSystem", "y", "n", "n"])
     monkeypatch.setattr("builtins.input", lambda *_: next(answers))
     import cloudcensus.cli as cli
     seen = {}
@@ -935,3 +937,34 @@ def test_multi_region_trail_deduped_to_home_region():
         def client(self, *a, **k): return None
     res = rs(Aws(), [col], ["us-east-1", "us-west-2", "us-east-2"], quiet=True)
     assert [r["Region"] for r in res.rows["cloudtrail_trails"]] == ["us-west-2"]
+
+
+@mock_aws
+def test_boundary_file_scopes_scan_and_refuses_other_accounts(tmp_path, capsys):
+    from cloudcensus.cli import read_boundary
+    b = tmp_path / "boundary.txt"
+    b.write_text("# system X boundary\naccount: 999999999999\nus-east-1   # primary\n")
+    assert read_boundary(b) == (["us-east-1"], ["999999999999"])
+    assert main(["scan", "--boundary", str(b), "-s", "vpcs", "-o", str(tmp_path), "-q"]) == 2
+    assert "not in the boundary file" in capsys.readouterr().err
+    b.write_text("123456789012\nus-east-1\n")              # moto's account
+    assert main(["scan", "--boundary", str(b), "-r", "us-west-2", "-s", "vpcs", "-o", str(tmp_path), "-q"]) == 2
+    assert "outside the boundary" in capsys.readouterr().err
+    assert main(["scan", "--boundary", str(b), "-s", "vpcs", "-o", str(tmp_path), "-q", "--no-zip"]) == 0
+    xlsx = capsys.readouterr().out.strip().splitlines()[0]
+    meta = {r[0]: r[1] for r in load_workbook(xlsx)["Summary"].iter_rows(values_only=True) if r and r[0]}
+    assert meta["Scope"] == "Authorization boundary file boundary.txt (1 region)"
+    assert meta["API endpoints"] == "Standard (non-FIPS)"
+
+
+def test_fips_setting(monkeypatch):
+    from cloudcensus.cli import fips_setting
+    monkeypatch.delenv("CLOUDCENSUS_FIPS", raising=False)
+    assert fips_setting(None) is None and fips_setting(False) is False
+    monkeypatch.setenv("CLOUDCENSUS_FIPS", "on")
+    assert fips_setting(None) is True and fips_setting(False) is False   # flag wins
+    monkeypatch.setenv("CLOUDCENSUS_FIPS", "off")
+    assert fips_setting(None) is False
+    monkeypatch.setenv("CLOUDCENSUS_FIPS", "maybe")
+    with pytest.raises(ValueError):
+        fips_setting(None)
