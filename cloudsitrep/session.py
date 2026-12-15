@@ -8,7 +8,10 @@ import boto3
 from botocore.config import Config
 from botocore.exceptions import BotoCoreError, ClientError
 
-HOME_REGION = {"aws": "us-east-1", "aws-us-gov": "us-gov-west-1", "aws-cn": "cn-north-1"}
+# Global services (IAM, S3 list, Route 53 ...) are called in the partition's home region. Partitions
+# not listed here (including the isolated aws-iso* partitions) use the first region botocore knows.
+HOME_REGION = {"aws": "us-east-1", "aws-us-gov": "us-gov-west-1", "aws-cn": "cn-north-1",
+               "aws-iso": "us-iso-east-1", "aws-iso-b": "us-isob-east-1"}
 
 # FIPS: when enabled, every client is created with use_fips_endpoint=True and the AWS SDK's
 # own endpoint rules choose the FIPS endpoint for each service. In GovCloud that is often the
@@ -21,8 +24,8 @@ class AwsContext:
     """Account-level context shared by every collector task."""
 
     def __init__(self, profile: str | None = None, region: str | None = None,
-                 fips: bool | None = None, max_attempts: int = 10):
-        self.session = boto3.Session(profile_name=profile, region_name=region)
+                 fips: bool | None = None, max_attempts: int = 10, session: boto3.Session | None = None):
+        self.session = session or boto3.Session(profile_name=profile, region_name=region)
         self.profile = profile
         self._clients: dict[tuple[str, str, bool], Any] = {}
         self._cache: dict[str, Any] = {}
@@ -40,10 +43,26 @@ class AwsContext:
         self.home_region: str = (
             self.session.region_name
             if self.session.region_name and self._region_in_partition(self.session.region_name)
-            else HOME_REGION.get(self.partition, "us-east-1")
+            else self._default_home_region()
         )
         # FIPS is on by default in GovCloud, off elsewhere, unless forced.
         self.fips: bool = (self.partition == "aws-us-gov") if fips is None else fips
+
+    def _default_home_region(self) -> str:
+        if self.partition in HOME_REGION:
+            return HOME_REGION[self.partition]
+        known = sorted(self.session.get_available_regions("ec2", partition_name=self.partition))
+        return known[0] if known else "us-east-1"
+
+    def assume(self, account: str, role_name: str) -> "AwsContext":
+        """Context for another account through a read-only role (same partition, same FIPS setting)."""
+        role_arn = f"arn:{self.partition}:iam::{account}:role/{role_name}"
+        creds = self.client("sts", self.home_region).assume_role(
+            RoleArn=role_arn, RoleSessionName="cloudsitrep", DurationSeconds=3600)["Credentials"]
+        session = boto3.Session(aws_access_key_id=creds["AccessKeyId"],
+                                aws_secret_access_key=creds["SecretAccessKey"],
+                                aws_session_token=creds["SessionToken"], region_name=self.home_region)
+        return AwsContext(session=session, fips=self.fips, max_attempts=self._max_attempts)
 
     # ---- identity / regions -------------------------------------------------
     def _sts_client(self, region: str, fips: bool):

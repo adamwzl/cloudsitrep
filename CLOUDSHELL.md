@@ -21,6 +21,8 @@ It works in both commercial and **GovCloud** CloudShell, and needs nothing insta
 ./run.sh -s core,ops                       # infrastructure + IT-operations services only
 ./run.sh -s patching,ec2_instances         # patch report only (fast)
 ./run.sh -n "PROD-GOV"                     # friendly account name on the report
+./run.sh --org                             # every account in the Organization (see README: Several accounts)
+./run.sh --cui-designation "Controlled by: ACME IT | POC: ops@example.mil"
 ./run.sh -s ec2_instances,security_group_rules -f xlsx,json
 ./run.sh verify                            # check the bundle against SHA256SUMS
 ./run.sh list                              # every collector you can pass to -s
@@ -41,12 +43,14 @@ Go to **Actions -> Download file**, paste that path (it contains spaces; copy ev
 
 | Folder | File(s) | Contains |
 |---|---|---|
-| `Report/` | `<name> - AWS Sitrep - <Mon YYYY>.xlsx` and `... CSV/` | The report: Summary, **Operations Checks**, **Patch Dashboard**, **Patch Compliance**, **Missing Patches**, OS and Software summaries, then one sheet per resource type (EC2 with OS and installed software, Patch Details, Patch Baselines, Patch Schedules, Security Group Rules, ...) |
+| `Report/` | `<name> - AWS Sitrep - <Mon YYYY>.xlsx` and `... CSV/` | The report: **Briefing**, Summary, **Operations Checks**, **Patch Dashboard**, **Patch Compliance**, **Missing Patches**, OS and Software summaries, then one sheet per resource type (EC2 with OS and installed software, Patch Details, Patch Baselines, Patch Schedules, Security Group Rules, ...) |
 | `Scan Errors/` | `... - Scan Errors.xlsx` | Only present if something could not be read |
 
 ## Notes
 
 - **Integrity:** every run first checks all bundle files against `SHA256SUMS` and stops (exit 5) if anything was altered. That catches accidents. To catch tampering, compare the zip's SHA-256 and the manifest digest from `./run.sh verify` with the values in the GitHub Release notes or your own record.
+- **Marking:** reports are marked CUI in GovCloud and COMPANY CONFIDENTIAL in commercial. Handle the download accordingly.
+- **History:** `~/cloudsitrep-output/.cloudsitrep-history` keeps the last sitrep so the next one can show what changed and how long patches have been missing. Don't delete it between runs.
 - **Exit codes:** 0 complete, 3 partial (see Scan Errors), 4 failed, 2 usage error, 5 integrity check failed.
 - **Audit log:** each run appends a JSON record to `~/cloudsitrep-output/audit.log` (who, when, account, regions, FIPS mode, endpoints, output hashes). It's a local convenience. CloudTrail is the authoritative record.
 - **Patch status and installed software:** these need the SSM agent on each instance, Patch Manager scans and (for software) SSM Inventory; see *Patch Manager* in README.md.

@@ -31,6 +31,7 @@ CATEGORY_ORDER = ["Patching", "Lifecycle", "Reliability & backup", "Security", "
 
 @dataclass
 class OpsFinding:
+    account: str
     category: str       # Patching / Lifecycle / Reliability & backup / Security / Monitoring / Cost / Housekeeping
     severity: str       # High / Medium / Low
     check: str
@@ -51,9 +52,14 @@ class CheckResult:
     not_checked: str = ""   # reason, when the source data is missing or failed somewhere
 
 
-def _failed_regions(res: ScanResult, key: str) -> set[str]:
-    return {e.get("Region", "") for e in res.errors
+def _failed(res: ScanResult, key: str) -> set[tuple[str, str]]:
+    """(account, region) pairs where a collector's data couldn't be fully read."""
+    return {(e.get("Account", res.account), e.get("Region", "")) for e in res.errors
             if e.get("Collector") == key and e.get("Severity") != "info"}
+
+
+def _failed_regions(res: ScanResult, key: str) -> set[str]:
+    return {r for _, r in _failed(res, key)}
 
 
 def _ran(res: ScanResult, key: str) -> bool:
@@ -81,10 +87,10 @@ def run_ops_checks(res: ScanResult) -> tuple[list[OpsFinding], list[CheckResult]
             cr.not_checked = f"source data incomplete in {', '.join(failed)}"
         return cr
 
-    def add(cr: CheckResult, severity, rtype, rid, name, region, detail, action):
+    def add(cr: CheckResult, severity, rtype, rid, name, region, detail, action, acct=None):
         cr.findings += 1
-        findings.append(OpsFinding(cr.category, severity, cr.check, rtype, rid, name or "", region or "",
-                                   detail, action))
+        findings.append(OpsFinding(acct or res.account, cr.category, severity, cr.check, rtype, rid, name or "",
+                                   region or "", detail, action))
 
     instances = R.get("ec2_instances", [])
     running = [i for i in instances if i.get("State") == "running"]
@@ -99,10 +105,11 @@ def run_ops_checks(res: ScanResult) -> tuple[list[OpsFinding], list[CheckResult]
             add(cr, "Medium" if near else "High", "EC2 Instance", i["InstanceId"], i.get("Name"), i.get("Region"),
                 f"{i.get('OS')}: {sup}",
                 "Plan the upgrade or migration now." if near else
-                "Upgrade or replace; buy extended support only as a stopgap.")
+                "Upgrade or replace; buy extended support only as a stopgap.", acct=i.get("Account"))
 
     # ---- Patching (Patch Manager) ---------------------------------------------------------------
-    from .patching import SCAN_STALE_DAYS, status_rows
+    from .patching import SCAN_STALE_DAYS, enrich, status_rows
+    enrich(res)
     pstat = [r for r in status_rows(res) if r["State"] in ("running", "managed (non-EC2)")] \
         if "patch_compliance" in R else []
     src = ("ec2_instances", "patch_compliance")
@@ -114,21 +121,21 @@ def run_ops_checks(res: ScanResult) -> tuple[list[OpsFinding], list[CheckResult]
             add(cr, "High", "EC2 Instance", r["InstanceId"], r["Name"], r["Region"],
                 "No SSM agent registered: Patch Manager can't scan or patch it",
                 "Install/start the SSM agent and attach an instance profile with AmazonSSMManagedInstanceCore "
-                "(or enable Default Host Management Configuration).")
+                "(or enable Default Host Management Configuration).", acct=r.get("Account"))
 
     cr = check("SSM agent offline", "Patching", src)
     for r in pstat:
         cr.checked += 1
         if r["SSMAgent"] in ("ConnectionLost", "Inactive"):
             add(cr, "Medium", "EC2 Instance", r["InstanceId"], r["Name"], r["Region"], f"SSM agent: {r['SSMAgent']}",
-                "Check the agent service, the instance profile and the route to the SSM endpoints.")
+                "Check the agent service, the instance profile and the route to the SSM endpoints.", acct=r.get("Account"))
 
     cr = check("Never scanned by Patch Manager", "Patching", src)
     for r in pstat:
         cr.checked += 1
         if r["PatchStatus"] == "Never scanned":
             add(cr, "High", "EC2 Instance", r["InstanceId"], r["Name"], r["Region"], "Managed by SSM but never scanned",
-                "Add it to a patch policy or a maintenance window that runs AWS-RunPatchBaseline.")
+                "Add it to a patch policy or a maintenance window that runs AWS-RunPatchBaseline.", acct=r.get("Account"))
 
     cr = check(f"Patch scan older than {SCAN_STALE_DAYS} days", "Patching", src)
     for r in pstat:
@@ -136,7 +143,7 @@ def run_ops_checks(res: ScanResult) -> tuple[list[OpsFinding], list[CheckResult]
         if r["ScanCurrent"] is False:
             add(cr, "Medium", "EC2 Instance", r["InstanceId"], r["Name"], r["Region"],
                 f"Last {r['LastOperation'] or 'operation'} {r['ScanAgeDays']} days ago",
-                "Check its patch schedule and the last AWS-RunPatchBaseline command result.")
+                "Check its patch schedule and the last AWS-RunPatchBaseline command result.", acct=r.get("Account"))
 
     cr = check("Missing critical or security patches", "Patching", src)
     for r in pstat:
@@ -145,7 +152,41 @@ def run_ops_checks(res: ScanResult) -> tuple[list[OpsFinding], list[CheckResult]
         if isinstance(crit, int) and isinstance(sec, int) and (crit or sec):
             add(cr, "High", "EC2 Instance", r["InstanceId"], r["Name"], r["Region"],
                 f"{crit} critical, {sec} security missing ({r['MissingCount']} missing in total)",
-                "Install now (Patch Manager Install, or Patch now in the console); see Patch Details.")
+                "Install now (Patch Manager Install, or Patch now in the console); see Patch Details.", acct=r.get("Account"))
+
+    from .patching import PATCH_SLA_DAYS
+    details = [d for d in R.get("patch_details", []) if d.get("State") in ("Missing", "Failed")]
+    by_inst: dict = {}
+    for d in details:
+        by_inst.setdefault((d.get("Account") or res.account, d["InstanceId"]), []).append(d)
+    names = {(r.get("Account") or res.account, r["InstanceId"]): r for r in pstat}
+
+    cr = check("Missing patch fixes a known-exploited CVE (CISA KEV)", "Patching", ("patch_details",))
+    for (acct, iid), items in sorted(by_inst.items(), key=str):
+        cr.checked += 1
+        kev = sorted({c for d in items for c in str(d.get("KnownExploited", "")).split(", ") if c})
+        if kev:
+            r = names.get((acct, iid), {})
+            ransom = any(d.get("Ransomware") for d in items)
+            add(cr, "High", "EC2 Instance", iid, r.get("Name") or items[0].get("InstanceName"),
+                items[0].get("Region"),
+                f"{len(kev)} known-exploited CVE(s): {', '.join(kev[:6])}{' ...' if len(kev) > 6 else ''}"
+                + (" - used in ransomware campaigns" if ransom else ""),
+                "Patch first: these vulnerabilities are being exploited in the wild (see Missing Patches).",
+                acct=acct)
+
+    cr = check(f"Critical or security patch missing over {PATCH_SLA_DAYS} days", "Patching", ("patch_details",))
+    for (acct, iid), items in sorted(by_inst.items(), key=str):
+        cr.checked += 1
+        late = [d for d in items if isinstance(d.get("DaysMissing"), int) and d["DaysMissing"] > PATCH_SLA_DAYS
+                and (d.get("KnownExploited") or str(d.get("Severity", "")).lower() in ("critical", "important", "high")
+                     or "secur" in str(d.get("Classification", "")).lower())]
+        if late:
+            r = names.get((acct, iid), {})
+            worst = max(d["DaysMissing"] for d in late)
+            add(cr, "High", "EC2 Instance", iid, r.get("Name") or items[0].get("InstanceName"), items[0].get("Region"),
+                f"{len(late)} patch(es) missing for up to {worst} days (first seen by CloudSitrep)",
+                "Escalate: past the patching window. Install, or record an approved exception.", acct=acct)
 
     cr = check("Missing other patches", "Patching", src)
     for r in pstat:
@@ -153,14 +194,14 @@ def run_ops_checks(res: ScanResult) -> tuple[list[OpsFinding], list[CheckResult]
         crit, sec, miss = r["CriticalMissing"] or 0, r["SecurityMissing"] or 0, r["MissingCount"] or 0
         if isinstance(miss, int) and miss and not (crit or sec):
             add(cr, "Medium", "EC2 Instance", r["InstanceId"], r["Name"], r["Region"], f"{miss} missing",
-                "Install in the next patch window.")
+                "Install in the next patch window.", acct=r.get("Account"))
 
     cr = check("Failed patch installs", "Patching", src)
     for r in pstat:
         cr.checked += 1
         if isinstance(r["FailedCount"], int) and r["FailedCount"]:
             add(cr, "High", "EC2 Instance", r["InstanceId"], r["Name"], r["Region"], f"{r['FailedCount']} failed",
-                "Check the AWS-RunPatchBaseline output in Run Command history, fix, and re-run Install.")
+                "Check the AWS-RunPatchBaseline output in Run Command history, fix, and re-run Install.", acct=r.get("Account"))
 
     cr = check("Patched but reboot pending", "Patching", src)
     for r in pstat:
@@ -168,27 +209,30 @@ def run_ops_checks(res: ScanResult) -> tuple[list[OpsFinding], list[CheckResult]
         if isinstance(r["PendingReboot"], int) and r["PendingReboot"]:
             add(cr, "Medium", "EC2 Instance", r["InstanceId"], r["Name"], r["Region"],
                 f"{r['PendingReboot']} patches not active until reboot (RebootOption {r['RebootOption'] or '?'})",
-                "Schedule a reboot.")
+                "Schedule a reboot.", acct=r.get("Account"))
 
     cr = check("SSM agent out of date", "Patching", ("patch_compliance",))
     for p in R.get("patch_compliance", []):
         cr.checked += 1
         if p.get("AgentLatest") is False:
             add(cr, "Low", "EC2 Instance", p.get("InstanceId"), p.get("InstanceName"), p.get("Region"),
-                f"Agent {p.get('AgentVersion')} is not the latest", "Turn on SSM agent auto-update (Quick Setup).")
+                f"Agent {p.get('AgentVersion')} is not the latest", "Turn on SSM agent auto-update (Quick Setup).", acct=p.get("Account"))
 
     cr = check("Region with managed instances but no patch schedule", "Patching", ("patch_compliance", "patch_schedules"))
-    sched_regions = {s.get("Region") for s in R.get("patch_schedules", []) if s.get("Patching") and s.get("Enabled")}
-    bad_sched = _failed_regions(res, "patch_schedules")
-    for region in sorted({p.get("Region") for p in R.get("patch_compliance", [])}):
-        if region in bad_sched:
+    sched = {(s.get("Account") or res.account, s.get("Region")) for s in R.get("patch_schedules", [])
+             if s.get("Patching") and s.get("Enabled")}
+    bad_sched = _failed(res, "patch_schedules")
+    managed = R.get("patch_compliance", [])
+    for acct, region in sorted({(p.get("Account") or res.account, p.get("Region")) for p in managed}, key=str):
+        if (acct, region) in bad_sched:
             continue
         cr.checked += 1
-        if region not in sched_regions:
-            n = sum(p.get("Region") == region for p in R.get("patch_compliance", []))
+        if (acct, region) not in sched:
+            n = sum((p.get("Account") or res.account, p.get("Region")) == (acct, region) for p in managed)
             add(cr, "High", "Region", region, "", region,
                 f"{n} managed instances, but no enabled maintenance window or association runs a patching document",
-                "Create a patch policy (Quick Setup > Patch Manager) or a maintenance window with AWS-RunPatchBaseline.")
+                "Create a patch policy (Quick Setup > Patch Manager) or a maintenance window with AWS-RunPatchBaseline.",
+                acct=acct)
 
     cr = check("Patching maintenance window disabled or without targets", "Patching", ("patch_schedules",))
     for w in R.get("patch_schedules", []):
@@ -198,7 +242,7 @@ def run_ops_checks(res: ScanResult) -> tuple[list[OpsFinding], list[CheckResult]
         if not w.get("Enabled") or w.get("Targets") == "(none)":
             add(cr, "Medium", "Maintenance Window", w.get("Name"), "", w.get("Region"),
                 "Disabled" if not w.get("Enabled") else "No registered targets",
-                "Enable it, or register targets (tags or instance IDs).")
+                "Enable it, or register targets (tags or instance IDs).", acct=w.get("Account"))
 
     cr = check("Previous-generation instance type", "Lifecycle", ("ec2_instances",))
     for i in instances:
@@ -207,7 +251,7 @@ def run_ops_checks(res: ScanResult) -> tuple[list[OpsFinding], list[CheckResult]
         if family in PREVIOUS_GEN:
             add(cr, "Low", "EC2 Instance", i["InstanceId"], i.get("Name"), i.get("Region"),
                 f"{i.get('InstanceType')} ({i.get('State')})",
-                "Move to the current generation (e.g. t3/m7i/c7i/r7i) at the next maintenance window.")
+                "Move to the current generation (e.g. t3/m7i/c7i/r7i) at the next maintenance window.", acct=i.get("Account"))
 
     cr = check("Auto Scaling group uses a launch configuration", "Lifecycle", ("autoscaling_groups",))
     for g in R.get("autoscaling_groups", []):
@@ -215,7 +259,7 @@ def run_ops_checks(res: ScanResult) -> tuple[list[OpsFinding], list[CheckResult]
         if g.get("UsesLaunchConfiguration"):
             add(cr, "Low", "Auto Scaling Group", g["AutoScalingGroupName"], "", g.get("Region"),
                 f"Launch configuration {g.get('LaunchTemplate')}",
-                "Migrate to a launch template; launch configurations get no new instance types or features.")
+                "Migrate to a launch template; launch configurations get no new instance types or features.", acct=g.get("Account"))
 
     # ---- Reliability & backup ------------------------------------------------------------------
     cr = check("RDS automated backups off", "Reliability & backup", ("rds_instances",))
@@ -225,7 +269,7 @@ def run_ops_checks(res: ScanResult) -> tuple[list[OpsFinding], list[CheckResult]
         cr.checked += 1
         if d.get("BackupRetentionDays") == 0:
             add(cr, "High", "RDS Instance", d.get("DBInstanceIdentifier"), "", d.get("Region"),
-                "Backup retention is 0 days", "Set a backup retention period (7-35 days).")
+                "Backup retention is 0 days", "Set a backup retention period (7-35 days).", acct=d.get("Account"))
 
     cr = check("Database without deletion protection", "Reliability & backup", ("rds_instances", "rds_clusters"))
     for d in R.get("rds_instances", []):
@@ -234,46 +278,51 @@ def run_ops_checks(res: ScanResult) -> tuple[list[OpsFinding], list[CheckResult]
         cr.checked += 1
         if d.get("DeletionProtection") is False:
             add(cr, "Low", "RDS Instance", d.get("DBInstanceIdentifier"), "", d.get("Region"),
-                "DeletionProtection is off", "Turn on deletion protection for production databases.")
+                "DeletionProtection is off", "Turn on deletion protection for production databases.", acct=d.get("Account"))
     for c in R.get("rds_clusters", []):
         cr.checked += 1
         if c.get("DeletionProtection") is False:
             add(cr, "Low", "RDS Cluster", c.get("DBClusterIdentifier"), "", c.get("Region"),
-                "DeletionProtection is off", "Turn on deletion protection for production databases.")
+                "DeletionProtection is off", "Turn on deletion protection for production databases.", acct=c.get("Account"))
 
     cr = check("DynamoDB point-in-time recovery off", "Reliability & backup", ("dynamodb_tables",))
     for t in R.get("dynamodb_tables", []):
         cr.checked += 1
         if t.get("PointInTimeRecovery") is False:
             add(cr, "Medium", "DynamoDB Table", t.get("TableName"), "", t.get("Region"),
-                "PITR disabled", "Enable point-in-time recovery.")
+                "PITR disabled", "Enable point-in-time recovery.", acct=t.get("Account"))
 
     # Not protected by AWS Backup: compared by ARN, only in regions where the Backup list was read.
     cr = check("Resource not protected by AWS Backup", "Reliability & backup", ("backup_protected_resources",))
     if not cr.not_checked or cr.not_checked.startswith("source data incomplete"):
-        bad = _failed_regions(res, "backup_protected_resources")
+        bad = _failed(res, "backup_protected_resources")
         protected = {r.get("ResourceArn") for r in R.get("backup_protected_resources", [])}
-        p, a = res.partition, res.account
+        p = res.partition
         cands = []
         for i in running:
-            cands.append(("EC2 Instance", i["InstanceId"], i.get("Name"), i.get("Region"),
-                          f"arn:{p}:ec2:{i.get('Region')}:{a}:instance/{i['InstanceId']}"))
+            cands.append(("EC2 Instance", i["InstanceId"], i.get("Name"), i.get("Region"), i.get("Account"),
+                          f"arn:{p}:ec2:{i.get('Region')}:{i.get('Account')}:instance/{i['InstanceId']}"))
         for d in R.get("rds_instances", []):
             if not d.get("ClusterIdentifier"):
-                cands.append(("RDS Instance", d.get("DBInstanceIdentifier"), "", d.get("Region"), d.get("_arn")))
+                cands.append(("RDS Instance", d.get("DBInstanceIdentifier"), "", d.get("Region"), d.get("Account"),
+                              d.get("_arn")))
         for c in R.get("rds_clusters", []):
-            cands.append(("RDS Cluster", c.get("DBClusterIdentifier"), "", c.get("Region"), c.get("_arn")))
+            cands.append(("RDS Cluster", c.get("DBClusterIdentifier"), "", c.get("Region"), c.get("Account"),
+                          c.get("_arn")))
         for f in R.get("efs_filesystems", []):
-            cands.append(("EFS File System", f.get("FileSystemId"), f.get("Name"), f.get("Region"), f.get("_arn")))
+            cands.append(("EFS File System", f.get("FileSystemId"), f.get("Name"), f.get("Region"), f.get("Account"),
+                          f.get("_arn")))
         for t in R.get("dynamodb_tables", []):
-            cands.append(("DynamoDB Table", t.get("TableName"), "", t.get("Region"), t.get("_arn")))
-        for rtype, rid, name, region, arn in cands:
-            if region in bad or not arn:
+            cands.append(("DynamoDB Table", t.get("TableName"), "", t.get("Region"), t.get("Account"), t.get("_arn")))
+        for rtype, rid, name, region, acct, arn in cands:
+            acct = acct or res.account
+            if (acct, region) in bad or not arn:
                 continue
             cr.checked += 1
             if arn not in protected:
                 add(cr, "Medium", rtype, rid, name, region, "No AWS Backup recovery point",
-                    "Add it to a backup plan (tag-based selection is easiest), or record why it needs none.")
+                    "Add it to a backup plan (tag-based selection is easiest), or record why it needs none.",
+                    acct=acct)
 
     cr = check("AWS Backup recovery point is stale", "Reliability & backup", ("backup_protected_resources",))
     for r in R.get("backup_protected_resources", []):
@@ -281,7 +330,7 @@ def run_ops_checks(res: ScanResult) -> tuple[list[OpsFinding], list[CheckResult]
         d = r.get("DaysSinceBackup")
         if isinstance(d, int) and d > BACKUP_STALE_DAYS:
             add(cr, "Medium", r.get("ResourceType"), r.get("ResourceArn"), r.get("ResourceName"), r.get("Region"),
-                f"Last backup {d} days ago", "Check the backup job history and the plan's schedule.")
+                f"Last backup {d} days ago", "Check the backup job history and the plan's schedule.", acct=r.get("Account"))
 
     cr = check("Load balancer with no healthy targets", "Reliability & backup", ("load_balancers",))
     for lb in R.get("load_balancers", []):
@@ -292,10 +341,10 @@ def run_ops_checks(res: ScanResult) -> tuple[list[OpsFinding], list[CheckResult]
         m = re.match(r"(\d+)/(\d+)$", healthy)
         if tgs == 0:
             add(cr, "Medium", "Load Balancer", lb.get("Name"), "", lb.get("Region"), "No target groups",
-                "Delete it if unused (it is still billed), or attach targets.")
+                "Delete it if unused (it is still billed), or attach targets.", acct=lb.get("Account"))
         elif m and int(m.group(1)) == 0:
             add(cr, "High", "Load Balancer", lb.get("Name"), "", lb.get("Region"),
-                f"0 healthy of {m.group(2)} targets", "Check target health checks and the instances behind it.")
+                f"0 healthy of {m.group(2)} targets", "Check target health checks and the instances behind it.", acct=lb.get("Account"))
 
     cr = check("Auto Scaling group with unhealthy or missing instances", "Reliability & backup", ("autoscaling_groups",))
     for g in R.get("autoscaling_groups", []):
@@ -303,7 +352,7 @@ def run_ops_checks(res: ScanResult) -> tuple[list[OpsFinding], list[CheckResult]
         if (g.get("Unhealthy") or 0) or (g.get("InService") or 0) < (g.get("Desired") or 0):
             add(cr, "Medium", "Auto Scaling Group", g["AutoScalingGroupName"], "", g.get("Region"),
                 f"{g.get('InService')} in service of {g.get('Desired')} desired, {g.get('Unhealthy')} unhealthy",
-                "Check the group's activity history for launch failures.")
+                "Check the group's activity history for launch failures.", acct=g.get("Account"))
 
     cr = check("Certificate expired or expiring soon", "Reliability & backup", ("acm_certificates",))
     for c in R.get("acm_certificates", []):
@@ -315,7 +364,7 @@ def run_ops_checks(res: ScanResult) -> tuple[list[OpsFinding], list[CheckResult]
                 c.get("Region"), f"{'Expired' if days < 0 else f'Expires in {days} days'} "
                                  f"({c.get('Type')}, in use: {c.get('InUse')})",
                 "Imported certificates never auto-renew: re-import a new one." if imported else
-                "Check that DNS/email validation still works so ACM can renew it.")
+                "Check that DNS/email validation still works so ACM can renew it.", acct=c.get("Account"))
 
     # ---- Monitoring ----------------------------------------------------------------------------
     cr = check("CloudWatch alarm in ALARM state", "Monitoring", ("cloudwatch_alarms",))
@@ -324,14 +373,14 @@ def run_ops_checks(res: ScanResult) -> tuple[list[OpsFinding], list[CheckResult]
         if a.get("State") == "ALARM":
             add(cr, "Medium", "CloudWatch Alarm", a.get("AlarmName"), "", a.get("Region"),
                 f"In ALARM since {str(a.get('Since'))[:16]} ({a.get('Metric')} {a.get('Dimensions')})",
-                "Investigate, or fix the threshold if it is noise.")
+                "Investigate, or fix the threshold if it is noise.", acct=a.get("Account"))
 
     cr = check("CloudWatch alarm with no actions", "Monitoring", ("cloudwatch_alarms",))
     for a in R.get("cloudwatch_alarms", []):
         cr.checked += 1
         if not a.get("ActionsEnabled") or not a.get("AlarmActions"):
             add(cr, "Low", "CloudWatch Alarm", a.get("AlarmName"), "", a.get("Region"),
-                "Nobody is notified when it fires", "Add an SNS action, or delete the alarm.")
+                "Nobody is notified when it fires", "Add an SNS action, or delete the alarm.", acct=a.get("Account"))
 
     # ---- Cost ----------------------------------------------------------------------------------
     cr = check("Unattached EBS volume", "Cost", ("ebs_volumes",))
@@ -340,14 +389,14 @@ def run_ops_checks(res: ScanResult) -> tuple[list[OpsFinding], list[CheckResult]
         if v.get("State") == "available":
             add(cr, "Low", "EBS Volume", v.get("VolumeId"), v.get("Name"), v.get("Region"),
                 f"{v.get('SizeGiB')} GiB {v.get('VolumeType')}, created {str(v.get('CreateTime'))[:10]}",
-                "Snapshot it if needed, then delete.")
+                "Snapshot it if needed, then delete.", acct=v.get("Account"))
 
     cr = check("gp2 volume (gp3 is cheaper)", "Cost", ("ebs_volumes",))
     for v in R.get("ebs_volumes", []):
         cr.checked += 1
         if v.get("VolumeType") == "gp2":
             add(cr, "Low", "EBS Volume", v.get("VolumeId"), v.get("Name"), v.get("Region"),
-                f"{v.get('SizeGiB')} GiB gp2", "Modify to gp3 (online, no downtime); about 20% cheaper per GiB.")
+                f"{v.get('SizeGiB')} GiB gp2", "Modify to gp3 (online, no downtime); about 20% cheaper per GiB.", acct=v.get("Account"))
 
     cr = check(f"Snapshot older than {SNAPSHOT_DAYS} days", "Cost", ("ebs_snapshots",))
     for s in R.get("ebs_snapshots", []):
@@ -356,14 +405,14 @@ def run_ops_checks(res: ScanResult) -> tuple[list[OpsFinding], list[CheckResult]
         if age is not None and age > SNAPSHOT_DAYS:
             add(cr, "Low", "EBS Snapshot", s.get("SnapshotId"), s.get("Name"), s.get("Region"),
                 f"{age} days old, {s.get('SizeGiB')} GiB - {s.get('Description') or ''}".strip(" -"),
-                "Delete if no retention rule needs it, or move to the archive tier.")
+                "Delete if no retention rule needs it, or move to the archive tier.", acct=s.get("Account"))
 
     cr = check("Elastic IP not attached", "Cost", ("elastic_ips",))
     for e in R.get("elastic_ips", []):
         cr.checked += 1
         if not e.get("Associated"):
             add(cr, "Low", "Elastic IP", e.get("PublicIp"), e.get("Name"), e.get("Region"),
-                "Allocated but not associated (billed hourly)", "Release it if it is not reserved for a reason.")
+                "Allocated but not associated (billed hourly)", "Release it if it is not reserved for a reason.", acct=e.get("Account"))
 
     cr = check(f"Instance stopped more than {STOPPED_DAYS} days", "Cost", ("ec2_instances",))
     for i in instances:
@@ -374,7 +423,7 @@ def run_ops_checks(res: ScanResult) -> tuple[list[OpsFinding], list[CheckResult]
         if age is not None and age > STOPPED_DAYS:
             add(cr, "Low", "EC2 Instance", i["InstanceId"], i.get("Name"), i.get("Region"),
                 f"Stopped since {i.get('StoppedSince')} ({age} days); its EBS volumes are still billed",
-                "Create an AMI and terminate it, or document why it is kept.")
+                "Create an AMI and terminate it, or document why it is kept.", acct=i.get("Account"))
 
     # ---- Housekeeping --------------------------------------------------------------------------
     cr = check("Secret not rotated", "Housekeeping", ("secrets",))
@@ -382,7 +431,7 @@ def run_ops_checks(res: ScanResult) -> tuple[list[OpsFinding], list[CheckResult]
         cr.checked += 1
         if not s.get("RotationEnabled"):
             add(cr, "Low", "Secret", s.get("Name"), "", s.get("Region"), "Automatic rotation is off",
-                "Turn on rotation, or record the manual rotation procedure.")
+                "Turn on rotation, or record the manual rotation procedure.", acct=s.get("Account"))
 
     cr = check(f"Secret not read for {SECRET_IDLE_DAYS} days", "Housekeeping", ("secrets",))
     for s in R.get("secrets", []):
@@ -390,14 +439,14 @@ def run_ops_checks(res: ScanResult) -> tuple[list[OpsFinding], list[CheckResult]
         d = s.get("DaysSinceAccess")
         if isinstance(d, int) and d > SECRET_IDLE_DAYS:
             add(cr, "Low", "Secret", s.get("Name"), "", s.get("Region"), f"Last read {d} days ago",
-                "Confirm it is still needed; delete it if not (it costs per secret per month).")
+                "Confirm it is still needed; delete it if not (it costs per secret per month).", acct=s.get("Account"))
 
     cr = check("ECR repository without scan on push", "Housekeeping", ("ecr_repositories",))
     for r in R.get("ecr_repositories", []):
         cr.checked += 1
         if r.get("ScanOnPush") is False:
             add(cr, "Low", "ECR Repository", r.get("RepositoryName"), "", r.get("Region"),
-                "Images are not scanned when pushed", "Turn on scan on push, or registry-level enhanced scanning.")
+                "Images are not scanned when pushed", "Turn on scan on push, or registry-level enhanced scanning.", acct=r.get("Account"))
 
     cr = check("SQS queue without a dead-letter queue", "Housekeeping", ("sqs_queues",))
     dlq_names = set()
@@ -412,7 +461,7 @@ def run_ops_checks(res: ScanResult) -> tuple[list[OpsFinding], list[CheckResult]
         if q.get("DeadLetterQueue") is False:
             add(cr, "Low", "SQS Queue", q.get("QueueName"), "", q.get("Region"),
                 "Messages that keep failing are retried until they expire",
-                "Add a redrive policy to a dead-letter queue.")
+                "Add a redrive policy to a dead-letter queue.", acct=q.get("Account"))
 
     # ---- Security ------------------------------------------------------------------------------
     cr = check("Security group open to the internet", "Security", ("security_group_rules",))
@@ -422,7 +471,7 @@ def run_ops_checks(res: ScanResult) -> tuple[list[OpsFinding], list[CheckResult]
         if r.get("OpenToWorld") in (True, "True", "true") and ports not in ("80", "443"):
             add(cr, "High" if ports in ("22", "3389", "all") else "Medium", "Security Group", r.get("GroupId"),
                 r.get("GroupName"), r.get("Region"), f"Inbound {r.get('Protocol')}/{ports} from {r.get('Source')}",
-                "Limit the source to known ranges; use Session Manager instead of open SSH/RDP.")
+                "Limit the source to known ranges; use Session Manager instead of open SSH/RDP.", acct=r.get("Account"))
 
     cr = check("Publicly reachable data or endpoint", "Security",
                ("rds_instances", "s3_buckets", "lambda_functions"))
@@ -430,40 +479,40 @@ def run_ops_checks(res: ScanResult) -> tuple[list[OpsFinding], list[CheckResult]
         cr.checked += 1
         if d.get("PubliclyAccessible") is True:
             add(cr, "High", "RDS Instance", d.get("DBInstanceIdentifier"), "", d.get("Region"),
-                "Database is publicly accessible", "Set PubliclyAccessible to false.")
+                "Database is publicly accessible", "Set PubliclyAccessible to false.", acct=d.get("Account"))
     for b in R.get("s3_buckets", []):
         cr.checked += 1
         if b.get("PolicyIsPublic") is True or b.get("AclPublic") is True:
             add(cr, "High", "S3 Bucket", b.get("Bucket"), "", b.get("BucketRegion"),
                 f"Public by {'policy' if b.get('PolicyIsPublic') is True else 'ACL'}",
-                "Remove public access unless the bucket is meant to be public; turn on Block Public Access.")
+                "Remove public access unless the bucket is meant to be public; turn on Block Public Access.", acct=b.get("Account"))
     for fn in R.get("lambda_functions", []):
         cr.checked += 1
         if "NONE" in str(fn.get("FunctionUrlAuth", "")).split(", "):
             add(cr, "Medium", "Lambda Function", fn.get("FunctionName"), "", fn.get("Region"),
-                "Function URL with AuthType NONE", "Use AuthType AWS_IAM or put authentication in front.")
+                "Function URL with AuthType NONE", "Use AuthType AWS_IAM or put authentication in front.", acct=fn.get("Account"))
     for o in R.get("opensearch_domains", []):
         cr.checked += 1
         if o.get("VpcId") == "(public)":
             add(cr, "Medium", "OpenSearch Domain", o.get("DomainName"), "", o.get("Region"),
-                "Public endpoint (not in a VPC)", "Move the domain into a VPC.")
+                "Public endpoint (not in a VPC)", "Move the domain into a VPC.", acct=o.get("Account"))
     for e in R.get("eks_clusters", []):
         cr.checked += 1
         if e.get("PublicEndpoint") in (True, "True") and "0.0.0.0/0" in str(e.get("PublicAccessCidrs")):
             add(cr, "Medium", "EKS Cluster", e.get("ClusterName"), "", e.get("Region"),
-                "API endpoint open to 0.0.0.0/0", "Use a private endpoint or restrict the CIDRs.")
+                "API endpoint open to 0.0.0.0/0", "Use a private endpoint or restrict the CIDRs.", acct=e.get("Account"))
     for lb in R.get("load_balancers", []):
         plain = str(lb.get("HTTPWithoutRedirect") or "")
         if lb.get("Scheme") == "internet-facing" and plain and not plain.startswith("<"):
             add(cr, "Medium", "Load Balancer", lb.get("Name"), "", lb.get("Region"),
-                f"Plain HTTP on port {plain} with no redirect to HTTPS", "Redirect HTTP to HTTPS.")
+                f"Plain HTTP on port {plain} with no redirect to HTTPS", "Redirect HTTP to HTTPS.", acct=lb.get("Account"))
 
     cr = check("Instance allows IMDSv1", "Security", ("ec2_instances",))
     for i in instances:
         cr.checked += 1
         if i.get("IMDSv2Required") is False:
             add(cr, "Low", "EC2 Instance", i["InstanceId"], i.get("Name"), i.get("Region"),
-                "IMDSv2 not required", "Set HttpTokens=required (check the app supports IMDSv2 first).")
+                "IMDSv2 not required", "Set HttpTokens=required (check the app supports IMDSv2 first).", acct=i.get("Account"))
 
     cr = check("IAM user with console access and no MFA", "Security", ("iam_users",))
     for u in R.get("iam_users", []):
@@ -471,7 +520,7 @@ def run_ops_checks(res: ScanResult) -> tuple[list[OpsFinding], list[CheckResult]
         if u.get("ConsoleAccess") in (True, "true") and u.get("MFAEnabled") is False:
             priv = u.get("Privileged") is True
             add(cr, "High" if priv else "Medium", "IAM User", u.get("UserName"), "", "global",
-                "Administrator without MFA" if priv else "Console password without MFA", "Require MFA.")
+                "Administrator without MFA" if priv else "Console password without MFA", "Require MFA.", acct=u.get("Account"))
 
     cr = check("Old or unused IAM credentials", "Security", ("iam_users",))
     for u in R.get("iam_users", []):
@@ -479,45 +528,54 @@ def run_ops_checks(res: ScanResult) -> tuple[list[OpsFinding], list[CheckResult]
         age = u.get("OldestActiveKeyAgeDays")
         if isinstance(age, int) and age > KEY_AGE_DAYS:
             add(cr, "Medium", "IAM User", u.get("UserName"), "", "global", f"Active access key {age} days old",
-                "Rotate the key, or replace it with a role.")
+                "Rotate the key, or replace it with a role.", acct=u.get("Account"))
         last = [d for d in (days_since(u.get(k)) for k in ("PasswordLastUsed", "AccessKey1LastUsed",
                                                             "AccessKey2LastUsed")) if d is not None]
         idle = min(last) if last else days_since(u.get("CreateDate"))
         if idle is not None and idle > INACTIVE_DAYS and (u.get("ConsoleAccess") in (True, "true")
                                                           or (u.get("ActiveAccessKeys") or 0) > 0):
             add(cr, "Medium", "IAM User", u.get("UserName"), "", "global",
-                f"Credentials active but unused for {idle} days", "Disable the password and keys.")
+                f"Credentials active but unused for {idle} days", "Disable the password and keys.", acct=u.get("Account"))
 
     cr = check("Root account risk", "Security", ("iam_account_settings",))
-    settings = {r.get("Setting"): r.get("Value") for r in R.get("iam_account_settings", [])}
-    if settings:
+    by_acct: dict = {}
+    for r in R.get("iam_account_settings", []):
+        by_acct.setdefault(r.get("Account", res.account), {})[r.get("Setting")] = r.get("Value")
+    for acct, settings in sorted(by_acct.items(), key=str):
         cr.checked += 1
         if str(settings.get("Summary.AccountMFAEnabled")) == "0":
-            add(cr, "High", "AWS Account", res.account, "", "global", "Root user has no MFA", "Enable MFA on root.")
+            add(cr, "High", "AWS Account", acct, "", "global", "Root user has no MFA", "Enable MFA on root.", acct=acct)
         if str(settings.get("Summary.AccountAccessKeysPresent")) == "1":
-            add(cr, "High", "AWS Account", res.account, "", "global", "Root user has access keys", "Delete them.")
+            add(cr, "High", "AWS Account", acct, "", "global", "Root user has access keys", "Delete them.", acct=acct)
 
     cr = check("Unencrypted storage", "Security", ("ebs_volumes", "rds_instances", "s3_buckets"))
     for v in R.get("ebs_volumes", []):
         cr.checked += 1
         if v.get("Encrypted") is False:
             add(cr, "Low", "EBS Volume", v.get("VolumeId"), v.get("Name"), v.get("Region"), "Not encrypted",
-                "Turn on EBS encryption by default; migrate the data at the next rebuild.")
+                "Turn on EBS encryption by default; migrate the data at the next rebuild.", acct=v.get("Account"))
     for d in R.get("rds_instances", []):
         cr.checked += 1
         if d.get("StorageEncrypted") is False:
             add(cr, "Medium", "RDS Instance", d.get("DBInstanceIdentifier"), "", d.get("Region"), "Not encrypted",
-                "Restore from an encrypted snapshot copy.")
+                "Restore from an encrypted snapshot copy.", acct=d.get("Account"))
     for b in R.get("s3_buckets", []):
         cr.checked += 1
         if str(b.get("DefaultEncryption")) == "none":
             add(cr, "Low", "S3 Bucket", b.get("Bucket"), "", b.get("BucketRegion"), "No default encryption",
-                "Set default encryption.")
+                "Set default encryption.", acct=b.get("Account"))
 
     # Checks whose source collector was not part of this scan at all are not listed.
     results = [c for c in summary.values() if not c.not_checked.startswith("not scanned")]
+    # Within a severity and category: known-exploited first, then overdue, then checks in the order defined
+    rank = {name: i for i, name in enumerate(summary)}
+    rank["Missing patch fixes a known-exploited CVE (CISA KEV)"] = -2
+    for name in summary:
+        if name.startswith("Critical or security patch missing over"):
+            rank[name] = -1
     findings.sort(key=lambda f: (SEVERITY_ORDER.get(f.severity, 9), CATEGORY_ORDER.index(f.category)
-                                 if f.category in CATEGORY_ORDER else 9, f.check, f.region, str(f.resource)))
+                                 if f.category in CATEGORY_ORDER else 9, rank.get(f.check, 99), f.region,
+                                 str(f.resource)))
     return findings, results
 
 
@@ -528,13 +586,13 @@ NOT_COVERED = (
 )
 
 
-FINDING_COLUMNS = ("Severity", "Category", "Check", "Resource type", "Resource", "Name", "Region", "Detail",
-                   "Suggested action")
+FINDING_COLUMNS = ("Severity", "Category", "Check", "Resource type", "Resource", "Name", "Account", "Region",
+                   "Detail", "Suggested action")
 
 
 def finding_rows(findings: list[OpsFinding]) -> list[dict]:
     return [dict(zip(FINDING_COLUMNS, (f.severity, f.category, f.check, f.resource_type, f.resource, f.name,
-                                       f.region, f.detail, f.action))) for f in findings]
+                                       f.account, f.region, f.detail, f.action))) for f in findings]
 
 
 def check_rows(results: list[CheckResult]) -> list[dict]:

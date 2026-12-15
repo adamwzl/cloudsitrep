@@ -13,6 +13,8 @@ from .util import days_since
 
 # A scan older than this is "out of date" (override with CLOUDSITREP_PATCH_SCAN_DAYS).
 SCAN_STALE_DAYS = int(os.environ.get("CLOUDSITREP_PATCH_SCAN_DAYS", "7"))
+# A critical/security (or known-exploited) patch missing longer than this is overdue.
+PATCH_SLA_DAYS = int(os.environ.get("CLOUDSITREP_PATCH_SLA_DAYS", "30"))
 
 STATUSES = ("Non-compliant", "Reboot pending", "Compliant", "Never scanned", "Not managed (no SSM agent)",
             "Unknown (patch data unreadable)")
@@ -20,8 +22,20 @@ STATUSES = ("Non-compliant", "Reboot pending", "Compliant", "Never scanned", "No
 _SEV_ORDER = {"critical": 0, "important": 1, "high": 2, "medium": 3, "moderate": 4, "low": 5}
 
 
-def _unreadable_regions(res: ScanResult, key: str) -> set[str]:
-    return {e.get("Region", "") for e in res.errors if e.get("Collector") == key and e.get("Severity") == "error"}
+def enrich(res: ScanResult) -> None:
+    """Mark patch rows that fix a CISA known-exploited vulnerability (idempotent)."""
+    from .kev import known_exploited, ransomware
+    for r in res.rows.get("patch_details", []):
+        if "KnownExploited" in r:
+            continue
+        hits = known_exploited(r.get("CVEs"))
+        r["KnownExploited"] = ", ".join(hits)
+        r["Ransomware"] = "Known" if hits and ransomware(hits) else ""
+
+
+def _unreadable(res: ScanResult, key: str) -> set[tuple[str, str]]:
+    return {(e.get("Account", res.account), e.get("Region", "")) for e in res.errors
+            if e.get("Collector") == key and e.get("Severity") == "error"}
 
 
 def _baseline_names(res: ScanResult) -> dict[str, str]:
@@ -37,7 +51,14 @@ def status_rows(res: ScanResult) -> list[dict]:
     R = res.rows
     pc = {p["InstanceId"]: p for p in R.get("patch_compliance", [])}
     detail_counts = Counter(p["InstanceId"] for p in R.get("patch_details", []))
-    unreadable = _unreadable_regions(res, "patch_compliance")
+    kev_missing, oldest = Counter(), {}
+    for d in R.get("patch_details", []):
+        if d.get("State") in ("Missing", "Failed"):
+            if d.get("KnownExploited"):
+                kev_missing[d["InstanceId"]] += 1
+            if isinstance(d.get("DaysMissing"), int):
+                oldest[d["InstanceId"]] = max(oldest.get(d["InstanceId"], 0), d["DaysMissing"])
+    unreadable = _unreadable(res, "patch_compliance")
     names = _baseline_names(res)
     ec2 = {i["InstanceId"]: i for i in R.get("ec2_instances", []) if i.get("State") != "terminated"}
     rows = []
@@ -55,7 +76,7 @@ def status_rows(res: ScanResult) -> list[dict]:
                 status = "Reboot pending"
             else:
                 status = "Compliant"
-        elif region in unreadable or "patch_compliance" not in R:
+        elif (i.get("Account", res.account), region) in unreadable or "patch_compliance" not in R:
             status = "Unknown (patch data unreadable)"
         else:
             status = "Not managed (no SSM agent)"
@@ -65,6 +86,7 @@ def status_rows(res: ScanResult) -> list[dict]:
         rows.append({
             "InstanceId": iid,
             "Name": i.get("Name") or p.get("InstanceName", ""),
+            "Account": i.get("Account") or p.get("Account", ""),
             "Region": region,
             "State": i.get("State", "managed (non-EC2)"),
             "OS": i.get("OS") or p.get("Platform", ""),
@@ -73,6 +95,8 @@ def status_rows(res: ScanResult) -> list[dict]:
             "SecurityMissing": p.get("SecurityMissing", ""),
             "MissingCount": p.get("MissingCount", ""),
             "FailedCount": p.get("FailedCount", ""),
+            "KnownExploitedMissing": kev_missing.get(iid, 0) if detail_counts.get(iid) else "",
+            "OldestMissingDays": oldest.get(iid, ""),
             "PendingReboot": p.get("InstalledPendingReboot", ""),
             "LastOperation": p.get("LastOperation", ""),
             "LastOperationDate": p.get("LastOperationEnd", ""),
@@ -86,7 +110,8 @@ def status_rows(res: ScanResult) -> list[dict]:
             "PatchDetails": f"{detail_counts[iid]} patches" if detail_counts.get(iid) else "",
         })
     order = {s: n for n, s in enumerate(STATUSES)}
-    rows.sort(key=lambda r: (order.get(r["PatchStatus"], 9), -(r["CriticalMissing"] or 0)
+    rows.sort(key=lambda r: (order.get(r["PatchStatus"], 9), -(r["KnownExploitedMissing"] or 0),
+                             -(r["CriticalMissing"] or 0)
                              if isinstance(r["CriticalMissing"], int) else 0, (r["Name"] or "~").lower(),
                              r["InstanceId"]))
     return rows
@@ -101,17 +126,23 @@ def missing_patch_rows(res: ScanResult) -> list[dict]:
         key = (p.get("Title", ""), p.get("KBId", ""))
         g = groups.setdefault(key, {"Title": key[0], "KBId": key[1], "Classification": p.get("Classification", ""),
                                     "Severity": p.get("Severity", ""), "CVEs": p.get("CVEs", ""),
-                                    "_missing": set(), "_failed": set(), "_names": {}})
+                                    "KnownExploited": p.get("KnownExploited", ""), "Ransomware": p.get("Ransomware", ""),
+                                    "_missing": set(), "_failed": set(), "_names": {}, "_days": 0})
+        if isinstance(p.get("DaysMissing"), int):
+            g["_days"] = max(g["_days"], p["DaysMissing"])
         (g["_failed"] if p.get("State") == "Failed" else g["_missing"]).add(p["InstanceId"])
         g["_names"][p["InstanceId"]] = p.get("InstanceName") or p["InstanceId"]
     out = []
     for g in groups.values():
         ids = sorted(g["_missing"] | g["_failed"], key=lambda x: g["_names"][x].lower())
         shown = ", ".join(g["_names"][x] for x in ids[:30]) + (f" ... (+{len(ids) - 30})" if len(ids) > 30 else "")
-        out.append({"Severity": g["Severity"], "Classification": g["Classification"], "Title": g["Title"],
+        out.append({"Severity": g["Severity"], "KnownExploited": g["KnownExploited"], "Ransomware": g["Ransomware"],
+                    "Classification": g["Classification"], "Title": g["Title"],
                     "KBId": g["KBId"], "Instances": len(ids), "Missing": len(g["_missing"]),
-                    "Failed": len(g["_failed"]), "CVEs": g["CVEs"], "InstanceNames": shown})
-    out.sort(key=lambda r: (_SEV_ORDER.get(str(r["Severity"]).lower(), 9), -r["Instances"], str(r["Title"]).lower()))
+                    "Failed": len(g["_failed"]), "OldestDaysMissing": g["_days"], "CVEs": g["CVEs"],
+                    "InstanceNames": shown})
+    out.sort(key=lambda r: (not r["KnownExploited"], _SEV_ORDER.get(str(r["Severity"]).lower(), 9), -r["Instances"],
+                            str(r["Title"]).lower()))
     return out
 
 
@@ -149,6 +180,9 @@ def dashboard(res: ScanResult) -> dict:
         "reboot": sum(1 for r in in_scope if num(r["PendingReboot"])),
         "stale": sum(1 for r in in_scope if r["ScanCurrent"] is False),
         "agent_offline": sum(1 for r in in_scope if r["SSMAgent"] in ("ConnectionLost", "Inactive")),
+        "kev_patches": sum(1 for p in missing_patch_rows(res) if p["KnownExploited"]),
+        "kev_instances": sum(1 for r in in_scope if num(r["KnownExploitedMissing"])),
+        "overdue_instances": sum(1 for r in in_scope if num(r["OldestMissingDays"]) > PATCH_SLA_DAYS),
         "by_os": breakdown("OS"),
         "by_region": breakdown("Region"),
         "by_group": breakdown("PatchGroup"),

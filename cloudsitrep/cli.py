@@ -58,6 +58,24 @@ def build_parser() -> argparse.ArgumentParser:
                    help="authorization-boundary file: the regions (and optionally accounts) in scope, "
                         "one per line; the scan is limited to them and refuses other accounts")
     s.add_argument("-q", "--quiet", action="store_true", help="no progress output")
+    s.add_argument("--accounts", type=_csv_list, default=None,
+                   help="scan these account IDs too, by assuming --role-name in each (comma-separated)")
+    s.add_argument("--org", action="store_true",
+                   help="scan every active account in the AWS Organization (run from the management or a "
+                        "delegated administrator account) by assuming --role-name in each")
+    s.add_argument("--role-name", default=os.environ.get("CLOUDSITREP_ROLE_NAME", "CloudSitrepReadOnly"),
+                   help="read-only role to assume in each account (default CloudSitrepReadOnly)")
+    s.add_argument("--marking", default=None,
+                   help="handling banner on every report. Default: CUI in GovCloud, COMPANY CONFIDENTIAL in "
+                        "commercial; required in other partitions. 'none' turns it off")
+    s.add_argument("--cui-designation", default=os.environ.get("CLOUDSITREP_CUI_DESIGNATION", ""),
+                   help='CUI designation indicator printed under the banner, e.g. '
+                        '"Controlled by: ACME IT | CUI Category: CTI | POC: ops@example.mil"')
+    s.add_argument("--history", type=Path, default=None,
+                   help="folder for sitrep history (changes since last run, patch aging). "
+                        "Default: <output>/.cloudsitrep-history")
+    s.add_argument("--no-history", dest="use_history", action="store_false", default=True,
+                   help="don't read or write history")
     s.add_argument("--audit-log", type=Path, default=None,
                    help="append a JSON audit record of this run to this file")
     s.add_argument("--no-zip", dest="zip", action="store_false", default=True,
@@ -67,6 +85,13 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_parser("list", help="list collectors and groups")
     pol = sub.add_parser("policy", help="print a least-privilege read-only IAM policy")
     pol.add_argument("-s", "--services", type=_csv_list, default=["all"])
+    pol.add_argument("--hub", action="store_true",
+                     help="also allow assuming the read-only role in other accounts and listing the "
+                          "Organization (for --accounts / --org scans)")
+    pol.add_argument("--role-name", default="CloudSitrepReadOnly")
+    pol.add_argument("--member-role-template", action="store_true",
+                     help="print a CloudFormation template (deployable as a StackSet) that creates the read-only "
+                          "role in each member account, trusting your hub account")
     sub.add_parser("menu", help="interactive menu (same as no arguments)")
     return p
 
@@ -96,6 +121,23 @@ def iam_policy(services: list[str]) -> dict:
             statements.append({"Sid": "CloudSitrepApiGatewayListOnly", "Effect": "Allow",
                                "Action": [action], "Resource": resources})
     return {"Version": "2012-10-17", "Statement": statements}
+
+
+def member_role_template(policy: dict, role_name: str) -> dict:
+    """CloudFormation for the read-only role CloudSitrep assumes in each member account."""
+    return {
+        "AWSTemplateFormatVersion": "2010-09-09",
+        "Description": "CloudSitrep read-only role (Describe/List/Get only) assumed from the hub account",
+        "Parameters": {"HubAccountId": {"Type": "String", "AllowedPattern": "^[0-9]{12}$",
+                                        "Description": "Account that runs CloudSitrep"}},
+        "Resources": {"CloudSitrepRole": {"Type": "AWS::IAM::Role", "Properties": {
+            "RoleName": role_name,
+            "MaxSessionDuration": 3600,
+            "AssumeRolePolicyDocument": {"Version": "2012-10-17", "Statement": [{
+                "Effect": "Allow", "Action": "sts:AssumeRole",
+                "Principal": {"AWS": {"Fn::Sub": "arn:${AWS::Partition}:iam::${HubAccountId}:root"}}}]},
+            "Policies": [{"PolicyName": "CloudSitrepReadOnly", "PolicyDocument": policy}]}}},
+    }
 
 
 def resolve_regions(aws, requested: list[str] | None) -> list[str]:
@@ -155,8 +197,19 @@ def read_boundary(path: Path) -> tuple[list[str], list[str]]:
     return list(dict.fromkeys(regions)), accounts
 
 
+def target_accounts(aws, accounts: list[str] | None, org: bool) -> list[str]:
+    """Accounts to scan besides (or instead of) the caller's: explicit list or the whole Organization."""
+    if org:
+        orgs = aws.client("organizations", aws.home_region)
+        found = [a["Id"] for page in orgs.get_paginator("list_accounts").paginate()
+                 for a in page["Accounts"] if a.get("Status") == "ACTIVE"]
+        return sorted(set(found))
+    return sorted(set(accounts or []))
+
+
 def do_scan(profile, regions, services, formats, output, account_name="", workers=8, fips=None,
-            quiet=False, audit_log=None, zip_output=True, boundary=None) -> int:
+            quiet=False, audit_log=None, zip_output=True, boundary=None, accounts=None, org=False,
+            role_name="CloudSitrepReadOnly", marking=None, designation="", history=None, use_history=True) -> int:
     for f in formats:
         if f not in FORMATS:
             print(f"error: unknown format {f!r} (choose from {', '.join(FORMATS)})", file=sys.stderr)
@@ -185,27 +238,68 @@ def do_scan(profile, regions, services, formats, output, account_name="", worker
         print(f"error: could not verify credentials: {exc}", file=sys.stderr)
         return 2
 
-    if baccounts and aws.account not in baccounts:
-        print(f"error: account {aws.account} is not in the boundary file {boundary} "
-              f"({', '.join(baccounts)}); refusing to scan it", file=sys.stderr)
-        return 2
     try:
-        if bregions is not None:
-            # The boundary decides the regions. -r can only narrow it, never widen it.
-            in_scope = resolve_regions(aws, bregions)
-            asked = resolve_regions(aws, regions) if regions not in (None, ["all"]) else in_scope
-            outside = [r for r in asked if r not in in_scope]
-            if outside:
-                raise ValueError(f"region(s) {', '.join(outside)} are outside the boundary file {boundary}")
-            regions = asked
-        else:
-            regions = resolve_regions(aws, regions)
-    except ValueError as exc:
+        from .marking import MarkingRequired, resolve
+        mark = resolve(aws.partition, marking)
+    except MarkingRequired as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
 
-    result = run_scan(aws, collectors, regions, workers=workers, quiet=quiet)
-    result.boundary = f"{Path(boundary).name} ({len(regions)} region{'' if len(regions) == 1 else 's'})" if boundary else ""
+    try:
+        others = target_accounts(aws, accounts, org)
+    except (ClientError, BotoCoreError) as exc:
+        print(f"error: could not list the Organization's accounts: {exc}", file=sys.stderr)
+        return 2
+    wanted = others or [aws.account]
+    if baccounts:
+        outside = [a for a in wanted if a not in baccounts]
+        if outside:
+            print(f"error: account(s) {', '.join(outside)} are not in the boundary file {boundary} "
+                  f"({', '.join(baccounts)}); refusing to scan them", file=sys.stderr)
+            return 2
+
+    def regions_for(ctx):
+        if bregions is not None:
+            # The boundary decides the regions. -r can only narrow it, never widen it.
+            in_scope = resolve_regions(ctx, bregions)
+            asked = resolve_regions(ctx, regions) if regions not in (None, ["all"]) else in_scope
+            outside = [r for r in asked if r not in in_scope]
+            if outside:
+                raise ValueError(f"region(s) {', '.join(outside)} are outside the boundary file {boundary}")
+            return asked
+        return resolve_regions(ctx, regions)
+
+    if not quiet:
+        print(f"Report marking: {mark or '(none)'}", file=sys.stderr)
+    from .runner import merge_results
+    results, access_errors, contexts = [], [], []
+    for acct in wanted:
+        try:
+            ctx = aws if acct == aws.account else aws.assume(acct, role_name)
+        except (ClientError, BotoCoreError) as exc:
+            access_errors.append({"Account": acct, "Collector": "account-access", "Region": "global",
+                                  "Severity": "error", "Code": "AssumeRoleFailed",
+                                  "Message": f"could not assume {role_name} in {acct}: {exc}"[:500]})
+            if not quiet:
+                print(f"  account {acct}: could not assume {role_name} - skipped", file=sys.stderr)
+            continue
+        try:
+            scan_regions = regions_for(ctx)
+        except ValueError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 2
+        contexts.append(ctx)
+        results.append(run_scan(ctx, collectors, scan_regions, workers=workers, quiet=quiet))
+    if not results:
+        print("error: no account could be scanned", file=sys.stderr)
+        return 4
+    result = merge_results(results, access_errors)
+    result.marking, result.designation = mark, (designation if mark == "CUI" else "")
+    n_regions = len(result.regions)
+    result.boundary = f"{Path(boundary).name} ({n_regions} region{'' if n_regions == 1 else 's'})" if boundary else ""
+    if use_history:
+        from .history import apply_history
+        apply_history(result, Path(history) if history else Path(output) / ".cloudsitrep-history")
     output = Path(output)
     if zip_output:
         # Write into a private staging folder, then package everything into one zip in `output`.
@@ -220,7 +314,7 @@ def do_scan(profile, regions, services, formats, output, account_name="", worker
             zpath = package(paths, output, base_name(result, account_name))
             if audit_log:
                 from .audit import append_audit_record
-                append_audit_record(Path(audit_log), aws, result, paths + [zpath], account_name)
+                append_audit_record(Path(audit_log), aws, result, paths + [zpath], account_name, contexts)
         finally:
             shutil.rmtree(stage, ignore_errors=True)
         print(zpath)
@@ -234,7 +328,7 @@ def do_scan(profile, regions, services, formats, output, account_name="", worker
         paths = write_all(result, output, formats, account_name)
         if audit_log:
             from .audit import append_audit_record
-            append_audit_record(Path(audit_log), aws, result, paths, account_name)
+            append_audit_record(Path(audit_log), aws, result, paths, account_name, contexts)
         for p in paths:
             print(p)
     from .runner import scan_status
@@ -253,11 +347,22 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "list":
         return cmd_list()
     if args.command == "policy":
-        print(json.dumps(iam_policy(args.services), indent=2))
+        pol = iam_policy(args.services)
+        if args.member_role_template:
+            print(json.dumps(member_role_template(pol, args.role_name), indent=2))
+            return 0
+        if args.hub:
+            pol["Statement"].append({"Sid": "CloudSitrepAssumeMemberRole", "Effect": "Allow",
+                                     "Action": ["sts:AssumeRole"],
+                                     "Resource": f"arn:*:iam::*:role/{args.role_name}"})
+            pol["Statement"].append({"Sid": "CloudSitrepListAccounts", "Effect": "Allow",
+                                     "Action": ["organizations:ListAccounts"], "Resource": "*"})
+        print(json.dumps(pol, indent=2))
         return 0
     return do_scan(args.profile, args.regions, args.services, args.format, args.output,
                    args.account_name, args.workers, args.fips, args.quiet, args.audit_log, args.zip,
-                   args.boundary)
+                   args.boundary, args.accounts, args.org, args.role_name, args.marking, args.cui_designation,
+                   args.history, args.use_history)
 
 
 if __name__ == "__main__":

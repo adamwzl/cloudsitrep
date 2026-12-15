@@ -45,7 +45,11 @@ def build_manifest_digest() -> str:
     return _sha256(m) if m.is_file() else ""
 
 
-def append_audit_record(log: Path, aws, result, outputs: list[Path], account_name: str = "") -> dict:
+def append_audit_record(log: Path, aws, result, outputs: list[Path], account_name: str = "",
+                        contexts: list | None = None) -> dict:
+    endpoints = set(aws.endpoints)
+    for ctx in contexts or []:
+        endpoints |= ctx.endpoints
     rec = {
         "time_utc": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "scan_started_utc": result.started.isoformat(timespec="seconds"),
@@ -53,10 +57,11 @@ def append_audit_record(log: Path, aws, result, outputs: list[Path], account_nam
         "tool": {"name": "cloudsitrep", "version": __version__, "build_manifest_sha256": build_manifest_digest()},
         "operator": {"caller_arn": aws.arn, "os_user": os.environ.get("USER", ""),
                      "aws_execution_env": os.environ.get("AWS_EXECUTION_ENV", "")},
-        "target": {"account": aws.account, "account_name": account_name, "partition": aws.partition,
-                   "regions": result.regions},
+        "target": {"account": aws.account, "accounts": getattr(result, "accounts", []) or [aws.account],
+                   "account_name": account_name, "partition": aws.partition, "regions": result.regions,
+                   "marking": getattr(result, "marking", "")},
         "collectors": [c.key for c in result.collectors],
-        "crypto": {"fips_endpoints": aws.fips, "endpoints_contacted": sorted(aws.endpoints),
+        "crypto": {"fips_endpoints": aws.fips, "endpoints_contacted": sorted(endpoints),
                    "python": platform.python_version(), "openssl": ssl.OPENSSL_VERSION,
                    "host_kernel_fips_mode": _host_fips()},
         "results": {"status": __import__("cloudsitrep.runner", fromlist=["scan_status"]).scan_status(result),

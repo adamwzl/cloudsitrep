@@ -113,7 +113,7 @@ def test_cli_scan_subset(tmp_path, capsys, monkeypatch):
     zpath = Path(out[0])
     assert zpath.suffix == ".zip" and result_file.read_text() == str(zpath)
     # only the zip is left behind - no loose files, no staging folder
-    assert [p.name for p in (tmp_path / "out").iterdir()] == [zpath.name]
+    assert sorted(p.name for p in (tmp_path / "out").iterdir()) == [".cloudsitrep-history", zpath.name]
     names = zipfile.ZipFile(zpath).namelist()
     tops = {n.split("/")[0] for n in names}
     assert tops == {"Report"}                      # one report, nothing failed
@@ -122,7 +122,7 @@ def test_cli_scan_subset(tmp_path, capsys, monkeypatch):
     with zipfile.ZipFile(zpath) as z:
         z.extract(xlsx[0], tmp_path / "x")
     wb = load_workbook(tmp_path / "x" / xlsx[0])
-    assert wb.sheetnames[:3] == ["Summary", "Operations Checks", "Patch Dashboard"]
+    assert wb.sheetnames[:4] == ["Briefing", "Summary", "Operations Checks", "Patch Dashboard"]
     assert {"IAM Users", "Security Group Rules", "Patch Compliance", "Patch Details"} <= set(wb.sheetnames)
     # a second run the same month never overwrites the first
     main(["scan", "-r", REGION, "-s", "vpcs", "-n", "Example", "-o", str(tmp_path / "out"), "-q"])
@@ -518,7 +518,7 @@ def test_software_and_patch_outputs(tmp_path):
     inv_x, inv_csv = write_all(res, tmp_path, ["xlsx", "csv"], "TestSystem")
 
     inv = load_workbook(inv_x)
-    assert inv.sheetnames[:3] == ["Summary", "Operations Checks", "Patch Dashboard"]
+    assert inv.sheetnames[:4] == ["Briefing", "Summary", "Operations Checks", "Patch Dashboard"]
     assert {"Software Summary", "Software Inventory", "Patch Compliance"} <= set(inv.sheetnames)
     summ = [[c.value for c in r] for r in inv["Software Summary"].iter_rows()]
     openssl = next(r for r in summ if r[0] == "openssl")
@@ -630,10 +630,11 @@ def test_patch_details_and_links(tmp_path):
         assert pd.cell(row=target, column=dhdr.index("InstanceId") + 1).value == iid
         assert pd.cell(row=target, column=dhdr.index("InstanceId") + 1).hyperlink.location == f"'Patch Compliance'!A{r}"
     mp = [r for r in wb["Missing Patches"].iter_rows(min_row=2, values_only=True)]
-    titles = {r[2]: r for r in mp}
+    hdr = [c.value for c in wb["Missing Patches"][1]]
+    titles = {r[hdr.index("Title")]: dict(zip(hdr, r)) for r in mp}
     assert set(titles) == {"curl-8.5.0-2", "KB5034439"}           # missing + failed, never installed ones
-    assert titles["curl-8.5.0-2"][4] == 1 and titles["curl-8.5.0-2"][8] == "web1"
-    assert titles["KB5034439"][6] == 1                             # failed count
+    assert titles["curl-8.5.0-2"]["Instances"] == 1 and titles["curl-8.5.0-2"]["InstanceNames"] == "web1"
+    assert titles["KB5034439"]["Failed"] == 1
 
 
 def test_paginate_follows_nexttoken_without_sdk_paginator():
@@ -913,7 +914,7 @@ def test_ops_collectors_and_operations_checks(tmp_path):
     from cloudsitrep.output import write_all
     xlsx = write_all(res, tmp_path, ["xlsx", "csv", "json"], "Ops")
     wb = load_workbook(xlsx[0])
-    assert wb.sheetnames[:2] == ["Summary", "Operations Checks"]
+    assert wb.sheetnames[:3] == ["Briefing", "Summary", "Operations Checks"]
     sev = [r[0] for r in wb["Operations Checks"].iter_rows(min_row=5, values_only=True) if r[0] in ("High", "Medium", "Low")]
     assert sev == sorted(sev, key={"High": 0, "Medium": 1, "Low": 2}.get)
     assert (xlsx[1] / "Operations Checks.csv").exists()
@@ -1010,10 +1011,164 @@ def test_patch_baselines_and_schedules():
 def test_old_cloudcensus_settings_still_apply(monkeypatch):
     import cloudsitrep
     monkeypatch.setenv("CLOUDCENSUS_FIPS", "on")
-    monkeypatch.delenv("CLOUDSITREP_FIPS", raising=False)
+    monkeypatch.setenv("CLOUDSITREP_FIPS", "x")             # registers it so the test restores it
+    monkeypatch.delenv("CLOUDSITREP_FIPS")
     cloudsitrep._legacy_env()
     from cloudsitrep.cli import fips_setting
     assert fips_setting(None) is True
     monkeypatch.setenv("CLOUDSITREP_FIPS", "off")          # the new name wins
     cloudsitrep._legacy_env()
     assert fips_setting(None) is False
+
+
+def test_marking_defaults_by_partition(monkeypatch):
+    from cloudsitrep.marking import MarkingRequired, resolve
+    monkeypatch.delenv("CLOUDSITREP_MARKING", raising=False)
+    assert resolve("aws-us-gov") == "CUI"
+    assert resolve("aws") == "COMPANY CONFIDENTIAL"           # never the bare classification word
+    assert resolve("aws", "proprietary") == "PROPRIETARY" and resolve("aws-us-gov", "none") == ""
+    with pytest.raises(MarkingRequired):
+        resolve("aws-iso")                                     # classified partitions: operator must say
+    assert resolve("aws-iso", "SECRET//NOFORN") == "SECRET//NOFORN"
+
+
+def test_marked_report_everywhere(tmp_path):
+    import datetime as dt
+    from cloudsitrep.output import write_all
+    from cloudsitrep.registry import select as sel
+    from cloudsitrep.runner import ScanResult
+    res = ScanResult("123456789012", "aws-us-gov", "arn:aws-us-gov:iam::123456789012:user/jdoe", ["us-gov-west-1"],
+                     started=dt.datetime.now(dt.timezone.utc), finished=dt.datetime.now(dt.timezone.utc),
+                     rows={"vpcs": [{"Account": "123456789012", "Region": "us-gov-west-1", "VpcId": "vpc-1"}]},
+                     collectors=sel(["vpcs"]), marking="CUI", designation="Controlled by: ACME IT | POC: ops@example.mil")
+    xlsx, csv_dir, js = write_all(res, tmp_path, ["xlsx", "csv", "json"], "PROD-GOV")
+    wb = load_workbook(xlsx)
+    for name in ("Briefing", "Summary", "Operations Checks"):
+        assert wb[name]["A1"].value == "CUI"
+    assert wb["Briefing"]["A2"].value.startswith("Controlled by: ACME IT")
+    assert all(ws.oddHeader.center.text == "CUI" and ws.oddFooter.center.text == "CUI" for ws in wb.worksheets)
+    assert {p.name: p.value for p in wb.custom_doc_props.props}["Marking"] == "CUI"
+    assert (csv_dir / "_CUI - READ FIRST.txt").read_text().startswith("CUI")
+    assert json.loads(js.read_text())["marking"] == "CUI"
+
+
+def _ops_res(day_offset=0, extra_finding=False, kev_cve=None):
+    import datetime as dt
+    from cloudsitrep.registry import select as sel
+    from cloudsitrep.runner import ScanResult
+    started = dt.datetime(2026, 12, 1, tzinfo=dt.timezone.utc) + dt.timedelta(days=day_offset)
+    ec2 = [{"Account": "123456789012", "Region": REGION, "InstanceId": "i-1", "Name": "web1", "State": "running",
+            "InstanceType": "t3.small", "SSMAgent": "Online"}]
+    if extra_finding:
+        ec2.append({"Account": "123456789012", "Region": REGION, "InstanceId": "i-2", "Name": "old", "State": "running",
+                    "InstanceType": "m4.large", "SSMAgent": "Online"})
+    pc = [{"Account": "123456789012", "Region": REGION, "InstanceId": i["InstanceId"], "InstanceName": i["Name"],
+           "PatchStatus": "Non-compliant", "MissingCount": 1, "FailedCount": 0, "CriticalMissing": 1,
+           "SecurityMissing": 1, "LastOperation": "Scan", "LastOperationEnd": started} for i in ec2]
+    pd = [{"Account": "123456789012", "Region": REGION, "InstanceId": "i-1", "InstanceName": "web1", "State": "Missing",
+           "Title": "openssl-3.0.7-27", "KBId": "openssl-3.0.7-27", "Classification": "Security",
+           "Severity": "Critical", "CVEs": kev_cve or "CVE-2026-0001"}]
+    return ScanResult("123456789012", "aws", "arn:aws:iam::123456789012:user/jdoe", [REGION],
+                      started=started, finished=started,
+                      rows={"ec2_instances": ec2, "patch_compliance": pc, "patch_details": pd},
+                      collectors=sel(["ec2_instances", "patch_compliance", "patch_details"]))
+
+
+def test_history_changes_and_patch_aging(tmp_path):
+    from cloudsitrep.history import apply_history
+    from cloudsitrep.output import write_all
+    hist = tmp_path / "hist"
+    first = _ops_res()
+    apply_history(first, hist)
+    wb = load_workbook(write_all(first, tmp_path / "a", ["xlsx"], "T")[0])
+    text = " ".join(str(c.value) for r in wb["Briefing"].iter_rows() for c in r if c.value)
+    assert "First sitrep" in text and "Changes" in wb.sheetnames
+    snap = next(hist.glob("aws-123456789012.json"))
+    assert oct(snap.stat().st_mode)[-3:] == "600"
+
+    second = _ops_res(day_offset=40, extra_finding=True)
+    apply_history(second, hist)
+    assert second.rows["patch_details"][0]["DaysMissing"] == 40          # first seen 40 days earlier
+    from cloudsitrep.opschecks import run_ops_checks
+    findings, _ = run_ops_checks(second)
+    assert any(f.check == "Critical or security patch missing over 30 days" and f.resource == "i-1" for f in findings)
+    wb = load_workbook(write_all(second, tmp_path / "b", ["xlsx"], "T")[0])
+    ch = [r for r in wb["Changes"].iter_rows(values_only=True)]
+    new_rows = [r for r in ch if r and r[2] == "i-2"]
+    assert new_rows, "the new m4 instance's findings are listed as new"
+    brief = {r[0]: r for r in wb["Briefing"].iter_rows(values_only=True) if r and r[0]}
+    assert brief["Instances in patch scope"][1:4] == (2, 1, "+1")
+    assert any("Patch compliance trend" == k for k in brief)
+
+
+def test_known_exploited_patches_lead(tmp_path):
+    from cloudsitrep.kev import catalog
+    from cloudsitrep.opschecks import run_ops_checks
+    from cloudsitrep.output import write_all
+    kev_cve = sorted(catalog())[0]
+    res = _ops_res(kev_cve=f"CVE-2026-0001,{kev_cve}")
+    findings, _ = run_ops_checks(res)
+    assert findings[0].check == "Missing patch fixes a known-exploited CVE (CISA KEV)" and kev_cve in findings[0].detail
+    wb = load_workbook(write_all(res, tmp_path, ["xlsx"], "T")[0])
+    mp = wb["Missing Patches"]
+    hdr = [c.value for c in mp[1]]
+    assert mp.cell(row=2, column=hdr.index("KnownExploited") + 1).value == kev_cve
+    pc = wb["Patch Compliance"]
+    phdr = [c.value for c in pc[1]]
+    assert pc.cell(row=2, column=phdr.index("KnownExploitedMissing") + 1).value == 1
+
+
+@mock_aws
+def test_multi_account_sitrep(tmp_path, capsys):
+    iam = boto3.client("iam")
+    trust = json.dumps({"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Principal": {"AWS": "*"},
+                                                                "Action": "sts:AssumeRole"}]})
+    iam.create_role(RoleName="CloudSitrepReadOnly", AssumeRolePolicyDocument=trust)
+    boto3.client("ec2", region_name=REGION).create_vpc(CidrBlock="10.1.0.0/16")
+    rc = main(["scan", "-r", REGION, "-s", "vpcs", "--accounts", "123456789012,111111111111",
+               "-o", str(tmp_path), "-q", "--no-zip", "-f", "xlsx,json"])
+    out = capsys.readouterr().out.strip().splitlines()
+    doc = json.loads(Path(next(o for o in out if o.endswith(".json"))).read_text())
+    accounts = {r["Account"] for r in doc["resources"]["vpcs"]}
+    assert accounts == {"123456789012", "111111111111"} and rc in (0, 3)
+    assert doc["marking"] == "COMPANY CONFIDENTIAL"
+
+
+def test_generic_partition_home_region():
+    from cloudsitrep.session import AwsContext
+    ctx = AwsContext.__new__(AwsContext)
+    import boto3 as b3
+    ctx.session = b3.Session(region_name="us-east-1")
+    for part, expected in (("aws-iso", "us-iso-east-1"), ("aws-iso-b", "us-isob-east-1"), ("aws-us-gov", "us-gov-west-1")):
+        ctx.partition = part
+        assert ctx._default_home_region() == expected
+    ctx.partition = "aws-iso-f"
+    region = ctx._default_home_region()
+    assert region in ctx.session.get_available_regions("ec2", partition_name="aws-iso-f") or region == "us-east-1"
+
+
+def test_policy_files_match_generator(capsys):
+    root = Path(__file__).resolve().parent.parent
+    for args, name in ((["policy"], "cloudsitrep-readonly.json"), (["policy", "--hub"], "cloudsitrep-hub.json"),
+                       (["policy", "--member-role-template"], "cloudsitrep-member-role.cfn.json")):
+        main(args)
+        assert json.loads(capsys.readouterr().out) == json.loads((root / "policies" / name).read_text()), name
+
+
+@pytest.mark.skipif(not hasattr(__import__("sys"), "stdlib_module_names"), reason="needs Python 3.10+")
+def test_dependency_gate():
+    """Stay lightweight: only boto3/botocore and openpyxl at runtime; everything else is stdlib."""
+    import ast
+    import sys
+    root = Path(__file__).resolve().parent.parent
+    text = (root / "pyproject.toml").read_text()
+    deps = text.split("dependencies = [", 1)[1].split("]", 1)[0]
+    names = {d.strip().strip('"').split(">")[0].split("=")[0].split(";")[0].strip() for d in deps.split(",") if d.strip()}
+    assert names == {"boto3", "openpyxl", "urllib3"}, names
+    allowed = {"boto3", "botocore", "openpyxl", "cloudsitrep"} | set(sys.stdlib_module_names)
+    for py in (root / "cloudsitrep").rglob("*.py"):
+        for node in ast.walk(ast.parse(py.read_text())):
+            mods = [a.name for a in node.names] if isinstance(node, ast.Import) else \
+                   [node.module] if isinstance(node, ast.ImportFrom) and node.level == 0 and node.module else []
+            for m in mods:
+                assert m.split(".")[0] in allowed, f"{py.name} imports {m}"

@@ -36,7 +36,7 @@ VENDOR = [
     ("vendor-urllib3", "3.10", ["urllib3==2.8.0"]),          # Python 3.10+: fully patched
     ("vendor-urllib3-py39", "3.9", ["urllib3==1.26.20"]),    # Python 3.9: last line botocore supports
 ]
-COPY = ["cloudsitrep", "policies", "run.sh", "LICENSE", "README.md", "CLOUDSHELL.md", "SECURITY.md",
+COPY = ["cloudsitrep", "policies", "docs", "run.sh", "LICENSE", "README.md", "CLOUDSHELL.md", "SECURITY.md",
         "CHANGELOG.md"]
 
 
@@ -120,6 +120,16 @@ def main(out: Path) -> Path:
                 continue
             info.compress_type = zipfile.ZIP_DEFLATED
             z.writestr(info, p.read_bytes())
+    # Release artifacts next to the zip (published, and signed, by .github/workflows/release.yml)
+    shutil.copy2(dest / "sbom.cdx.json", out / "sbom.cdx.json")
+    modern = [r for d, _, reqs in VENDOR if d != "vendor-urllib3-py39" for r in reqs]
+    legacy = [r for d, _, reqs in VENDOR if d != "vendor-urllib3" for r in reqs]
+    (out / "requirements-bundled.txt").write_text("\n".join(modern) + "\n")
+    (out / "requirements-bundled-py39.txt").write_text("\n".join(legacy) + "\n")
+    digests = (f"CloudSitrep {__version__}\n"
+               f"cloudsitrep-cloudshell.zip SHA-256: {sha256(zpath)}\n"
+               f"SHA256SUMS digest (./run.sh verify): {sha256(dest / 'SHA256SUMS')}\n")
+    (out / "DIGESTS.txt").write_text(digests)
     print(f"bundle: {zpath}")
     print(f"SHA256SUMS digest: {sha256(dest / 'SHA256SUMS')}")
     print(f"zip sha256:        {sha256(zpath)}")

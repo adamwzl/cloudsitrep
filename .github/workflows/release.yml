@@ -1,0 +1,47 @@
+# Build, scan, sign and publish the CloudShell bundle when a GitHub Release is published.
+#
+# Signing is Sigstore keyless: the signature is tied to this repository's workflow identity
+# (no long-lived key to protect). Anyone can verify a download with:
+#   python -m pip install sigstore
+#   python -m sigstore verify github cloudsitrep-cloudshell.zip \
+#       --bundle cloudsitrep-cloudshell.zip.sigstore.json \
+#       --cert-identity https://github.com/adamwzl/cloudsitrep/.github/workflows/release.yml@refs/tags/<tag>
+name: release
+
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: write      # upload release assets
+  id-token: write      # Sigstore keyless signing
+
+jobs:
+  bundle:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -e ".[dev]" pip-audit
+      - name: Tests
+        run: pytest -q
+      - name: Build bundle, SBOM and digests
+        run: python3 tools/make_bundle.py dist
+      - name: Vulnerability report for the bundled packages
+        run: |
+          pip-audit --no-deps --disable-pip -r dist/requirements-bundled.txt -f json -o dist/vulnerability-report.json
+          pip-audit --no-deps --disable-pip -r dist/requirements-bundled-py39.txt -f json \
+            -o dist/vulnerability-report-py39.json || true   # 1.26.x residual risk is documented in SECURITY.md
+      - name: Sign (Sigstore keyless)
+        uses: sigstore/gh-action-sigstore-python@v3.0.0
+        with:
+          inputs: dist/cloudsitrep-cloudshell.zip dist/sbom.cdx.json dist/DIGESTS.txt
+      - name: Upload release assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release upload "${{ github.event.release.tag_name }}" \
+            dist/cloudsitrep-cloudshell.zip dist/*.sigstore.json dist/sbom.cdx.json \
+            dist/DIGESTS.txt dist/vulnerability-report*.json --clobber

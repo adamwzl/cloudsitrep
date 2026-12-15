@@ -1,0 +1,40 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python: ["3.9", "3.12"]      # 3.9 = AWS CloudShell's built-in Python
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - run: pip install -e ".[dev]"
+      - run: pytest -q
+
+  security:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install bandit pip-audit
+      - name: Static analysis (bandit)
+        run: bandit -q -r cloudsitrep
+      - name: Shell lint (shellcheck)
+        run: shellcheck -S style run.sh
+      - name: Known vulnerabilities in the bundled packages (pip-audit)
+        run: |
+          python3 tools/make_bundle.py dist
+          pip-audit --no-deps --disable-pip -r dist/requirements-bundled.txt

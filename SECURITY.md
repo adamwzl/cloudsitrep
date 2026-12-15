@@ -1,10 +1,10 @@
 # CloudSitrep security review
 
-Reviewed 2026-12-14 for v0.5.0 (CloudSitrep code, `run.sh`, and every bundled third-party package).
+Reviewed 2026-12-15 for v0.7.0 (CloudSitrep code, `run.sh`, and every bundled third-party package).
 
 ## What CloudSitrep can and cannot do
 
-- **Read-only in AWS.** The IAM policy (`policies/cloudsitrep-readonly.json`, generated from the collectors' declared actions) has 80 actions. All are `Describe*`, `List*` or `Get*`, apart from `iam:GenerateCredentialReport` (asks IAM to build its standard credentials report and changes no configuration; it's in AWS's own `SecurityAudit` policy) and `apigateway:GET`. `apigateway:GET` is limited to the `/restapis` and `/apis` list resources, because on `*` it could read API key values. There are no create, put, update, delete, attach, tag, start, stop or invoke calls (checked by scanning the source code), so a role with this policy can't change anything.
+- **Read-only in AWS.** The IAM policy (`policies/cloudsitrep-readonly.json`, generated from the collectors' declared actions) has 80 actions (multi-account scans add `sts:AssumeRole` on the one role name and `organizations:ListAccounts` for the caller only; see `policies/cloudsitrep-hub.json`). All are `Describe*`, `List*` or `Get*`, apart from `iam:GenerateCredentialReport` (asks IAM to build its standard credentials report and changes no configuration; it's in AWS's own `SecurityAudit` policy) and `apigateway:GET`. `apigateway:GET` is limited to the `/restapis` and `/apis` list resources, because on `*` it could read API key values. There are no create, put, update, delete, attach, tag, start, stop or invoke calls (checked by scanning the source code), so a role with this policy can't change anything.
 - **No secrets collected.** It doesn't read Lambda environment variables, EC2 user data, SSM parameter values, access key secrets or API keys. For Secrets Manager it calls only `ListSecrets`, which returns names, rotation settings and last-access dates, never `GetSecretValue`. A test checks that the policy contains no `GetSecretValue`, `GetParameter` or `Decrypt`. It doesn't print or store credentials.
 - **No outbound traffic except AWS APIs**, over TLS with certificate verification on (boto3's default; it's never turned off).
 - **No shell execution, `eval`, `exec` or pickle**, and no downloads or installs at runtime.

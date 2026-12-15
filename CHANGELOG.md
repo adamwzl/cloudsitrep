@@ -4,6 +4,23 @@ All notable changes to CloudSitrep (named CloudCensus before 0.6.0). Dates are U
 
 Builds delivered between 0.1.0 and 0.2.0 still reported version 0.1.0; they are grouped here as 0.1.1.
 
+## [0.7.0] - 2026-12-15
+
+### Added
+- **Briefing** sheet, first in the report: bottom line, key figures with the last sitrep's values and the change, patch compliance trend, the top 10 actions, and a summary of what changed. Fits one printed page.
+- **Report markings:** `CUI` on GovCloud accounts and `COMPANY CONFIDENTIAL` on commercial accounts by default. The marking is a banner on the main sheets, in every sheet's print header and footer, in the file properties, in the JSON and as a READ FIRST file in the CSV folder. `--marking` overrides it (required in other partitions such as aws-iso), and `--cui-designation` adds the CUI designation indicator.
+- **CISA Known Exploited Vulnerabilities:** missing patches are matched against the bundled KEV catalog (2026.12.11, 1,826 CVEs). They're listed first, counted per instance, and raise a High finding at the top of Operations Checks (noting ransomware use). `tools/update_kev.py` refreshes the data.
+- **History and changes:** each run keeps a small owner-only snapshot. The next run shows new and resolved findings and patch status changes on a **Changes** sheet, and the Briefing compares key figures.
+- **Patch aging:** `DaysMissing` from the first sitrep that saw a patch missing. A critical, security or known-exploited patch missing over 30 days (`CLOUDSITREP_PATCH_SLA_DAYS`) is a High finding.
+- **Several accounts:** `--accounts` or `--org` assumes `--role-name` (default `CloudSitrepReadOnly`) in each account and writes one combined sitrep, with an Account column on every finding. `policies/cloudsitrep-member-role.cfn.json` (StackSet-ready) creates the role, and `policies/cloudsitrep-hub.json` is the caller's policy.
+- Generic partition handling: aws-iso and aws-iso-b home regions, and any other partition falls back to botocore's region data.
+- `.github/workflows/ci.yml` (tests on Python 3.9 and 3.12, bandit, shellcheck, pip-audit) and `release.yml` (bundle, SBOM, vulnerability report and digests, signed with Sigstore and attached to the GitHub Release).
+- `docs/ASD-STIG-SELF-ASSESSMENT.md` and a dependency gate test that allows only boto3/botocore and openpyxl at runtime.
+
+### Changed
+- Operations Checks has an Account column. Known-exploited and overdue patch findings lead the list.
+- Patch Compliance adds `KnownExploitedMissing` and `OldestMissingDays`. Missing Patches adds `KnownExploited`, `Ransomware` and `OldestDaysMissing`.
+
 ## [0.6.0] - 2026-12-15
 
 ### Changed

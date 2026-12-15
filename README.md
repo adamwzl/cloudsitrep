@@ -4,11 +4,12 @@
 
 A read-only AWS **situation report** (sitrep) with **Patch Manager status front and centre**, for the **AWS commercial and GovCloud (US) partitions**. It scans one account across regions and writes **one Excel report** (plus CSV/JSON if you want them) that answers:
 
-- **Is the fleet patched?** Fleet patch dashboard, per-instance patch compliance, every missing patch with the instances that need it, and gaps in your Patch Manager setup.
+- **What's the bottom line?** A one-page **Briefing**: patch compliance, instances missing fixes for actively exploited CVEs, top actions, and what changed since the last sitrep.
+- **Is the fleet patched?** Fleet patch dashboard, per-instance patch compliance, every missing patch (known-exploited CVEs from CISA's KEV catalog first, with how long it has been missing), and gaps in your Patch Manager setup.
 - **What needs doing?** An Operations Checks sheet: unpatched or unmanaged instances, end-of-support OSes, missing backups, alarms firing, expiring certificates, open security groups, idle resources costing money.
 - **What do we have?** One sheet per resource type: EC2 with OS and installed software, EBS, VPCs, security groups, load balancers, RDS, S3, IAM, NAT/endpoints/TGW, Auto Scaling, containers, databases, queues, backups, alarms and more.
 
-GovCloud is detected automatically and uses FIPS endpoints by default; `--fips` turns them on in commercial regions too. Nothing is ever changed: every call is Describe/List/Get.
+It works the same in both partitions: GovCloud is detected automatically and uses FIPS endpoints by default (`--fips` turns them on in commercial too), and reports are marked **CUI** in GovCloud and **COMPANY CONFIDENTIAL** in commercial. One run can cover a single account or a whole AWS Organization. Nothing is ever changed: every call is Describe/List/Get.
 
 **Running it in AWS CloudShell?** Build the self-contained bundle with `python3 tools/make_bundle.py dist/`, upload `dist/cloudsitrep-cloudshell.zip` and follow [CLOUDSHELL.md](CLOUDSHELL.md). Release history is in [CHANGELOG.md](CHANGELOG.md).
 
@@ -32,6 +33,8 @@ cloudsitrep scan                              # everything, all enabled regions
 cloudsitrep scan -s patching,ec2_instances    # patch report only (fast)
 cloudsitrep scan -r us-gov-west-1,us-gov-east-1 -n "PROD-GOV"
 cloudsitrep scan --boundary regions.txt --fips      # regions (and account) from a file, FIPS endpoints
+cloudsitrep scan --org                        # every account in the Organization (via CloudSitrepReadOnly)
+cloudsitrep scan --accounts 111122223333,444455556666 --role-name OpsReadOnly
 cloudsitrep list                              # show groups and collectors
 sitrep scan                                   # short alias for cloudsitrep
 cloudsitrep policy > cloudsitrep-readonly.json   # least-privilege IAM policy for the scan role
@@ -52,6 +55,11 @@ Each scan writes **one zip** to the output folder, `<name> - AWS Sitrep - <Mon Y
 | `-n/--account-name` | Friendly name shown in the report title and file names |
 | `-w/--workers` | Parallel API workers (default 8; lower it if you hit throttling) |
 | `--fips / --no-fips` | FIPS endpoints on/off. Default `CLOUDSITREP_FIPS=auto`: on in GovCloud, off in commercial. There's never a fallback to a non-FIPS endpoint |
+| `--accounts IDS`, `--org` | Also scan other accounts (comma-separated IDs), or every active account in the Organization, by assuming `--role-name` in each. One combined report; every row and finding has an Account column |
+| `--role-name NAME` | Read-only role assumed in each account (default `CloudSitrepReadOnly`) |
+| `--marking TEXT` | Handling banner on every report. Default `CUI` in GovCloud, `COMPANY CONFIDENTIAL` in commercial; required in other partitions (for example aws-iso). `none` turns it off |
+| `--cui-designation TEXT` | CUI designation indicator under the banner, e.g. `"Controlled by: ACME IT \| CUI Category: CRIT \| POC: ops@example.mil"` |
+| `--history DIR`, `--no-history` | Where the sitrep history is kept (default `<output>/.cloudsitrep-history`), or turn it off |
 | `--no-zip` | Leave the files separate instead of one zip |
 | `--audit-log PATH` | Append a JSON record of the run (`run.sh` always does, to `~/cloudsitrep-output/audit.log`) |
 
@@ -71,11 +79,13 @@ Sheets, in order:
 
 | Sheet | What it shows |
 |---|---|
-| **Summary** | Account, regions, scan status, patch compliance headline, resource counts with links |
+| **Briefing** | One printable page: bottom line, key figures against the last sitrep with the change, compliance trend, top 10 actions, what changed |
+| **Summary** | Account(s), regions, scan status, patch compliance headline, resource counts with links |
 | **Operations Checks** | Every finding with severity, resource, detail and suggested action, highest severity first (patching leads), then a status line per check |
 | **Patch Dashboard** | Fleet patch status, key figures, breakdown by OS, region and patch group, most widespread missing patches |
 | **Patch Compliance** | One row per instance, worst first |
-| **Missing Patches** | Every missing or failed patch across the fleet: severity, classification, KB, CVEs, how many and which instances |
+| **Missing Patches** | Every missing or failed patch across the fleet, known-exploited first: severity, KEV CVEs and ransomware use, classification, KB, CVEs, oldest days missing, how many and which instances |
+| **Changes** | New findings, resolved findings and patch status changes since the last sitrep |
 | OS Summary, Software Summary | Instances per OS (with end-of-support flags); installed software across the fleet |
 | One sheet per resource type | EC2 Instances, Software Inventory, Patch Details, Patch Baselines, Patch Schedules, Security Group Rules, EBS, VPCs, ... |
 
@@ -104,6 +114,8 @@ Columns: critical, security, total missing and failed counts; patches pending re
 
 | Check | Severity |
 |---|---|
+| Missing patch fixes a known-exploited CVE (CISA KEV) | High |
+| Critical or security patch missing over 30 days | High |
 | Running instance with no SSM agent | High |
 | Never scanned by Patch Manager | High |
 | Missing critical or security patches | High |
@@ -117,6 +129,35 @@ Columns: critical, security, total missing and failed counts; patches pending re
 | SSM agent out of date | Low |
 
 What must be enabled in AWS: the **SSM agent** registered on each instance (an instance profile with `AmazonSSMManagedInstanceCore`, or Default Host Management Configuration), and **Patch Manager scans** (a Quick Setup patch policy, or a maintenance window or association running `AWS-RunPatchBaseline`). Installed-software lists also need **SSM Inventory** turned on.
+
+## Known-exploited vulnerabilities and patch aging
+
+Missing patches are matched against CISA's **Known Exploited Vulnerabilities** catalog, bundled as a dated file (`cloudsitrep/data/kev.csv`, catalog version shown on the Briefing). A missing patch that fixes a known-exploited CVE goes to the top of Missing Patches, is counted per instance on Patch Compliance (`KnownExploitedMissing`), and raises a High finding first in Operations Checks, noting ransomware use where CISA records it. Refresh the data with `tools/update_kev.py` (it reads a KEV JSON file you download), or point `CLOUDSITREP_KEV_FILE` at your own copy.
+
+Patch Manager doesn't record when a patch went missing, so CloudSitrep keeps its own **history**: each missing patch gets a first-seen date, and `DaysMissing` counts from the first sitrep that saw it (the first run shows 0). A critical, security or known-exploited patch missing for more than 30 days (`CLOUDSITREP_PATCH_SLA_DAYS`) raises an overdue finding.
+
+## History and changes since the last sitrep
+
+Each run saves a small snapshot per account set in `<output>/.cloudsitrep-history/` (owner-only): finding keys, each instance's patch status, missing-patch first-seen dates and the key figures. The next run compares against it for the Briefing's "Last sitrep" column and the **Changes** sheet. Keep the same output folder between runs (in CloudShell, `~/cloudsitrep-output` persists). Delete the folder to start fresh; `--no-history` skips it.
+
+## Several accounts
+
+`--org` (from the management or a delegated administrator account) or `--accounts` scans each account by assuming a read-only role and writes one combined sitrep. Set it up once:
+
+1. Deploy `policies/cloudsitrep-member-role.cfn.json` to every member account, for example as a CloudFormation StackSet, with `HubAccountId` = the account you run CloudSitrep from. It creates `CloudSitrepReadOnly` with the same read-only policy.
+2. Give the identity that runs CloudSitrep `policies/cloudsitrep-hub.json` (the read-only policy plus `sts:AssumeRole` on that role name and `organizations:ListAccounts`).
+
+An account whose role can't be assumed is listed in Scan Errors and the rest are still scanned. Regions are resolved per account, and a `--boundary` file with account IDs refuses any account not listed.
+
+## Report markings
+
+| Partition | Default marking |
+|---|---|
+| AWS GovCloud (US) | `CUI` (with an optional designation indicator from `--cui-designation`) |
+| AWS commercial | `COMPANY CONFIDENTIAL` (the bare word CONFIDENTIAL is avoided because it's a U.S. classification level) |
+| Other partitions (aws-iso, aws-iso-b, ...) | None: `--marking` is required, because only you know the correct classification banner |
+
+The marking appears as a banner at the top of the Briefing, Summary, Operations Checks, Patch Dashboard, Changes and Scan Errors sheets, in the print header and footer of every sheet, in the file properties, as `marking` in the JSON, and as a `_<MARKING> - READ FIRST.txt` file in the CSV folder.
 
 ## Other Operations Checks
 
@@ -145,15 +186,23 @@ A check only reports on data that was actually read. If a call was denied in a r
 
 Each EC2 instance gets `OS`, `OSVersion`, `OSSupport`, `OSSource` and `SSMAgent` columns. Sources, best first: the SSM agent (the OS actually installed), the launch AMI name (the OS at launch), then the EC2 platform family. End-of-support dates come from `cloudsitrep/data/os_support.csv`, with the vendor page and check date for each row; point `CLOUDSITREP_OS_SUPPORT_CSV` at your own copy to update them.
 
-## GovCloud and FIPS
+## Commercial, GovCloud and other partitions
 
-- The partition comes from the caller ARN (`arn:aws-us-gov:...`), so GovCloud keys work even if your default region is a commercial one.
+- The same bundle, collectors and checks run everywhere. The partition comes from the caller ARN (`arn:aws:`, `arn:aws-us-gov:`, `arn:aws-iso:` ...), so GovCloud keys work even if your default region is a commercial one. Partitions without a built-in home region use the first region botocore knows for them.
 - FIPS endpoints are chosen by the AWS SDK's endpoint rules. There's no fallback to non-FIPS endpoints. The Summary sheet records which mode was used.
 - Services not offered in a region or partition (such as CloudFront in GovCloud) are skipped, not reported as errors.
 
 ## Permissions
 
-Everything is read-only. Attach `ReadOnlyAccess`, or use the least-privilege policy in `policies/cloudsitrep-readonly.json` (regenerate it with `cloudsitrep policy`). It never grants secret values: there's no `GetSecretValue`, `GetParameter` or `Decrypt`, and `apigateway:GET` is limited to the API list resources. If a call is denied, the scan carries on, records it in the Scan Errors workbook and reports itself as Partial.
+Everything is read-only. Attach `ReadOnlyAccess`, or use the least-privilege policy in `policies/cloudsitrep-readonly.json` (regenerate it with `cloudsitrep policy`; `--hub` and `--member-role-template` print the multi-account pieces). It never grants secret values: there's no `GetSecretValue`, `GetParameter` or `Decrypt`, and `apigateway:GET` is limited to the API list resources. If a call is denied, the scan carries on, records it in the Scan Errors workbook and reports itself as Partial.
+
+## Releases, signatures and DoD approval
+
+CloudSitrep doesn't hold a DoD-wide approval of its own; it's approved for use within your system's authorization. To make that quick:
+
+- Every GitHub Release is built by `.github/workflows/release.yml`: tests, bundle, CycloneDX SBOM, a `pip-audit` vulnerability report and a `DIGESTS.txt`, all **signed with Sigstore** (keyless, tied to the release workflow). Verify with `python -m sigstore verify github ...` as shown in the workflow file.
+- `docs/ASD-STIG-SELF-ASSESSMENT.md` maps the tool to the Application Security and Development STIG topics, with evidence, ready to transfer into the official checklist.
+- Two runtime dependencies only (boto3, openpyxl). CI fails if another third-party import appears, if the IAM policy files drift from the code, or if bandit, shellcheck or pip-audit find a problem.
 
 ## Adding a resource type
 

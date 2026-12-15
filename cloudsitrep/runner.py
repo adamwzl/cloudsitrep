@@ -34,6 +34,10 @@ class ScanResult:
     collectors: list[Collector] = field(default_factory=list)
     fips: bool = False
     boundary: str = ""       # authorization-boundary file used to scope the scan, if any
+    accounts: list[str] = field(default_factory=list)   # every account in a multi-account sitrep
+    marking: str = ""        # handling banner on every report ("CUI", "COMPANY CONFIDENTIAL", ...)
+    designation: str = ""    # optional CUI designation indicator (controlled by / category / POC)
+    extras: dict = field(default_factory=dict)   # history and other derived data for the report
 
 
 def _run_one(aws: AwsContext, col: Collector, region: str) -> tuple[list[dict], list[dict]]:
@@ -94,7 +98,7 @@ def run_scan(aws: AwsContext, collectors: list[Collector], regions: list[str],
                 rows, problems = fut.result()
                 result.rows[col.key].extend(rows)
                 for p in problems:
-                    result.errors.append({"Collector": col.key, "Region": where,
+                    result.errors.append({"Account": aws.account, "Collector": col.key, "Region": where,
                                           "Severity": p.get("Severity", "partial"),
                                           "Code": p["Code"], "Message": p["Message"]})
                 n_bad = sum(p.get("Severity", "partial") == "partial" for p in problems)
@@ -105,18 +109,18 @@ def run_scan(aws: AwsContext, collectors: list[Collector], regions: list[str],
             except (ClientError, BotoCoreError) as exc:
                 code = error_code(exc)
                 severity = "info" if code in NOT_AVAILABLE else "error"
-                result.errors.append({"Collector": col.key, "Region": where, "Severity": severity,
+                result.errors.append({"Account": aws.account, "Collector": col.key, "Region": where, "Severity": severity,
                                       "Code": code, "Message": str(exc)[:500]})
                 log(f"  [{done}/{len(tasks)}] {col.key:<24} {where:<16} {severity.upper()}: {code}")
             except Exception as exc:  # noqa: BLE001 - never let one collector kill the run
-                result.errors.append({"Collector": col.key, "Region": where, "Severity": "error",
+                result.errors.append({"Account": aws.account, "Collector": col.key, "Region": where, "Severity": "error",
                                       "Code": type(exc).__name__, "Message": str(exc)[:500]})
                 log(f"  [{done}/{len(tasks)}] {col.key:<24} {where:<16} ERROR: {exc!r}")
     except FuturesTimeout:
         # Whatever has not finished by the deadline is reported, not waited on.
         for fut in pending:
             col, region = futures[fut]
-            result.errors.append({"Collector": col.key, "Region": "global" if col.is_global else region,
+            result.errors.append({"Account": aws.account, "Collector": col.key, "Region": "global" if col.is_global else region,
                                   "Severity": "error", "Code": "Timeout",
                                   "Message": f"not finished within the {timeout_minutes:g}-minute scan limit"})
         log(f"  TIMEOUT: {len(pending)} tasks still running after {timeout_minutes:g} minutes - reported as errors")
@@ -141,3 +145,20 @@ def run_scan(aws: AwsContext, collectors: list[Collector], regions: list[str],
     log(f"Done in {time.monotonic() - t0:.1f}s: {sum(map(len, result.rows.values()))} resources - "
         f"scan {scan_status(result).upper()} ({n_err} failed collectors, {n_part} failed detail calls)")
     return result
+
+
+def merge_results(results: list[ScanResult], extra_errors: list[dict] | None = None) -> ScanResult:
+    """One sitrep from several accounts' scans (rows keep their own Account column)."""
+    first = results[0]
+    merged = ScanResult(account=first.account if len(results) == 1 else f"{len(results)} accounts",
+                        partition=first.partition, arn=first.arn,
+                        regions=sorted({r for x in results for r in x.regions}),
+                        started=min(x.started for x in results), finished=max(x.finished or x.started for x in results),
+                        collectors=first.collectors, fips=first.fips,
+                        accounts=[x.account for x in results])
+    for x in results:
+        for key, rows in x.rows.items():
+            merged.rows.setdefault(key, []).extend(rows)
+        merged.errors.extend(x.errors)
+    merged.errors.extend(extra_errors or [])
+    return merged

@@ -140,6 +140,23 @@ def _rewrite_app_props(path: Path) -> None:
     tmp.replace(path)
 
 
+def banner(ws, res: ScanResult) -> None:
+    """On-screen handling banner as the first row(s) of a sheet (the print header carries it too)."""
+    from openpyxl.styles import Alignment, Font, PatternFill
+    if not res.marking:
+        return
+    ws.append((res.marking,))
+    cell = ws.cell(row=ws.max_row, column=1)
+    cell.font = Font(name="Calibri", size=12, bold=True, color="FFFFFF")
+    colour = "502B85" if res.marking == "CUI" else "C00000"
+    cell.alignment = Alignment(horizontal="left")
+    for c in range(1, 9):
+        ws.cell(row=ws.max_row, column=c).fill = PatternFill("solid", fgColor=colour)
+    if res.designation:
+        ws.append((res.designation,))
+        ws.cell(row=ws.max_row, column=1).font = Font(name="Calibri", size=10, bold=True)
+
+
 def write_xlsx(res: ScanResult, path: Path, account_name: str = "", ops=None) -> Path:
     from openpyxl import Workbook
     from openpyxl.styles import Alignment, PatternFill
@@ -187,8 +204,9 @@ def write_xlsx(res: ScanResult, path: Path, account_name: str = "", ops=None) ->
 
     # Installed packages are attributes of instances, not resources: keep them out of the totals
     total = sum(len(v) for k, v in res.rows.items() if k not in NOT_RESOURCES)
+    banner(ws, res)
     ws.append((report_title(res, account_name),))
-    ws.cell(row=1, column=1).font = Font(bold=True, size=14)
+    ws.cell(row=ws.max_row, column=1).font = Font(bold=True, size=14)
     ws.append(())
     meta = [
         ("Account", res.account + (f" ({account_name})" if account_name else "")),
@@ -289,13 +307,15 @@ def write_xlsx(res: ScanResult, path: Path, account_name: str = "", ops=None) ->
         from .opschecks import FINDING_COLUMNS, NOT_COVERED, check_rows, finding_rows
         findings, results = ops
         sh = wb.create_sheet("Operations Checks", 1)
+        banner(sh, res)
         sh.append(("Operations Checks",))
-        sh.cell(row=1, column=1).font = Font(bold=True, size=14)
+        sh.cell(row=sh.max_row, column=1).font = Font(bold=True, size=14)
         sh.append((f"Read-only findings from this scan, highest severity first. {NOT_COVERED}",))
-        sh.cell(row=2, column=1).font = Font(italic=True, color="666666")
-        sh.cell(row=2, column=1).alignment = Alignment(wrap_text=True, vertical="top")
-        sh.merge_cells(start_row=2, start_column=1, end_row=2, end_column=len(FINDING_COLUMNS))
-        sh.row_dimensions[2].height = 32
+        note = sh.max_row
+        sh.cell(row=note, column=1).font = Font(italic=True, color="666666")
+        sh.cell(row=note, column=1).alignment = Alignment(wrap_text=True, vertical="top")
+        sh.merge_cells(start_row=note, start_column=1, end_row=note, end_column=len(FINDING_COLUMNS))
+        sh.row_dimensions[note].height = 32
         sh.append(())
         sh.append(FINDING_COLUMNS)
         head = sh.max_row
@@ -329,7 +349,7 @@ def write_xlsx(res: ScanResult, path: Path, account_name: str = "", ops=None) ->
                 sh.cell(row=sh.max_row, column=c).alignment = left
             if r["Status"].startswith("Partly"):
                 sh.cell(row=sh.max_row, column=5).font = orange
-        for letter, width in zip("ABCDEFGHI", (11, 22, 46, 18, 34, 22, 15, 60, 70)):
+        for letter, width in zip("ABCDEFGHIJ", (11, 22, 46, 18, 34, 22, 14, 15, 60, 70)):
             sh.column_dimensions[letter].width = width
         if ops_link_row:
             cell = ws.cell(row=ops_link_row, column=2)
@@ -351,8 +371,8 @@ def write_xlsx(res: ScanResult, path: Path, account_name: str = "", ops=None) ->
             mp = missing_patch_rows(res)
             sh = wb.create_sheet("Missing Patches", pos)
             pos += 1
-            cols = ["Severity", "Classification", "Title", "KBId", "Instances", "Missing", "Failed", "CVEs",
-                    "InstanceNames"]
+            cols = ["Severity", "KnownExploited", "Ransomware", "Classification", "Title", "KBId", "Instances",
+                    "Missing", "Failed", "OldestDaysMissing", "CVEs", "InstanceNames"]
             sh.append(cols)
             for r in mp:
                 sh.append([_cell(r[c]) for c in cols])
@@ -431,10 +451,17 @@ def write_xlsx(res: ScanResult, path: Path, account_name: str = "", ops=None) ->
                     link_header="PatchDetails")
     if "patch_compliance" in sheet_for:
         _colour_status(wb[sheet_for["patch_compliance"]], PatternFill)
-        # Patching up front: Summary, Operations Checks, Patch Dashboard, Patch Compliance, Missing Patches
-        if "Patch Dashboard" in wb.sheetnames:
-            pcs = wb[sheet_for["patch_compliance"]]
-            wb.move_sheet(pcs, offset=wb.sheetnames.index("Patch Dashboard") + 1 - wb.sheetnames.index(pcs.title))
+    if ops is not None:
+        write_briefing(wb.create_sheet("Briefing", 0), res, ops, account_name, Font, head_font, head_fill, link_font)
+    if res.extras.get("changes") is not None:
+        write_changes(wb.create_sheet("Changes"), res, Font, head_font, head_fill)
+    # Reading order: the briefing, then what needs doing, then patching, then the inventory
+    front = ["Briefing", "Summary", "Operations Checks", "Patch Dashboard", sheet_for.get("patch_compliance"),
+             "Missing Patches", "Changes"]
+    order = [wb[n] for n in front if n and n in wb.sheetnames]
+    order += [ws for ws in wb.worksheets if ws not in order]
+    wb._sheets = order   # noqa: SLF001 - openpyxl has no public reorder
+    wb.active = 0
     return _save_workbook(wb, res, path, report_title(res, account_name))
 
 
@@ -519,6 +546,11 @@ def _save_workbook(wb, res: ScanResult, path: Path, title: str, neutralise: bool
     props.title = title
     props.created = props.modified = res.started.astimezone(timezone.utc).replace(tzinfo=None)
     _provenance(wb, res)
+    from .marking import apply_print_marking
+    apply_print_marking(wb, res.marking)
+    if res.marking:
+        props.category = res.marking
+        props.keywords = res.marking
     if neutralise:
         _neutralise_formulas(wb)
     wb.save(path)
@@ -536,7 +568,8 @@ def _provenance(wb, res: ScanResult) -> None:
               "Build manifest SHA-256": build_manifest_digest() or "(not run from a verified bundle)",
               "Scan status": scan_status(res),
               "Scanned by": res.arn,
-              "Scan started (UTC)": res.started.strftime("%Y-%m-%d %H:%M:%S")}
+              "Scan started (UTC)": res.started.strftime("%Y-%m-%d %H:%M:%S"),
+              "Marking": res.marking or "(none)"}
     existing = {p.name for p in wb.custom_doc_props.props}
     for name, value in values.items():
         if name not in existing:
@@ -562,8 +595,9 @@ def write_errors_xlsx(res: ScanResult, path: Path, account_name: str = "") -> Pa
     wb = Workbook()
     ws = wb.active
     ws.title = "Scan Errors"
+    banner(ws, res)
     ws.append((errors_title(res, account_name),))
-    ws["A1"].font = font(bold=True, size=14)
+    ws.cell(row=ws.max_row, column=1).font = font(bold=True, size=14)
     ws.append(())
     real = sum(e["Severity"] == "error" for e in res.errors)
     for label, value in (
@@ -596,6 +630,12 @@ def write_errors_xlsx(res: ScanResult, path: Path, account_name: str = "") -> Pa
 
 def write_csv(res: ScanResult, directory: Path, ops=None) -> Path:
     directory.mkdir(parents=True, exist_ok=True)
+    if res.marking:
+        # CSV has no header/footer: the marking travels as a file that sorts first in the folder
+        from .marking import handling_note
+        (directory / f"_{safe_filename(res.marking)} - READ FIRST.txt").write_text(
+            f"{res.marking}\n\n{res.designation + chr(10) + chr(10) if res.designation else ''}"
+            f"Every file in this folder is {res.marking}. {handling_note(res.marking)}\n", encoding="utf-8")
     if ops is not None:
         from .opschecks import FINDING_COLUMNS, finding_rows
         with open(directory / "Operations Checks.csv", "w", newline="", encoding="utf-8") as fh:
@@ -648,6 +688,7 @@ def write_json(res: ScanResult, path: Path, ops=None) -> Path:
         return str(o)
 
     doc = {
+        "marking": res.marking,
         "account": res.account, "partition": res.partition, "caller": res.arn, "regions": res.regions,
         "started": res.started, "finished": res.finished,
         "resources": {k: [{c: v for c, v in r.items() if not c.startswith("_")} for r in rows]
@@ -724,15 +765,17 @@ def _colour_status(ws, PatternFill) -> None:
 
 def write_patch_dashboard(sh, res: ScanResult, Font, head_font, head_fill, link_font, sheet_for) -> None:
     from openpyxl.styles import Alignment, PatternFill
-    from .patching import SCAN_STALE_DAYS, dashboard
+    from .patching import PATCH_SLA_DAYS, SCAN_STALE_DAYS, dashboard
     d = dashboard(res)
     left = Alignment(horizontal="left")
+    banner(sh, res)
     sh.append(("Patch Dashboard",))
-    sh.cell(row=1, column=1).font = Font(bold=True, size=14)
+    sh.cell(row=sh.max_row, column=1).font = Font(bold=True, size=14)
     sh.append((f"From AWS Systems Manager Patch Manager. Scope: running EC2 instances and SSM-managed servers "
                f"({d['in_scope']}). A scan older than {SCAN_STALE_DAYS} days counts as out of date.",))
-    sh.cell(row=2, column=1).font = Font(italic=True, color="666666")
+    sh.cell(row=sh.max_row, column=1).font = Font(italic=True, color="666666")
     sh.append(())
+    first_data = sh.max_row + 1
 
     def header(*cols):
         sh.append(cols)
@@ -760,6 +803,10 @@ def write_patch_dashboard(sh, res: ScanResult, Font, head_font, head_fill, link_
                          ("Failed patch installs", d["failed"]), ("Instances needing a reboot", d["reboot"]),
                          (f"Scans older than {SCAN_STALE_DAYS} days", d["stale"]),
                          ("SSM agent offline", d["agent_offline"]),
+                         ("Missing patches that fix known-exploited CVEs (CISA KEV)", d["kev_patches"]),
+                         ("Instances missing known-exploited fixes", d["kev_instances"]),
+                         (f"Instances with a critical/security patch missing over {PATCH_SLA_DAYS} days",
+                          d["overdue_instances"]),
                          ("Patching schedules found", len(d["schedules"]))):
         sh.append((label, value))
         sh.cell(row=sh.max_row, column=2).alignment = left
@@ -788,7 +835,7 @@ def write_patch_dashboard(sh, res: ScanResult, Font, head_font, head_fill, link_
         sh.cell(row=sh.max_row, column=2).font = link_font
     elif not d["has_details"]:
         sh.append(("Missing-patch titles need the patch_details collector (included by default).",))
-    for row in sh.iter_rows(min_row=4):
+    for row in sh.iter_rows(min_row=first_data):
         for c in row[1:]:
             if isinstance(c.value, (int, float)):
                 c.alignment = left
@@ -814,9 +861,20 @@ def software_summary(res: ScanResult) -> list[dict]:
 
 def write_all(res: ScanResult, out_dir: Path, formats: list[str], account_name: str = "") -> list[Path]:
     base = base_name(res, account_name)
-    inv = split_inventory(res)
     from .opschecks import run_ops_checks
+    from .patching import enrich
+    enrich(res)                     # known-exploited CVEs on missing patches
     ops = run_ops_checks(res)
+    summary = sitrep_summary(res, ops)
+    res.extras["summary"] = summary
+    from . import history
+    status = []
+    if "patch_compliance" in res.rows:
+        from .patching import status_rows
+        status = status_rows(res)
+    res.extras["changes"] = history.changes(res, ops[0], status, summary)
+    res.extras["trend"] = history.trend(res)
+    inv = split_inventory(res)
     written = []
     for fmt in formats:
         if fmt == "xlsx":
@@ -829,4 +887,182 @@ def write_all(res: ScanResult, out_dir: Path, formats: list[str], account_name: 
             raise ValueError(f"unknown format {fmt!r}; choose from {', '.join(FORMATS)}")
     if res.errors:  # kept out of the report itself; written as its own workbook
         written.append(write_errors_xlsx(res, _unique(out_dir / f"{base} - Scan Errors.xlsx"), account_name))
+    history.save(res, ops[0], status, summary)   # only after the reports were written
     return written
+
+
+def sitrep_summary(res: ScanResult, ops) -> dict:
+    """The handful of numbers the briefing compares from run to run."""
+    from .runner import scan_status
+    findings, _ = ops
+    out = {"status": scan_status(res), "accounts": len(res.accounts or [res.account]),
+           "high": sum(f.severity == "High" for f in findings),
+           "medium": sum(f.severity == "Medium" for f in findings),
+           "low": sum(f.severity == "Low" for f in findings)}
+    if "patch_compliance" in res.rows:
+        from .patching import dashboard
+        d = dashboard(res)
+        out.update({"in_scope": d["in_scope"], "compliance_pct": d["compliance_pct"], "critical": d["critical"],
+                    "kev_instances": d["kev_instances"], "overdue_instances": d["overdue_instances"],
+                    "not_managed": dict(d["status"])["Not managed (no SSM agent)"]})
+    return out
+
+
+BRIEFING_ROWS = (
+    ("status", "Scan status"), ("accounts", "Accounts"), ("in_scope", "Instances in patch scope"),
+    ("compliance_pct", "Patch compliance (% of scanned)"), ("critical", "Critical patches missing"),
+    ("kev_instances", "Instances missing known-exploited fixes (CISA KEV)"),
+    ("overdue_instances", "Instances with overdue patches"), ("not_managed", "Instances not managed by SSM"),
+    ("high", "High findings"), ("medium", "Medium findings"), ("low", "Low findings"))
+
+
+def write_briefing(sh, res: ScanResult, ops, account_name, Font, head_font, head_fill, link_font) -> None:
+    """One printable page: bottom line, key figures against the last sitrep, top actions."""
+    from openpyxl.styles import Alignment
+    from .kev import as_of as kev_as_of
+    from .marking import handling_note
+    from .opschecks import CATEGORY_ORDER
+    findings, _ = ops
+    now = res.extras.get("summary") or sitrep_summary(res, ops)
+    chg = res.extras.get("changes")
+    prev = (chg or {}).get("summary_prev") or {}
+    wrap = Alignment(wrap_text=True, vertical="top")
+    left = Alignment(horizontal="left", vertical="top")
+    banner(sh, res)
+    sh.append((f"{report_title(res, account_name)} - Briefing",))
+    sh.cell(row=sh.max_row, column=1).font = Font(bold=True, size=14)
+    sh.append((f"Generated {res.started.astimezone(timezone.utc).strftime('%d %b %Y %H:%M')} UTC - partition "
+               f"{res.partition}, {len(res.regions)} region(s), FIPS endpoints {'on' if res.fips else 'off'}",))
+    sh.cell(row=sh.max_row, column=1).font = Font(italic=True, color="666666")
+    sh.append(())
+
+    # Bottom line up front
+    parts = []
+    if now.get("compliance_pct") is not None:
+        parts.append(f"Patching {now['compliance_pct']}% compliant")
+    if now.get("kev_instances"):
+        parts.append(f"{now['kev_instances']} instance(s) missing fixes for actively exploited CVEs")
+    if now.get("not_managed"):
+        parts.append(f"{now['not_managed']} instance(s) invisible to Patch Manager")
+    parts.append(f"{now['high']} High finding(s)")
+    if now["status"] != "Complete":
+        parts.append(f"scan {now['status'].upper()} - see Scan Errors")
+    sh.append(("BOTTOM LINE",))
+    sh.cell(row=sh.max_row, column=1).font = Font(bold=True)
+    sh.append(("; ".join(parts) + ".",))
+    sh.cell(row=sh.max_row, column=1).font = Font(bold=True, size=12, color="C00000" if now["high"] else "375623")
+    sh.cell(row=sh.max_row, column=1).alignment = wrap
+    sh.merge_cells(start_row=sh.max_row, start_column=1, end_row=sh.max_row, end_column=4)
+    sh.row_dimensions[sh.max_row].height = 34
+    sh.append(())
+
+    def header(*cols):
+        sh.append(cols)
+        for c in range(1, len(cols) + 1):
+            cell = sh.cell(row=sh.max_row, column=c)
+            cell.font, cell.fill = head_font, head_fill
+
+    have_prev = bool(prev)
+    header("Key figure", "Now", "Last sitrep" if have_prev else "", "Change" if have_prev else "")
+    for key, label in BRIEFING_ROWS:
+        if key not in now:
+            continue
+        v, p = now.get(key), prev.get(key)
+        delta = ""
+        if have_prev and isinstance(v, (int, float)) and isinstance(p, (int, float)) and v != p:
+            delta = f"{v - p:+}"
+        shown = "n/a" if v is None else (f"{v}%" if key == "compliance_pct" else v)
+        before = "" if not have_prev or p is None else (f"{p}%" if key == "compliance_pct" else p)
+        sh.append((label, shown, before, delta))
+        for c in (2, 3, 4):
+            sh.cell(row=sh.max_row, column=c).alignment = left
+    trend = [t for t in res.extras.get("trend") or [] if t.get("compliance_pct") is not None]
+    if trend:
+        line = " -> ".join(f"{t['taken'][5:10]} {t['compliance_pct']}%" for t in trend)
+        sh.append(("Patch compliance trend", f"{line} -> now {now.get('compliance_pct')}%"))
+    sh.append(())
+
+    # Top actions: High findings grouped by check (patching first), topped up with Medium
+    header("Top actions", "Resources", "Severity", "Suggested action")
+    groups: dict = {}
+    for f in findings:
+        g = groups.setdefault((f.severity, f.category, f.check), {"n": 0, "action": f.action})
+        g["n"] += 1
+    sev = {"High": 0, "Medium": 1, "Low": 2}
+    ranked = sorted(groups.items(), key=lambda kv: (sev.get(kv[0][0], 9), CATEGORY_ORDER.index(kv[0][1])
+                                                     if kv[0][1] in CATEGORY_ORDER else 9, -kv[1]["n"]))
+    shown = [kv for kv in ranked if kv[0][0] in ("High", "Medium")][:10]
+    for (severity, _, check_name), g in shown:
+        sh.append((check_name, g["n"], severity, g["action"]))
+        for c in (1, 2, 3):
+            sh.cell(row=sh.max_row, column=c).alignment = left
+        sh.cell(row=sh.max_row, column=4).alignment = wrap
+    if not shown:
+        sh.append(("No High or Medium findings.",))
+    sh.append(("", "All findings ->"))
+    internal_link(sh.cell(row=sh.max_row, column=2), "Operations Checks")
+    sh.cell(row=sh.max_row, column=2).font = link_font
+    sh.append(())
+
+    # Changes since the last sitrep
+    sh.append(("Since the last sitrep",))
+    sh.cell(row=sh.max_row, column=1).font = Font(bold=True)
+    if chg is None:
+        sh.append(("History is off for this run (--no-history).",))
+    elif chg["first_run"]:
+        sh.append(("First sitrep for these accounts: changes and patch aging start from the next run.",))
+    else:
+        new_high = sum(f.severity == "High" for f in chg["new"])
+        sh.append((f"Previous sitrep {chg['previous_taken'][:10]}: {len(chg['new'])} new findings ({new_high} High), "
+                   f"{len(chg['resolved'])} resolved, {len(chg['status'])} instance(s) changed patch status.",))
+        sh.append(("", "Details ->"))
+        internal_link(sh.cell(row=sh.max_row, column=2), "Changes")
+        sh.cell(row=sh.max_row, column=2).font = link_font
+    sh.append(())
+    note = handling_note(res.marking)
+    sh.append((f"Known-exploited CVE data: CISA KEV {kev_as_of()}." + (f" {note}" if note else ""),))
+    sh.cell(row=sh.max_row, column=1).font = Font(italic=True, color="666666", size=9)
+    sh.column_dimensions["A"].width = 52
+    sh.column_dimensions["B"].width = 14
+    sh.column_dimensions["C"].width = 14
+    sh.column_dimensions["D"].width = 70
+    sh.sheet_view.showGridLines = False
+    sh.page_setup.orientation = "portrait"
+    sh.page_setup.fitToWidth = 1
+    sh.page_setup.fitToHeight = 1
+    sh.sheet_properties.pageSetUpPr.fitToPage = True
+
+
+def write_changes(sh, res: ScanResult, Font, head_font, head_fill) -> None:
+    chg = res.extras["changes"]
+    banner(sh, res)
+    sh.append(("Changes since the last sitrep",))
+    sh.cell(row=sh.max_row, column=1).font = Font(bold=True, size=14)
+    if chg["first_run"]:
+        sh.append(("This is the first sitrep for these accounts; the next run will list what changed.",))
+        return
+    sh.append((f"Compared with the sitrep of {chg['previous_taken'][:10]}.",))
+    sh.cell(row=sh.max_row, column=1).font = Font(italic=True, color="666666")
+
+    def table(title, cols, rows):
+        sh.append(())
+        sh.append((f"{title} ({len(rows)})",))
+        sh.cell(row=sh.max_row, column=1).font = Font(bold=True)
+        sh.append(cols)
+        for c in range(1, len(cols) + 1):
+            cell = sh.cell(row=sh.max_row, column=c)
+            cell.font, cell.fill = head_font, head_fill
+        for r in rows:
+            sh.append([_cell(x) for x in r])
+        if not rows:
+            sh.append(("None",))
+
+    table("New findings", ("Severity", "Check", "Resource", "Name", "Account", "Region", "Detail"),
+          [(f.severity, f.check, f.resource, f.name, f.account, f.region, f.detail) for f in chg["new"]])
+    table("Resolved findings", ("Severity", "Check", "Resource", "Name", "Account", "Region", "Was"),
+          [(f["severity"], f["check"], f["resource"], f.get("name", ""), f.get("account", ""), f["region"],
+            f.get("detail", "")) for f in chg["resolved"]])
+    table("Patch status changes", ("InstanceId", "Name", "Account", "Region", "Was", "Now"),
+          [(r["InstanceId"], r["Name"], r["Account"], r["Region"], r["Was"], r["Now"]) for r in chg["status"]])
+    for letter, width in zip("ABCDEFG", (12, 46, 24, 22, 14, 15, 60)):
+        sh.column_dimensions[letter].width = width
