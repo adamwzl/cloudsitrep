@@ -358,6 +358,9 @@ def _do_scan(profile, regions, services, formats, output, account_name="", worke
 def do_scan(*args, **kwargs) -> int:
     """Run a scan with a private umask, so every file written (reports, CSV folder, zip, history,
     audit log) is owner-only even without the zip or run.sh."""
+    import inspect
+    if inspect.signature(_do_scan).bind(*args, **kwargs).arguments.get("quiet"):
+        os.environ["CLOUDSITREP_QUIET"] = "1"
     old = os.umask(0o077)
     try:
         return _do_scan(*args, **kwargs)

@@ -153,8 +153,9 @@ def changes(res: ScanResult, findings, status_rows: list[dict], summary: dict, c
 def first_seen_of(res: ScanResult, f) -> str:
     """The date this finding was first reported (today for a new one)."""
     h = res.extras.get("history") or {}
-    prev = {x["key"]: x for x in (h.get("previous") or {}).get("findings", [])}
-    p = prev.get(finding_key(f))
+    if "_prev_by_key" not in h:          # built once per run, not once per finding
+        h["_prev_by_key"] = {x["key"]: x for x in (h.get("previous") or {}).get("findings", [])}
+    p = h["_prev_by_key"].get(finding_key(f))
     taken = res.started.astimezone(timezone.utc).date().isoformat()
     if p:
         return p.get("first_seen") or str(p.get("taken", ""))[:10] or str((h.get("previous") or {}).get("taken", ""))[:10] or taken

@@ -4,6 +4,12 @@ All notable changes to CloudSitrep (named CloudCensus before 0.6.0). Dates are U
 
 Builds delivered between 0.1.0 and 0.2.0 still reported version 0.1.0; they are grouped here as 0.1.1.
 
+## [0.10.1] - 2026-12-15
+
+### Fixed
+- **Reports on large accounts no longer stall after the scan.** Building the HTML report re-read the workbook with a per-row lookup that rescanned the whole sheet each time, and the per-instance groups on Patch Details and Software Inventory did the same, so time grew with the square of the row count (an account with tens of thousands of patch and software rows sat for many minutes with no output). Both are now single passes, the HTML is built from the workbook in memory instead of re-reading the file, and the previous-run lookup is built once. 1,500 instances / 318,000 rows now writes in about 40 seconds (was well over 10 minutes at 300 instances).
+- Progress lines while the reports are written ("Writing the Excel report (318,000 rows)...", "done in 33s"), so a long write is visible. `-q` hides them.
+
 ## [0.10.0] - 2026-12-15
 
 ### Added

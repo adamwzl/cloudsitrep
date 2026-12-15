@@ -61,11 +61,12 @@ def _val(v):
     return str(v)
 
 
-def workbook_sheets(xlsx: Path) -> list[dict]:
-    """Every sheet of the report workbook as plain data: header, rows, fills, links, outline level."""
+def workbook_sheets(xlsx) -> list[dict]:
+    """Every sheet of the report workbook (an open Workbook, or a path) as plain data: header, rows,
+    fills, links, outline level. One pass per sheet; style lookups only on styled cells."""
     from openpyxl import load_workbook
     from .output import SECTIONS
-    wb = load_workbook(xlsx)
+    wb = xlsx if hasattr(xlsx, "worksheets") else load_workbook(xlsx)
     section_of_colour = {tab: name for name, tab, _, _ in SECTIONS}
     index = {ws.title: n for n, ws in enumerate(wb.worksheets)}
     out = []
@@ -75,28 +76,30 @@ def workbook_sheets(xlsx: Path) -> list[dict]:
         first = 3 if data_sheet else 2           # row 1: navigation bar or marking banner
         header = []
         if data_sheet:
-            header = [_val(c.value) for c in ws[2]]
+            header = [_val(c.value) for c in next(ws.iter_rows(min_row=2, max_row=2))]
             while header and header[-1] == "":
                 header.pop()
         rows, levels, nums = [], [], []
         width = len(header)
-        for r in range(first, ws.max_row + 1):
+        # one pass over the sheet: ws[r] re-measures the whole sheet on every call (quadratic)
+        for r, row in enumerate(ws.iter_rows(min_row=first), start=first):
             cells, any_value = [], False
-            for c in ws[r]:
+            for c in row:
                 v = _val(c.value)
                 extra = {}
                 if c.hyperlink is not None and c.hyperlink.location:
                     m = _LINK.match(c.hyperlink.location)
                     if m and m.group(1) in index:
                         extra["l"] = [index[m.group(1)], int(m.group(2))]
-                fill = c.fill.fgColor.rgb if c.fill is not None and c.fill.fill_type == "solid" else None
-                if isinstance(fill, str) and fill not in ("00000000", "FFFFFFFF") and len(fill) >= 6:
-                    extra["f"] = "#" + fill[-6:]
-                if c.font is not None and c.font.bold:
-                    extra["b"] = 1
-                fc = c.font.color.rgb if c.font is not None and c.font.color is not None else None
-                if "f" in extra and isinstance(fc, str) and len(fc) >= 6 and fc[-6:].upper() not in ("000000",):
-                    extra["c"] = "#" + fc[-6:]           # e.g. white header text on a dark fill
+                if c.has_style:                       # most data cells have no style: skip the lookups
+                    fill = c.fill.fgColor.rgb if c.fill is not None and c.fill.fill_type == "solid" else None
+                    if isinstance(fill, str) and fill not in ("00000000", "FFFFFFFF") and len(fill) >= 6:
+                        extra["f"] = "#" + fill[-6:]
+                    if c.font is not None and c.font.bold:
+                        extra["b"] = 1
+                    fc = c.font.color.rgb if c.font is not None and c.font.color is not None else None
+                    if "f" in extra and isinstance(fc, str) and len(fc) >= 6 and fc[-6:].upper() != "000000":
+                        extra["c"] = "#" + fc[-6:]           # e.g. white header text on a dark fill
                 if v:
                     any_value = True
                 cells.append({"v": v, **extra} if extra else v)
@@ -448,12 +451,14 @@ def dashboard_html(res: ScanResult, ops, sheet_names: set[str]) -> str:
 
 # ---- page -----------------------------------------------------------------------------------------
 
-def write_html(res: ScanResult, path: Path, account_name: str, ops, xlsx: Path) -> Path:
+def write_html(res: ScanResult, path: Path, account_name: str, ops, xlsx: Path | None = None,
+               sheets: list | None = None) -> Path:
     from . import __version__
     from .kev import as_of as kev_as_of
     from .marking import handling_note
     from .output import SECTION_NOTES, SECTIONS, report_title
-    sheets = workbook_sheets(xlsx)
+    if sheets is None:
+        sheets = workbook_sheets(xlsx)
     names = {s["name"] for s in sheets}
     title = report_title(res, account_name)
     marking = res.marking or ""

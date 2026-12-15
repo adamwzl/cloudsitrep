@@ -280,7 +280,7 @@ def banner(ws, res: ScanResult) -> None:
         ws.cell(row=ws.max_row, column=1).font = Font(name="Calibri", size=10, bold=True)
 
 
-def write_xlsx(res: ScanResult, path: Path, account_name: str = "", ops=None) -> Path:
+def write_xlsx(res: ScanResult, path: Path, account_name: str = "", ops=None, capture: dict | None = None) -> Path:
     from openpyxl import Workbook
     from openpyxl.styles import Alignment, PatternFill
     from openpyxl.styles import Font as _Font
@@ -738,6 +738,9 @@ def write_xlsx(res: ScanResult, path: Path, account_name: str = "", ops=None) ->
         write_workbook_guide(wb, sheet_for, Font, head_font, head_fill, link_font, counts=sheet_counts(res, sheet_for))
     add_navigation(wb, res, link_font)
     wb.active = 0
+    if capture is not None:            # the HTML report reads the finished workbook from memory
+        from .htmlreport import workbook_sheets
+        capture["sheets"] = workbook_sheets(wb)
     return _save_workbook(wb, res, path, report_title(res, account_name))
 
 
@@ -1012,13 +1015,13 @@ def write_grouped_rows(ws, rows: list[dict], cols: list[str], spec: tuple[str, s
         name = first.get("InstanceName") or ""
         header[label_col] = f"{name + ' (' + iid + ')' if name else iid} - {j - i} {unit}"
         ws.append([_cell(header.get(c, "")) for c in cols])
-        hr = ws.max_row
+        hr = ws._current_row          # the row just appended (ws.max_row rescans the sheet: quadratic)
         for c in range(1, len(cols) + 1):
             ws.cell(row=hr, column=c).font, ws.cell(row=hr, column=c).fill = bold, fill
         for r in rows[i:j]:
             ws.append([_cell(r.get(c, "")) for c in cols])
         if j > i:
-            ws.row_dimensions.group(hr + 1, ws.max_row, outline_level=1, hidden=collapsed)
+            ws.row_dimensions.group(hr + 1, hr + (j - i), outline_level=1, hidden=collapsed)
             if collapsed:
                 ws.row_dimensions[hr].collapsed = True
         i = j
@@ -1520,6 +1523,19 @@ def software_summary(res: ScanResult) -> list[dict]:
     return out
 
 
+def _clock() -> float:
+    import time
+    return time.monotonic()
+
+
+def _progress(msg: str, detail: bool = False) -> None:
+    """Progress on stderr while the reports are written (big accounts take a while). Quiet with -q."""
+    import sys
+    if os.environ.get("CLOUDSITREP_QUIET") == "1" or (detail and not msg.strip()):
+        return
+    print(msg, file=sys.stderr, flush=True)
+
+
 def write_all(res: ScanResult, out_dir: Path, formats: list[str], account_name: str = "") -> list[Path]:
     base = base_name(res, account_name)
     from .opschecks import run_ops_checks
@@ -1539,30 +1555,37 @@ def write_all(res: ScanResult, out_dir: Path, formats: list[str], account_name: 
     enrich_findings(res, ops[0])       # finding IDs, first seen, due dates, fix commands
     inv = split_inventory(res)
     written = []
-    xlsx_path = None
+    captured: dict = {}
+    want_html = "html" in formats
+    rows_total = sum(len(v) for v in res.rows.values())
     for fmt in sorted(formats, key=lambda f: f != "xlsx"):        # the HTML is built from the workbook
+        t0 = _clock()
         if fmt == "xlsx":
-            xlsx_path = write_xlsx(inv, _unique(out_dir / f"{base}.xlsx"), account_name, ops)
-            written.append(xlsx_path)
+            _progress(f"Writing the Excel report ({rows_total:,} rows)...")
+            written.append(write_xlsx(inv, _unique(out_dir / f"{base}.xlsx"), account_name, ops,
+                                      capture=captured if want_html else None))
         elif fmt == "html":
             from .htmlreport import write_html
-            src, tmp = xlsx_path, None
-            if src is None:
+            _progress("Writing the HTML report...")
+            if "sheets" not in captured:     # html without xlsx: build the workbook in a scratch folder
+                import shutil
                 import tempfile
                 tmp = Path(tempfile.mkdtemp(prefix=".cloudsitrep-html-", dir=out_dir))
-                src = write_xlsx(inv, tmp / "report.xlsx", account_name, ops)
-            try:
-                written.append(write_html(inv, _unique(out_dir / f"{base}.html"), account_name, ops, src))
-            finally:
-                if tmp is not None:
-                    import shutil
+                try:
+                    write_xlsx(inv, tmp / "report.xlsx", account_name, ops, capture=captured)
+                finally:
                     shutil.rmtree(tmp, ignore_errors=True)
+            written.append(write_html(inv, _unique(out_dir / f"{base}.html"), account_name, ops,
+                                      sheets=captured["sheets"]))
         elif fmt == "csv":
+            _progress("Writing CSV...")
             written.append(write_csv(inv, _unique(out_dir / f"{base} CSV"), ops))
         elif fmt == "json":
+            _progress("Writing JSON...")
             written.append(write_json(inv, _unique(out_dir / f"{base}.json"), ops))
         else:
             raise ValueError(f"unknown format {fmt!r}; choose from {', '.join(FORMATS)}")
+        _progress(f"  done in {_clock() - t0:.0f}s", detail=True)
     if ops[0]:
         from .tickets import fix_command_rows, write_fix_commands_txt, write_ticket_csvs
         fixes = fix_command_rows(ops[0])
