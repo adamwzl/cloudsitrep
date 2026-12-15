@@ -53,6 +53,7 @@ Go to **Actions -> Download file**, paste that path (it contains spaces; copy ev
 
 - **Integrity:** every run first checks all bundle files against `SHA256SUMS` and stops (exit 5) if anything was altered. That catches accidents. To catch tampering, compare the zip's SHA-256 and the manifest digest from `./run.sh verify` with the values in the GitHub Release notes or your own record.
 - **Marking:** reports are marked COMPANY CONFIDENTIAL (`<your organization> CONFIDENTIAL` with `--organization`) in commercial and GovCloud. If the information is CUI, say so: `--marking CUI`, or yes to the menu's CUI question. Handle the download accordingly.
+- **Cost:** the Cost section needs Cost Explorer turned on and billing access for your role; in GovCloud it shows right-sizing only (spend is in the commercial billing account: run `./run.sh -s cost` there). Cost Explorer charges $0.01 per request, four per run.
 - **Jira:** before a run, save your Jira export of CloudSitrep issues as `~/cloudsitrep-output/jira-issues.csv` (upload it with Actions -> Upload file, then `mv`), so existing issues are updated instead of created again.
 - **History:** `~/cloudsitrep-output/.cloudsitrep-history` keeps the last sitrep so the next one can show what changed and how long patches have been missing. Don't delete it between runs.
 - **Exit codes:** 0 complete, 3 partial (see Scan Errors), 4 failed, 2 usage error, 5 integrity check failed.

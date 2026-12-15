@@ -5,6 +5,7 @@
 A read-only AWS **situation report** (sitrep) with **Patch Manager status front and centre**, for the **AWS commercial and GovCloud (US) partitions**. It scans one account across regions and writes **one Excel report** and the **same report as a self-contained HTML page with dashboards** (plus CSV/JSON if you want them) that answers:
 
 - **What do I fix first?** The Briefing and the HTML dashboard open with the 5 instances to fix first, ranked by exploited CVEs, internet exposure and patch age, with the reason spelled out, and every finding has a due date, a ready-to-run fix command and a stable ID for Jira or ServiceNow.
+- **What does it cost, and what can we cut?** A **Cost** section: last month and this month by service, AWS's forecast, every right-sizing and savings recommendation (Cost Optimization Hub, Compute Optimizer, and what the scan itself found), what to delete, and **next month's cost if every recommendation were done**.
 - **What's the bottom line?** A one-page **Briefing**: patch compliance, instances missing fixes for actively exploited CVEs, top actions, and what changed since the last sitrep.
 - **Is the fleet patched?** Fleet patch dashboard, per-instance patch compliance, every missing patch (known-exploited CVEs from CISA's KEV catalog first, with how long it has been missing), and gaps in your Patch Manager setup.
 - **What needs doing?** An Operations Checks sheet: unpatched or unmanaged instances, end-of-support OSes, missing backups, alarms firing, expiring certificates, open security groups, idle resources costing money.
@@ -158,6 +159,29 @@ Columns: critical, security, total missing and failed counts; patches pending re
 | Running instances on a deprecated image | Low |
 
 What must be enabled in AWS: the **SSM agent** registered on each instance (an instance profile with `AmazonSSMManagedInstanceCore`, or Default Host Management Configuration), and **Patch Manager scans** (a Quick Setup patch policy, or a maintenance window or association running `AWS-RunPatchBaseline`). Installed-software lists also need **SSM Inventory** turned on.
+
+## Cost
+
+The **Cost** section (orange-brown tabs, after Patching) answers four questions:
+
+| Sheet | What it shows |
+|---|---|
+| **Cost Dashboard** | Last month, this month so far, this month's and next month's forecast (AWS's 80% range), savings found per month, **next month if every recommendation is done** (with and without Savings Plans / Reserved Instances), savings by action, and the top services |
+| **Savings Recommendations** | Every way to cut cost, one per resource, biggest first: right-size, delete or stop idle resources, move to Graviton, upgrade generation, gp2 -> gp3, release idle IPs, buy Savings Plans or RIs. Each row has the monthly saving, where the figure came from, effort, and the CLI command where there is one (shown, never run) |
+| **Delete Candidates** | The subset to delete or release - unattached volumes, idle Elastic IPs, snapshots over a year old, load balancers with no targets, long-stopped instances, idle resources AWS found - with the saving and the command, snapshot or AMI first where it matters |
+| Cost by Service, Cost Forecast, Cost Optimization Hub, Compute Optimizer | The raw figures as AWS reports them |
+
+Where the numbers come from, best first, each resource counted once:
+
+1. **Cost Optimization Hub** - AWS's consolidated recommendations with estimated monthly savings (turn it on, free, under Billing and Cost Management).
+2. **Compute Optimizer** - right-sizing and idle findings for EC2, Auto Scaling, EBS and Lambda (opt in, free; recommendations appear about a day later).
+3. **CloudSitrep's own estimates** for what the scan found, priced from a small bundled list-price table (`cloudsitrep/data/prices.json`, us-east-1). These are labelled as estimates; snapshots are an upper bound because snapshot storage is incremental.
+
+**Next month if every recommendation is done** = AWS's forecast for next month (or last month's actual cost if there's no forecast yet) minus the monthly savings found. Savings Plans and Reserved Instances need a commitment, so they're shown as a separate, second figure.
+
+**GovCloud:** Cost Explorer and Cost Optimization Hub are only offered in the commercial partition - GovCloud usage is billed to the associated commercial account. In GovCloud the Cost section shows Compute Optimizer's right-sizing (FIPS endpoint) and CloudSitrep's estimates, and says so; run `cloudsitrep -s cost` in the commercial billing account for the spend and forecast. Idle-resource recommendations aren't offered in GovCloud.
+
+**Notes:** Cost Explorer charges $0.01 per API request; a run makes four. With `--fips` in a commercial account, Cost Explorer and the Hub are skipped (they have no FIPS endpoint, and FIPS mode never falls back). If Cost Explorer isn't enabled, or billing data is closed to IAM roles, the run says how to turn it on instead of failing. `-s cost` runs just this section.
 
 ## From report to action: finding IDs, due dates, fix commands and tickets
 

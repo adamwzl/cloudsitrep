@@ -155,6 +155,8 @@ SECTIONS = [
     ("Patching", "7030A0", ["Patch Dashboard"],
      ["patch_compliance", "__Missing Patches", "__Patch Coverage", "patch_details", "patch_baselines",
       "patch_schedules", "image_age"]),
+    ("Cost", "806000", ["Cost Dashboard", "Savings Recommendations", "Delete Candidates"],
+     ["cost_by_service", "cost_forecast", "cost_optimization_hub", "compute_optimizer"]),
     ("Compute", "2E75B6", ["OS Summary", "Software Summary"],
      ["ec2_instances", "software_inventory", "autoscaling_groups", "lambda_functions", "ecs_clusters",
       "ecr_repositories", "eks_clusters"]),
@@ -178,6 +180,7 @@ SECTION_NOTES = {
     "Overview": "Start here: the bottom line, key figures, what needs doing and what changed.",
     "Systems Manager": "Which servers SSM manages and which it doesn't (and why). Patch Manager only sees managed servers.",
     "Patching": "Patch Manager status: who is compliant, what is missing, and how patching is set up.",
+    "Cost": "What the account costs, what to right-size or delete, and next month if every recommendation is done.",
     "Compute": "What is running: instances, operating systems, installed software, containers and functions.",
     "Network": "How it is connected and exposed: VPCs, firewall rules, load balancers, DNS and certificates.",
     "Storage & backup": "Where data lives and whether it is backed up.",
@@ -204,6 +207,13 @@ SHEET_NOTES = {
     "patch_schedules": "When patching runs: maintenance windows and State Manager associations.",
     "image_age": "Patching at the source: age and deprecation of the AMI behind each Auto Scaling group and template.",
     "Patch Coverage": "Per instance: which schedule patches it, next scan and install, reboot - and gaps.",
+    "Cost Dashboard": "Last month, this month so far, AWS's forecast, savings found, next month if all are done.",
+    "Savings Recommendations": "Every way to cut cost, one per resource, biggest first: AWS's estimates, then CloudSitrep's.",
+    "Delete Candidates": "What to delete or release, with the saving and the command (snapshot first where it matters).",
+    "cost_by_service": "Cost per AWS service: last full month and this month so far.",
+    "cost_forecast": "AWS's cost forecast for the rest of this month and next month (80% range).",
+    "cost_optimization_hub": "Cost Optimization Hub's recommendations exactly as AWS reports them.",
+    "compute_optimizer": "Compute Optimizer's right-sizing and idle findings exactly as AWS reports them.",
     "OS Summary": "Instance count per operating system and version.",
     "Software Summary": "Installed software across the fleet, with instance counts.",
     "ec2_instances": "Every EC2 instance: state, type, OS, IPs, profile, tags.",
@@ -654,6 +664,38 @@ def write_xlsx(res: ScanResult, path: Path, account_name: str = "", ops=None) ->
         sh.append(("", "", "Score: " + ", ".join(f"{k.replace('_', ' ')} +{v}" for k, v in POINTS.items())
                    + ". Every point is listed in Why."))
         sh.cell(row=sh.max_row, column=3).font = Font(italic=True, color="666666")
+    if any(k in res.rows for k in ("cost_by_service", "cost_forecast", "cost_optimization_hub", "compute_optimizer")):
+        from .cost import savings_rows
+        recs = savings_rows(res)
+        cols = ["Action", "MonthlySavings", "ResourceType", "ResourceId", "Name", "Account", "Region", "Current",
+                "Recommended", "Why", "Effort", "Basis", "Source", "Fix"]
+        for title, rows, empty in (("Savings Recommendations", recs, "No savings recommendations found"),
+                                   ("Delete Candidates", [r for r in recs if r["DeleteCandidate"]],
+                                    "Nothing found to delete")):
+            sh = wb.create_sheet(title)
+            start_table(sh, cols)
+            for r in rows:
+                sh.append([_cell(r[c]) for c in cols])
+            if not rows:
+                sh.append(("", "", empty))
+            style_header(sh, len(cols))
+            if rows:
+                filter_all(sh)
+            autosize(sh, rows, cols)
+            money = cols.index("MonthlySavings") + 1
+            for row in sh.iter_rows(min_row=DATA_HEADER_ROW + 1, min_col=money, max_col=money):
+                row[0].number_format = '"$"#,##0.00'
+            fixc = get_column_letter(cols.index("Fix") + 1)
+            sh.column_dimensions[fixc].width = 80
+            for row in sh.iter_rows(min_row=DATA_HEADER_ROW + 1, min_col=cols.index("Fix") + 1,
+                                    max_col=cols.index("Fix") + 1):
+                row[0].alignment = Alignment(wrap_text=True, vertical="top")
+            if title == "Delete Candidates" and rows:
+                sh.append(())
+                sh.append(("", "", "Deleting is permanent. The commands are shown, never run: check owners, AMIs and "
+                                   "backup plans that use a resource, and take the snapshot first where it says so."))
+                sh.cell(row=sh.max_row, column=3).font = Font(bold=True, color="C00000")
+        write_cost_dashboard(wb.create_sheet("Cost Dashboard"), res, Font, head_font, head_fill, link_font)
     if ops is not None and ops[0]:
         from .tickets import fix_command_rows
         fixes = fix_command_rows(ops[0])
@@ -783,6 +825,11 @@ def sheet_counts(res: ScanResult, sheet_for: dict) -> dict:
     if "patch_compliance" in res.rows:
         from .fixfirst import fix_first_rows
         counts["Fix First"] = len(fix_first_rows(res))
+    if any(k in res.rows for k in ("cost_by_service", "cost_optimization_hub", "compute_optimizer")):
+        from .cost import savings_rows
+        recs = savings_rows(res)
+        counts["Savings Recommendations"] = len(recs)
+        counts["Delete Candidates"] = sum(r["DeleteCandidate"] for r in recs)
     return counts
 
 
@@ -810,6 +857,9 @@ FIGURE_SHEETS = {
     "Instances with overdue patches": ["Patch Compliance"],
     "Instances not managed by SSM": ["SSM Not Managed", "Patch Compliance"],
     "Instances missing patches that no schedule installs": ["Patch Coverage"],
+    "AWS cost last month": ["Cost Dashboard"], "AWS forecast for next month": ["Cost Dashboard"],
+    "Savings found (per month)": ["Savings Recommendations"],
+    "Next month if every recommendation is done": ["Cost Dashboard"],
     "High findings": ["Operations Checks"], "Medium findings": ["Operations Checks"],
     "Low findings": ["Operations Checks"], "Patch compliance trend": ["Changes", "Patch Dashboard"],
 }
@@ -1128,6 +1178,10 @@ def write_csv(res: ScanResult, directory: Path, ops=None) -> Path:
     if "patch_compliance" in res.rows:
         from .fixfirst import fix_first_rows
         extra.insert(0, ("Fix First", fix_first_rows(res)))
+    if any(k in res.rows for k in ("cost_by_service", "cost_optimization_hub", "compute_optimizer")):
+        from .cost import savings_rows
+        recs = savings_rows(res)
+        extra += [("Savings Recommendations", recs), ("Delete Candidates", [r for r in recs if r["DeleteCandidate"]])]
     for col in res.collectors:
         rows = res.rows.get(col.key, [])
         if col.key == "patch_compliance":
@@ -1192,6 +1246,10 @@ def write_json(res: ScanResult, path: Path, ops=None) -> Path:
     if "patch_compliance" in res.rows:
         from .fixfirst import fix_first_rows
         doc["fix_first"] = fix_first_rows(res)
+    if any(k in res.rows for k in ("cost_by_service", "cost_optimization_hub", "compute_optimizer")):
+        from .cost import by_service_rows, cost_summary, savings_rows
+        doc["cost"] = {"summary": cost_summary(res), "by_service": by_service_rows(res),
+                       "recommendations": savings_rows(res)}
     if "patch_schedules" in res.rows and "ec2_instances" in res.rows:
         from .schedule import coverage_rows, coverage_summary
         cov = coverage_rows(res)
@@ -1204,7 +1262,8 @@ def write_json(res: ScanResult, path: Path, ops=None) -> Path:
     return path
 
 
-NOT_RESOURCES = ("software_inventory", "patch_compliance", "patch_details", "ssm_managed_nodes")  # rows about instances
+NOT_RESOURCES = ("software_inventory", "patch_compliance", "patch_details", "ssm_managed_nodes", "cost_by_service",
+                 "cost_forecast", "cost_optimization_hub", "compute_optimizer")  # rows about instances
 
 def split_inventory(res: ScanResult) -> ScanResult:
     """The report's view of the scan: sheets in reading order and rows grouped per instance."""
@@ -1257,6 +1316,110 @@ def _colour_status(ws, PatternFill) -> None:
         colour = _STATUS_FILL.get(ws.cell(row=r, column=col).value)
         if colour:
             ws.cell(row=r, column=col).fill = PatternFill("solid", fgColor=colour)
+
+
+def money(v, cur: str = "USD") -> str:
+    if v is None:
+        return "n/a"
+    return (f"${v:,.2f}" if cur == "USD" else f"{v:,.2f} {cur}")
+
+
+def write_cost_dashboard(sh, res: ScanResult, Font, head_font, head_fill, link_font) -> None:
+    from collections import defaultdict
+    from openpyxl.styles import Alignment
+    from .cost import COMMITMENT, by_service_rows, cost_summary, prices, savings_rows
+    c = cost_summary(res)
+    cur = c["currency"]
+    left = Alignment(horizontal="left", vertical="top")
+    wrap = Alignment(wrap_text=True, vertical="top")
+    banner(sh, res)
+    sh.append(("Cost Dashboard",))
+    sh.cell(row=sh.max_row, column=1).font = Font(bold=True, size=14)
+    note = ("Costs from AWS Cost Explorer (unblended, this account only); savings from Cost Optimization Hub and "
+            "Compute Optimizer, plus CloudSitrep's own estimates for what the scan found.")
+    if res.partition != "aws":
+        note = ("GovCloud: Cost Explorer and Cost Optimization Hub aren't offered here - costs are billed to the "
+                "associated commercial account (run CloudSitrep with -s cost there). Savings below come from Compute "
+                "Optimizer and CloudSitrep's own estimates.")
+    sh.append((note,))
+    sh.cell(row=sh.max_row, column=1).font = Font(italic=True, color="666666")
+    sh.append(())
+
+    def header(*cols):
+        sh.append(cols)
+        for i in range(1, len(cols) + 1):
+            cell = sh.cell(row=sh.max_row, column=i)
+            cell.font, cell.fill = head_font, head_fill
+
+    header("Cost", "Amount", "Notes")
+    for label, v, n in (
+            (f"Last month ({c['last_month_period']})" if c["last_month_period"] else "Last month", c["last_month"], ""),
+            ("This month so far", c["month_to_date"], ""),
+            ("This month, forecast", c["forecast_this_month"], "so far + AWS forecast for the rest of the month"),
+            ("Next month, AWS forecast", c["forecast_next_month"],
+             f"80% range {money(_num(c['next_low']), cur)} - {money(_num(c['next_high']), cur)}"
+             if c["next_low"] not in (None, "") else ""),
+            ("Savings found (per month)", c["savings"], f"{c['recommendations']} recommendations, "
+                                                         f"{c['delete_candidates']} to delete or release"),
+            ("Extra with Savings Plans / Reserved Instances", c["savings_commitments"], "needs a 1- or 3-year commitment"),
+            ("NEXT MONTH IF EVERY RECOMMENDATION IS DONE", c["next_if_done"],
+             f"{c['baseline_basis']} minus the savings found" if c["baseline_basis"] else "no cost baseline"),
+            ("... and with the commitments too", c["next_if_done_with_commitments"], "")):
+        sh.append((label, money(v, cur), n))
+        sh.cell(row=sh.max_row, column=2).alignment = left
+        if label.startswith("NEXT MONTH"):
+            for i in (1, 2):
+                sh.cell(row=sh.max_row, column=i).font = Font(bold=True, color="375623")
+    if c["last_month"] is None:
+        sh.append(("", "", "No billing data in this run: needs ce:GetCostAndUsage in the commercial (billing) account."))
+    sh.append(())
+    groups = defaultdict(lambda: [0, 0.0])
+    for r in savings_rows(res):
+        groups[r["Action"]][0] += 1
+        groups[r["Action"]][1] += r["MonthlySavings"]
+    header("Savings by action", "Per month", "Resources")
+    for action, (n, v) in sorted(groups.items(), key=lambda kv: (kv[0] in COMMITMENT, -kv[1][1])):
+        sh.append((action, money(round(v, 2), cur), n))
+        sh.cell(row=sh.max_row, column=2).alignment = left
+        sh.cell(row=sh.max_row, column=3).alignment = left
+    if not groups:
+        sh.append(("No recommendations - see the notes below for what was available.",))
+    sh.append(("", "All recommendations ->"))
+    internal_link(sh.cell(row=sh.max_row, column=2), "Savings Recommendations")
+    sh.cell(row=sh.max_row, column=2).font = link_font
+    sh.append(())
+    svc = by_service_rows(res)
+    if svc:
+        header("Top services (last month)", "Last month", "Share", "This month so far")
+        for r in svc[:12]:
+            sh.append((r["Service"], money(r["LastMonth"], cur), r["ShareOfLastMonth"], money(r["MonthToDate"], cur)))
+            for i in (2, 3, 4):
+                sh.cell(row=sh.max_row, column=i).alignment = left
+        sh.append(())
+    notes = [e for e in res.errors if e.get("Collector") in ("cost_by_service", "cost_forecast", "cost_optimization_hub",
+                                                             "compute_optimizer")]
+    sh.append(("How these numbers were made",))
+    sh.cell(row=sh.max_row, column=1).font = Font(bold=True)
+    for line in (["AWS estimates come from Cost Optimization Hub and Compute Optimizer and are used whenever AWS has "
+                  "one for a resource; each resource is counted once.",
+                  f"CloudSitrep estimates use list prices for {prices()['region']} ({prices()['as_of']}): other "
+                  "regions, GovCloud and discounts change the real figure.",
+                  "Cost Explorer bills $0.01 per API request; a run makes four."]
+                 + sorted({f"{e.get('Collector')}: {str(e.get('Message'))[:220]}" for e in notes})):
+        sh.append((line,))
+        sh.cell(row=sh.max_row, column=1).alignment = wrap
+        sh.merge_cells(start_row=sh.max_row, start_column=1, end_row=sh.max_row, end_column=4)
+        sh.row_dimensions[sh.max_row].height = 30
+    for letter, width in zip("ABCD", (52, 18, 60, 18)):
+        sh.column_dimensions[letter].width = width
+    sh.sheet_view.showGridLines = False
+
+
+def _num(v):
+    try:
+        return float(v)
+    except (TypeError, ValueError):
+        return None
 
 
 def write_patch_dashboard(sh, res: ScanResult, Font, head_font, head_fill, link_font, sheet_for) -> None:
@@ -1449,6 +1612,11 @@ def sitrep_summary(res: ScanResult, ops) -> dict:
     if "patch_schedules" in res.rows and "ec2_instances" in res.rows:
         from .schedule import coverage_rows, coverage_summary
         out["unscheduled_gap"] = coverage_summary(coverage_rows(res))["gap"]
+    if any(k in res.rows for k in ("cost_by_service", "cost_optimization_hub", "compute_optimizer")):
+        from .cost import cost_summary
+        c = cost_summary(res)
+        out.update({"cost_last_month": c["last_month"], "cost_forecast_next": c["forecast_next_month"],
+                    "cost_savings": c["savings"], "cost_next_if_done": c["next_if_done"]})
     return out
 
 
@@ -1459,6 +1627,8 @@ BRIEFING_ROWS = (
     ("overdue_instances", "Instances with overdue patches"),
     ("unscheduled_gap", "Instances missing patches that no schedule installs"),
     ("not_managed", "Instances not managed by SSM"),
+    ("cost_last_month", "AWS cost last month"), ("cost_forecast_next", "AWS forecast for next month"),
+    ("cost_savings", "Savings found (per month)"), ("cost_next_if_done", "Next month if every recommendation is done"),
     ("high", "High findings"), ("medium", "Medium findings"), ("low", "Low findings"))
 
 
@@ -1548,8 +1718,12 @@ def write_briefing(sh, res: ScanResult, ops, account_name, Font, head_font, head
         delta = ""
         if have_prev and isinstance(v, (int, float)) and isinstance(p, (int, float)) and v != p:
             delta = f"{v - p:+}"
-        shown = "n/a" if v is None else (f"{v}%" if key == "compliance_pct" else v)
-        before = "" if not have_prev or p is None else (f"{p}%" if key == "compliance_pct" else p)
+        fmt = (lambda x: f"{x}%") if key == "compliance_pct" else (lambda x: money(x)) if key.startswith("cost_") \
+            else (lambda x: x)
+        shown = "n/a" if v is None else fmt(v)
+        before = "" if not have_prev or p is None else fmt(p)
+        if key.startswith("cost_") and delta:
+            delta = f"{'+' if v - p > 0 else '-'}{money(abs(round(v - p, 2)))}"
         sh.append((label, shown, before, delta))
         for c in (2, 3, 4):
             sh.cell(row=sh.max_row, column=c).alignment = left

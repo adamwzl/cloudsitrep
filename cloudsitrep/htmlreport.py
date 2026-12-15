@@ -120,7 +120,7 @@ def workbook_sheets(xlsx: Path) -> list[dict]:
 # ---- charts (inline SVG, server-side) -----------------------------------------------------------
 
 def _bars(items: list[tuple[str, int | float, str]], title: str, unit: str = "", max_value=None,
-          link: str = "") -> str:
+          link: str = "", prefix: str = "") -> str:
     """Horizontal bars: label, value, colour. Values labelled at the bar end; <title> hover."""
     if not items:
         return ""
@@ -130,13 +130,20 @@ def _bars(items: list[tuple[str, int | float, str]], title: str, unit: str = "",
     out = [f'<svg viewBox="0 0 {w} {h}" role="img" aria-label="{_e(title)}" class="chart">']
     for n, (label, v, colour) in enumerate(items):
         y = 3 + n * (rh + gap)
-        bw = max(0.0, (w - lw - 60) * (v / vmax)) if vmax else 0
-        out.append(f'<g><title>{_e(label)}: {_e(v)}{_e(unit)}</title>'
-                   f'<text x="{lw - 8}" y="{y + rh * 0.7:.1f}" text-anchor="end" class="lbl">{_e(label[:30])}</text>'
+        bw = max(0.0, (w - lw - 95) * (v / vmax)) if vmax else 0
+        shown = f"{prefix}{v:,.2f}" if prefix else f"{v}{unit}"
+        anchor = ""
+        out.append(f'<g><title>{_e(label)}: {_e(shown)}</title>'
+                   f'<text x="{lw - 8}" y="{y + rh * 0.7:.1f}" text-anchor="end" class="lbl">{_e(_short(label))}</text>'
                    f'<rect x="{lw}" y="{y}" width="{max(bw, 2 if v else 0):.1f}" height="{rh}" rx="4" fill="{colour}"/>'
-                   f'<text x="{lw + bw + 6:.1f}" y="{y + rh * 0.7:.1f}" class="val">{_e(v)}{_e(unit)}</text></g>')
+                   f'<text x="{min(lw + bw + 6, w - 4):.1f}" y="{y + rh * 0.7:.1f}" class="val"'
+                   f'{anchor}>{_e(shown)}</text></g>')
     out.append(f'<line x1="{lw}" y1="0" x2="{lw}" y2="{h}" class="axis"/></svg>')
     return "".join(out)
+
+
+def _short(label: str, n: int = 27) -> str:
+    return label if len(label) <= n else label[:n - 1].rstrip() + "\u2026"
 
 
 def _segmented(items: list[tuple[str, int, str]], title: str) -> str:
@@ -231,6 +238,24 @@ def dashboard_html(res: ScanResult, ops, sheet_names: set[str]) -> str:
              tile("High findings", "high", link="Operations Checks"),
              tile("Instances in patch scope", "in_scope", good_low=False, link="Patch Compliance"),
              tile("Scan status", "status", link="Summary")]
+    if any(k in now for k in ("cost_last_month", "cost_savings")):
+        from .output import money
+
+        def mtile(label, key, link, good_low=True):
+            v, p = now.get(key), prev.get(key)
+            delta = ""
+            if isinstance(v, (int, float)) and isinstance(p, (int, float)) and round(v - p, 2):
+                better = (v < p) if good_low else (v > p)
+                delta = (f'<span class="delta {"up" if better else "down"}">{"+" if v > p else "-"}'
+                         f'{_e(money(abs(round(v - p, 2))))} since last</span>')
+            tag = "a" if link in sheet_names else "div"
+            href = f' href="#sheet={_e(link)}"' if tag == "a" else ""
+            return (f'<{tag} class="tile money"{href}><span class="tl">{_e(label)}</span>'
+                    f'<span class="tv">{_e(money(v))}</span>{delta}</{tag}>')
+        tiles += [mtile("AWS cost last month", "cost_last_month", "Cost Dashboard"),
+                  mtile("Forecast next month", "cost_forecast_next", "Cost Dashboard"),
+                  mtile("Savings found / month", "cost_savings", "Savings Recommendations", good_low=False),
+                  mtile("Next month if all done", "cost_next_if_done", "Cost Dashboard")]
     parts = [f'<div class="tiles">{"".join(t for t in tiles)}</div>']
 
     # bottom line
@@ -264,6 +289,56 @@ def dashboard_html(res: ScanResult, ops, sheet_names: set[str]) -> str:
                      f'<table class="mini fix"><thead><tr><th>#</th><th>Instance</th><th>Score</th><th>Why</th></tr>'
                      f'</thead><tbody>{rows}</tbody></table>'
                      f'<a class="more" href="#sheet=Fix%20First">All {len(ff)} ranked &rsaquo;</a></section>')
+    # cost
+    if any(k in res.rows for k in ("cost_by_service", "cost_optimization_hub", "compute_optimizer")):
+        from .cost import COMMITMENT, by_service_rows, cost_summary, savings_rows
+        from .output import money
+        c = cost_summary(res)
+        recs = savings_rows(res)
+        if c["baseline"] is not None or recs:
+            steps = [("Baseline: " + (c["baseline_basis"] or "n/a"), "Baseline", c["baseline"], STATUS["none"]),
+                     ("Savings found", "Savings found", -c["savings"], STATUS["good"]),
+                     ("Next month if every recommendation is done", "If all are done", c["next_if_done"], SERIES_1)]
+            if c["savings_commitments"]:
+                steps.append(("... plus Savings Plans / RIs (commitment)", "+ Savings Plans / RIs",
+                              c["next_if_done_with_commitments"], SERIES_1))
+            rows_html = "".join(f'<tr><td>{_e(lab)}</td><td class="num">{_e(money(abs(v)) if v is not None else "n/a")}'
+                                f'{" saved" if isinstance(v, (int, float)) and v < 0 else ""}</td></tr>'
+                                for lab, _, v, _ in steps)
+            ok = [(short, abs(v), col) for _, short, v, col in steps if isinstance(v, (int, float))]
+            chart = _bars([(short, round(v, 2), col) for short, v, col in ok], "Next month", prefix="$") if ok else ""
+            gov = ('<p class="muted small">GovCloud: actual costs are billed to the associated commercial account '
+                   '(run CloudSitrep with -s cost there); savings here come from Compute Optimizer and '
+                   'CloudSitrep\'s own estimates.</p>' if res.partition != "aws" else "")
+            cards.append(f'<section class="card"><h3>Next month: now vs. every recommendation done</h3>{chart}'
+                         f'<table class="mini">{rows_html}</table>{gov}'
+                         f'<a class="more" href="#sheet=Cost%20Dashboard">Open Cost Dashboard &rsaquo;</a></section>')
+        if recs:
+            from collections import defaultdict
+            g = defaultdict(float)
+            for r in recs:
+                g[r["Action"]] += r["MonthlySavings"]
+            items = [(a, round(v, 2), STATUS["warning"] if a in COMMITMENT else SERIES_1)
+                     for a, v in sorted(g.items(), key=lambda kv: -kv[1]) if v]
+            dels = [r for r in recs if r["DeleteCandidate"]][:6]
+            dl = "".join(f'<tr><td>{_e(r["ResourceType"])}</td><td>{_e(r["ResourceId"])}</td>'
+                         f'<td class="num">{_e(money(r["MonthlySavings"]))}</td><td>{_e(r["Why"][:80])}</td></tr>'
+                         for r in dels)
+            cards.append(_card("Savings by action (per month)", _bars(items, "Savings by action", prefix="$") +
+                               (f'<h3 style="margin-top:14px">Biggest things to delete</h3><table class="mini"><thead>'
+                                f'<tr><th>Type</th><th>Resource</th><th>Per month</th><th>Why</th></tr></thead>'
+                                f'<tbody>{dl}</tbody></table>' if dels else ""),
+                               link="Savings Recommendations", note="Savings Plans / Reserved Instances (amber) "
+                               "need a commitment.",
+                               data_table=_table(["Action", "Per month"], [[a, money(v)] for a, v, _ in items])))
+        svc = by_service_rows(res)[:8]
+        if svc:
+            cards.append(_card("Top services, last month", _bars([(r["Service"][:30], r["LastMonth"], SERIES_1)
+                                                                  for r in svc], "Cost by service", prefix="$"),
+                               link="Cost by Service", data_table=_table(
+                                   ["Service", "Last month", "Share", "This month so far"],
+                                   [[r["Service"], money(r["LastMonth"]), r["ShareOfLastMonth"], money(r["MonthToDate"])]
+                                    for r in svc])))
     # patch status
     if "patch_compliance" in res.rows:
         from .patching import dashboard

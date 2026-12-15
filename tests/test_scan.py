@@ -1828,3 +1828,152 @@ def test_html_without_xlsx_and_default_formats(tmp_path):
     assert [p.suffix for p in out if p.is_file()][:1] == [".html"]
     assert not list(tmp_path.glob(".cloudsitrep-html-*"))                    # temp workbook cleaned up
     assert build_parser().parse_args(["scan"]).format == ["xlsx", "html"]
+
+
+class _CostCtx:
+    """Minimal RegionContext stand-in whose clients are botocore-stubbed."""
+    def __init__(self, partition="aws", fips=False):
+        self.partition, self.fips, self.account, self.region = partition, fips, "123456789012", REGION
+        self.problems, self.clients = [], {}
+
+    def client(self, service, region=None):
+        if service not in self.clients:
+            self.clients[service] = boto3.client(service, region_name=REGION)
+        return self.clients[service]
+
+    def note(self, code, message, severity="partial"):
+        self.problems.append({"Code": code, "Message": message, "Severity": severity})
+
+    def try_call(self, what, func, *a, default=None, **kw):
+        from botocore.exceptions import BotoCoreError, ClientError
+        try:
+            return func(*a, **kw)
+        except (ClientError, BotoCoreError) as exc:
+            self.note("Err", f"{what}: {exc}")
+            return default
+
+
+def test_cost_collectors_with_stubbed_aws():
+    import datetime as dt
+    from botocore.stub import Stubber
+    from cloudsitrep.collectors.cost import compute_optimizer, cost_by_service, cost_forecast, cost_optimization_hub
+    ctx = _CostCtx()
+    ce = ctx.client("ce")
+    st = Stubber(ce)
+
+    def page(svc_amounts):
+        return {"ResultsByTime": [{"Groups": [{"Keys": [k], "Metrics": {"UnblendedCost": {"Amount": str(v), "Unit": "USD"}}}
+                                              for k, v in svc_amounts.items()]}]}
+    st.add_response("get_cost_and_usage", page({"Amazon Elastic Compute Cloud - Compute": 1200.5, "Amazon S3": 80}), None)
+    if dt.date.today().day > 1:
+        st.add_response("get_cost_and_usage", page({"Amazon Elastic Compute Cloud - Compute": 600}), None)
+    with st:
+        rows = cost_by_service(ctx)
+    assert rows[0]["Service"].startswith("Amazon Elastic Compute") and rows[0]["LastMonth"] == 1200.5
+    st = Stubber(ce)
+    for amount in ("700", "1300"):
+        st.add_response("get_cost_forecast", {"Total": {"Amount": amount, "Unit": "USD"}, "ForecastResultsByTime": [
+            {"MeanValue": amount, "PredictionIntervalLowerBound": "1100", "PredictionIntervalUpperBound": "1500"}]}, None)
+    with st:
+        fc = cost_forecast(ctx)
+    assert {r["Period"]: r["Forecast"] for r in fc}["Next month"] == 1300.0
+    hub = ctx.client("cost-optimization-hub")
+    st = Stubber(hub)
+    st.add_response("list_recommendations", {"items": [
+        {"recommendationId": "r1", "accountId": ctx.account, "region": REGION, "resourceId": "i-big",
+         "currentResourceType": "Ec2Instance", "recommendedResourceType": "Ec2Instance", "actionType": "Rightsize",
+         "currentResourceSummary": "m5.2xlarge", "recommendedResourceSummary": "m5.large",
+         "estimatedMonthlySavings": 210.0, "estimatedSavingsPercentage": 75.0, "estimatedMonthlyCost": 280.0,
+         "currencyCode": "USD", "implementationEffort": "Medium", "restartNeeded": True, "rollbackPossible": True,
+         "source": "ComputeOptimizer"},
+        {"recommendationId": "r2", "accountId": ctx.account, "region": REGION, "resourceId": "sp-1",
+         "currentResourceType": "ComputeSavingsPlans", "actionType": "PurchaseSavingsPlans",
+         "estimatedMonthlySavings": 150.0, "currencyCode": "USD"}]}, None)
+    with st:
+        hubrows = cost_optimization_hub(ctx)
+    assert {r["Action"] for r in hubrows} == {"Rightsize", "PurchaseSavingsPlans"}
+    co = ctx.client("compute-optimizer")
+    st = Stubber(co)
+    st.add_response("get_ec2_instance_recommendations", {"instanceRecommendations": [
+        {"instanceArn": "arn:aws:ec2:us-east-1:123456789012:instance/i-big", "instanceName": "web",
+         "currentInstanceType": "m5.2xlarge", "finding": "OVER_PROVISIONED", "recommendationOptions": [
+             {"instanceType": "m5.large", "rank": 1, "performanceRisk": 1.0, "savingsOpportunity": {
+                 "savingsOpportunityPercentage": 75.0, "estimatedMonthlySavings": {"currency": "USD", "value": 209.9}}}]},
+        {"instanceArn": "arn:aws:ec2:us-east-1:123456789012:instance/i-mid", "instanceName": "app",
+         "currentInstanceType": "c5.xlarge", "finding": "OVER_PROVISIONED", "recommendationOptions": [
+             {"instanceType": "c5.large", "rank": 1, "savingsOpportunity": {
+                 "estimatedMonthlySavings": {"currency": "USD", "value": 62.0}}}]}]}, None)
+    st.add_response("get_auto_scaling_group_recommendations", {"autoScalingGroupRecommendations": []}, None)
+    st.add_response("get_ebs_volume_recommendations", {"volumeRecommendations": []}, None)
+    st.add_response("get_lambda_function_recommendations", {"lambdaFunctionRecommendations": []}, None)
+    st.add_response("get_idle_recommendations", {"idleRecommendations": [
+        {"resourceArn": "arn:aws:ec2:us-east-1:123456789012:volume/vol-idle", "resourceId": "vol-idle",
+         "resourceType": "EBSVolume", "finding": "Unattached", "savingsOpportunity": {
+             "estimatedMonthlySavings": {"currency": "USD", "value": 40.0}}}]}, None)
+    with st:
+        corows = compute_optimizer(ctx)
+    assert {r["ResourceId"] for r in corows} == {"i-big", "i-mid", "vol-idle"}
+    # GovCloud: Cost Explorer and the Hub are skipped with a note, never an error
+    gov = _CostCtx("aws-us-gov")
+    assert cost_by_service(gov) == [] and cost_optimization_hub(gov) == []
+    assert all(p["Severity"] == "info" for p in gov.problems)
+
+
+def test_cost_savings_dedupe_and_next_month(tmp_path):
+    import datetime as dt
+    from openpyxl import load_workbook as _lw
+    from cloudsitrep.cost import cost_summary, savings_rows
+    from cloudsitrep.output import write_all
+    from cloudsitrep.registry import select as sel
+    from cloudsitrep.runner import ScanResult
+    A, now = "123456789012", dt.datetime.now(dt.timezone.utc)
+    rows = {
+        "cost_by_service": [{"Account": A, "Region": "global", "Service": "EC2", "LastMonth": 1200.0, "MonthToDate": 600.0,
+                             "Currency": "USD", "LastMonthPeriod": "Nov 2026", "MonthToDatePeriod": "x"}],
+        "cost_forecast": [{"Account": A, "Region": "global", "Period": "Rest of this month", "Forecast": 700.0},
+                          {"Account": A, "Region": "global", "Period": "Next month", "Forecast": 1300.0, "Low": 1100.0,
+                           "High": 1500.0}],
+        "cost_optimization_hub": [
+            {"Account": A, "Region": REGION, "Action": "Rightsize", "ResourceType": "Ec2Instance", "ResourceId": "i-big",
+             "MonthlySavings": 210.0, "SavingsPct": 75.0},
+            {"Account": A, "Region": REGION, "Action": "PurchaseSavingsPlans", "ResourceType": "SavingsPlans",
+             "ResourceId": "sp-1", "MonthlySavings": 150.0}],
+        "compute_optimizer": [
+            {"Account": A, "Region": REGION, "Finding": "OVER_PROVISIONED", "ResourceType": "EC2 Instance",
+             "ResourceId": "i-big", "MonthlySavings": 209.9},                       # same resource: counted once
+            {"Account": A, "Region": REGION, "Finding": "OVER_PROVISIONED", "ResourceType": "EC2 Instance",
+             "ResourceId": "i-mid", "Current": "c5.xlarge", "Recommended": "c5.large", "MonthlySavings": 62.0}],
+        "ebs_volumes": [
+            {"Account": A, "Region": REGION, "VolumeId": "vol-free", "SizeGiB": 500, "VolumeType": "gp2",
+             "State": "available"},
+            {"Account": A, "Region": REGION, "VolumeId": "vol-gp2", "SizeGiB": 100, "VolumeType": "gp2",
+             "State": "in-use", "AttachedTo": "i-mid"}],
+        "elastic_ips": [{"Account": A, "Region": REGION, "PublicIp": "3.3.3.3", "AllocationId": "eipalloc-1",
+                         "Associated": False}],
+    }
+    res = ScanResult(A, "aws", "arn", [REGION], started=now, finished=now, rows=rows,
+                     collectors=sel(list(rows)))
+    recs = savings_rows(res)
+    by = {r["ResourceId"]: r for r in recs}
+    assert by["i-big"]["MonthlySavings"] == 210.0 and by["i-big"]["Source"].startswith("Cost Optimization Hub")
+    assert by["vol-free"]["MonthlySavings"] == 50.0 and by["vol-free"]["DeleteCandidate"]   # 500 GiB x $0.10
+    assert by["vol-free"]["Fix"].startswith("aws ec2 create-snapshot")                      # snapshot first
+    assert by["vol-gp2"]["MonthlySavings"] == 2.0                                           # 100 x (0.10 - 0.08)
+    assert by["3.3.3.3"]["MonthlySavings"] == 3.65                                          # 730 h x $0.005
+    c = cost_summary(res)
+    assert c["last_month"] == 1200.0 and c["forecast_this_month"] == 1300.0
+    assert c["savings"] == round(210 + 62 + 50 + 2 + 3.65, 2) and c["savings_commitments"] == 150.0
+    assert c["next_if_done"] == round(1300 - c["savings"], 2)
+    assert c["next_if_done_with_commitments"] == round(1300 - c["savings"] - 150, 2)
+    wb = _lw(write_all(res, tmp_path, ["xlsx"], "T")[0])
+    assert {"Cost Dashboard", "Savings Recommendations", "Delete Candidates", "Cost by Service"} <= set(wb.sheetnames)
+    names = wb.sheetnames
+    assert names.index("Patch Dashboard") < names.index("Cost Dashboard") < names.index("OS Summary") \
+        if "Patch Dashboard" in names else names.index("Cost Dashboard") < names.index("Savings Recommendations")
+    dash = " ".join(str(c.value) for r in wb["Cost Dashboard"].iter_rows() for c in r if c.value)
+    assert "NEXT MONTH IF EVERY RECOMMENDATION IS DONE" in dash and f"${c['next_if_done']:,.2f}" in dash
+    brief = {r[0]: r for r in wb["Briefing"].iter_rows(values_only=True) if r and r[0]}
+    assert brief["Next month if every recommendation is done"][1] == f"${c['next_if_done']:,.2f}"
+    dc = wb["Delete Candidates"]
+    ids = {r[3] for r in dc.iter_rows(min_row=3, values_only=True)}
+    assert {"vol-free", "3.3.3.3"} <= ids and "i-mid" not in ids

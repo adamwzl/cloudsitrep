@@ -4,6 +4,18 @@ All notable changes to CloudSitrep (named CloudCensus before 0.6.0). Dates are U
 
 Builds delivered between 0.1.0 and 0.2.0 still reported version 0.1.0; they are grouped here as 0.1.1.
 
+## [0.10.0] - 2026-12-15
+
+### Added
+- **Cost section** (new `cost` group, on by default): Cost Dashboard (last month, this month so far, AWS's forecast with its 80% range, savings found, **next month if every recommendation is done**, with and without Savings Plans / RIs, savings by action, top services), **Savings Recommendations** (right-size, delete or stop idle, Graviton, upgrade, gp2 -> gp3, release idle IPs, commitments; one per resource, biggest first, with the source of each figure and the CLI command), **Delete Candidates** (what to delete or release, snapshot/AMI first where it matters), and the raw Cost by Service, Cost Forecast, Cost Optimization Hub and Compute Optimizer sheets.
+- Sources, best first and never double-counted: Cost Optimization Hub, Compute Optimizer, then CloudSitrep's own list-price estimates for what the scan found (`data/prices.json`, us-east-1).
+- Cost figures on the Briefing (with change since the last sitrep) and on the HTML dashboard (tiles, next-month comparison, savings by action, biggest things to delete, top services).
+- New read-only permissions: `ce:GetCostAndUsage`, `ce:GetCostForecast`, `cost-optimization-hub:ListRecommendations`, `compute-optimizer:Get{EC2Instance,EBSVolume,LambdaFunction,AutoScalingGroup,Idle}Recommendations` (92 actions in total).
+
+### Notes
+- GovCloud: Cost Explorer and Cost Optimization Hub exist only in the commercial partition, so GovCloud runs show Compute Optimizer right-sizing and CloudSitrep estimates and point to the commercial billing account for spend.
+- Cost Explorer charges $0.01 per API request (four per run).
+
 ## [0.9.0] - 2026-12-15
 
 ### Added

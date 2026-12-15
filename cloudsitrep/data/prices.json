@@ -1,0 +1,9 @@
+{
+  "_about": "List prices used ONLY for CloudSitrep's own estimates (unattached volumes, idle IPs, old snapshots, empty load balancers, gp2->gp3, stopped instances' storage). AWS's own figures from Cost Optimization Hub and Compute Optimizer are always preferred. Source: AWS public pricing pages, US East (N. Virginia), checked 2026-12-15. Other regions, including GovCloud, are priced differently; treat these as estimates.",
+  "as_of": "2026-12-15",
+  "region": "us-east-1",
+  "ebs_gb_month": {"gp3": 0.08, "gp2": 0.10, "io1": 0.125, "io2": 0.125, "st1": 0.045, "sc1": 0.015, "standard": 0.05},
+  "snapshot_gb_month": 0.05,
+  "public_ipv4_hour": 0.005,
+  "lb_hour": {"application": 0.0225, "network": 0.0225, "gateway": 0.0125, "classic": 0.025}
+}

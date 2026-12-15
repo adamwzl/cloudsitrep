@@ -17,6 +17,8 @@ GROUPS: dict[str, str] = {
            "SQS/SNS, Secrets metadata, CloudFront, API Gateway, AWS Backup, CloudWatch alarms)",
     "iam": "IAM users, roles, policies and account settings",
     "stack": "Platform services (OpenSearch, EKS, Lambda, Route 53, ACM)",
+    "cost": "Cost: spend by service, AWS forecast, Cost Optimization Hub and Compute Optimizer savings "
+            "(commercial billing; Compute Optimizer in GovCloud too)",
 }
 
 
@@ -51,7 +53,7 @@ def collector(key: str, title: str, group: str, service: str, *, is_global: bool
 
 def load_all() -> dict[str, Collector]:
     """Import every collector module so they register themselves."""
-    from .collectors import compute, network, storage, database, iam, platform, software, operations  # noqa: F401
+    from .collectors import compute, network, storage, database, iam, platform, software, operations, cost  # noqa: F401
     return COLLECTORS
 
 
