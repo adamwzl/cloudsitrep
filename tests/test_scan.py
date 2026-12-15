@@ -185,7 +185,7 @@ def test_report_title(tmp_path):
     res = run_scan(AwsContext(), select(["vpcs"]), [REGION], quiet=True)
     month = res.started.strftime("%b %Y")
     wb = load_workbook(write_xlsx(res, tmp_path / "a.xlsx", "TestSystem"))
-    assert wb["Summary"]["A1"].value == f"<System name> - AWS Asset Inventory - {month}"
+    assert wb["Summary"]["A1"].value == f"TestSystem - AWS Asset Inventory - {month}"
     wb = load_workbook(write_xlsx(res, tmp_path / "b.xlsx", ""))
     assert wb["Summary"]["A1"].value == f"AWS Asset Inventory - {month}"
 
