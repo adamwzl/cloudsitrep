@@ -11,7 +11,9 @@ def ec2_instances(ctx):
     if not instances:
         return []
     ssm, ssm_note = ssm_inventory(ctx)
-    amis = ami_details(ec2, {i.get("ImageId") for i in instances})
+    if ssm_note:
+        ctx.note(ssm_note, "ssm:DescribeInstanceInformation failed - installed OS versions fall back to AMI names")
+    amis = ami_details(ec2, {i.get("ImageId") for i in instances}, ctx)
     rows = []
     for i in instances:
         os_cols = classify(i, ssm.get(i["InstanceId"]), amis.get(i.get("ImageId")), ssm_note)

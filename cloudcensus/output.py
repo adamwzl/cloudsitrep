@@ -82,6 +82,12 @@ def report_title(res: ScanResult, account_name: str = "") -> str:
     return f"{name} - AWS Asset Inventory - {month}" if name else f"AWS Asset Inventory - {month}"
 
 
+def _status_text(res: ScanResult) -> str:
+    from .runner import scan_status
+    st = scan_status(res)
+    return st if st == "Complete" else f"{st} - some data could not be read (see the Scan Errors workbook)"
+
+
 def security_title(res: ScanResult, account_name: str = "") -> str:
     """Title of the security evidence workbook - deliberately distinct from the inventory report."""
     month = res.started.strftime("%b %Y")
@@ -198,6 +204,7 @@ def write_xlsx(res: ScanResult, path: Path, account_name: str = "") -> Path:
         ("Regions scanned", f"{len(res.regions)} (breakdown below)"),
         ("Date (UTC)", ts(res.started)),
         ("Total resources", total),
+        ("Scan status", _status_text(res)),
     ]
     for label, value in meta:
         ws.append((label, value))

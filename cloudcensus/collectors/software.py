@@ -36,8 +36,11 @@ def software_inventory(ctx):
         captured = ""
         token = None
         while True:
-            resp = ssm.list_inventory_entries(InstanceId=iid, TypeName="AWS:Application", MaxResults=50,
-                                              **({"NextToken": token} if token else {}))
+            resp = ctx.try_call(f"ssm:ListInventoryEntries {iid}", ssm.list_inventory_entries,
+                                InstanceId=iid, TypeName="AWS:Application", MaxResults=50,
+                                **({"NextToken": token} if token else {}))
+            if resp is None:  # recorded; move on to the next instance
+                break
             captured = resp.get("CaptureTime", captured)
             for a in resp.get("Entries", []):
                 rows.append({
@@ -125,8 +128,12 @@ def patch_details(ctx):
     names = _instance_names(ctx)
     rows = []
     for iid in managed:
-        patches = [p for p in paginate(ssm, "describe_instance_patches", "Patches", InstanceId=iid)
-                   if p.get("State") != "NOT_APPLICABLE"]
+        patches = ctx.try_call(f"ssm:DescribeInstancePatches {iid}",
+                               lambda: list(paginate(ssm, "describe_instance_patches", "Patches", InstanceId=iid)),
+                               default=None)
+        if patches is None:
+            continue
+        patches = [p for p in patches if p.get("State") != "NOT_APPLICABLE"]
         patches.sort(key=lambda p: (_STATE_ORDER.get(p.get("State"), 9), str(p.get("Title", "")).lower()))
         for p in patches:
             rows.append({

@@ -1,5 +1,7 @@
 from ..registry import collector
-from ..util import join, name_tag, paginate, tags_str, try_call
+from botocore.exceptions import BotoCoreError, ClientError
+
+from ..util import error_code, join, name_tag, paginate, tags_str
 
 WORLD = {"0.0.0.0/0", "::/0"}
 
@@ -75,13 +77,73 @@ def security_group_rules(ctx):
 
 
 @collector("load_balancers", "Load Balancers", "core", "elbv2",
-           actions=["elasticloadbalancing:DescribeLoadBalancers", "elasticloadbalancing:DescribeListeners"])
+           actions=["elasticloadbalancing:DescribeLoadBalancers", "elasticloadbalancing:DescribeListeners",
+                    "elasticloadbalancing:DescribeTargetGroups", "elasticloadbalancing:DescribeTargetHealth"])
 def load_balancers(ctx):
-    rows = []
+    """ALB/NLB/GWLB and Classic ELB. Each family is read independently: if one API is denied,
+    the other's rows are still returned and the failure is recorded (never silently lost)."""
+    rows, failures = [], []
+    try:
+        rows.extend(_elbv2_rows(ctx))
+    except (ClientError, BotoCoreError) as exc:
+        failures.append(exc)
+        ctx.note(error_code(exc), f"ALB/NLB (elbv2) not read: {exc}")
+    try:
+        rows.extend(_classic_rows(ctx))
+    except (ClientError, BotoCoreError) as exc:
+        failures.append(exc)
+        ctx.note(error_code(exc), f"Classic ELB (elb) not read: {exc}")
+    if len(failures) == 2:
+        raise failures[0]
+    return rows
+
+
+def _http_without_redirect(listeners) -> str:
+    """HTTP listeners whose default action is NOT a redirect to HTTPS (plain-text service)."""
+    bad = []
+    for lst in listeners:
+        if lst.get("Protocol") != "HTTP":
+            continue
+        actions = lst.get("DefaultActions") or []
+        redirects = any(a.get("Type") == "redirect" and (a.get("RedirectConfig") or {}).get("Protocol") == "HTTPS"
+                        for a in actions)
+        if not redirects:
+            bad.append(str(lst.get("Port")))
+    return ", ".join(bad)
+
+
+def _target_groups(elbv2, arn):
+    try:
+        return list(paginate(elbv2, "describe_target_groups", "TargetGroups", LoadBalancerArn=arn))
+    except ClientError as exc:
+        if error_code(exc) == "TargetGroupNotFound":  # a load balancer with no target groups
+            return []
+        raise
+
+
+def _elbv2_rows(ctx):
     elbv2 = ctx.client("elbv2")
+    rows = []
     for lb in paginate(elbv2, "describe_load_balancers", "LoadBalancers"):
-        listeners = try_call(lambda: list(paginate(elbv2, "describe_listeners", "Listeners",
-                                                   LoadBalancerArn=lb["LoadBalancerArn"])), default=[])
+        arn = lb["LoadBalancerArn"]
+        listeners = ctx.try_call(f"DescribeListeners {lb['LoadBalancerName']}",
+                                 lambda: list(paginate(elbv2, "describe_listeners", "Listeners",
+                                                       LoadBalancerArn=arn)), default=None)
+        tgs = ctx.try_call(f"DescribeTargetGroups {lb['LoadBalancerName']}", _target_groups, elbv2, arn,
+                           default=None)
+        healthy = total = None
+        if tgs is not None:
+            healthy = total = 0
+            for tg in tgs:
+                th = ctx.try_call(f"DescribeTargetHealth {tg.get('TargetGroupName')}",
+                                  elbv2.describe_target_health, TargetGroupArn=tg["TargetGroupArn"], default=None)
+                if th is None:
+                    healthy = total = None
+                    break
+                for d in th.get("TargetHealthDescriptions", []):
+                    total += 1
+                    healthy += (d.get("TargetHealth") or {}).get("State") == "healthy"
+        unread = "<not readable>"
         rows.append({
             "Name": lb["LoadBalancerName"],
             "Type": lb.get("Type"),
@@ -90,13 +152,22 @@ def load_balancers(ctx):
             "DNSName": lb.get("DNSName"),
             "VpcId": lb.get("VpcId"),
             "AvailabilityZones": join(z.get("ZoneName") for z in lb.get("AvailabilityZones", [])),
-            "Listeners": join(f"{lst.get('Protocol')}:{lst.get('Port')}" for lst in listeners),
-            "SslPolicies": join(sorted({lst.get("SslPolicy") for lst in listeners if lst.get("SslPolicy")})),
+            "Listeners": unread if listeners is None else join(f"{x.get('Protocol')}:{x.get('Port')}" for x in listeners),
+            "HTTPWithoutRedirect": unread if listeners is None else _http_without_redirect(listeners),
+            "SslPolicies": "" if listeners is None else
+            join(sorted({x.get("SslPolicy") for x in listeners if x.get("SslPolicy")})),
+            "TargetGroups": unread if tgs is None else len(tgs),
+            "HealthyTargets": unread if healthy is None else f"{healthy}/{total}",
             "SecurityGroups": join(lb.get("SecurityGroups", [])),
             "CreatedTime": lb.get("CreatedTime"),
-            "_arn": lb.get("LoadBalancerArn", ""),
+            "_arn": arn,
         })
+    return rows
+
+
+def _classic_rows(ctx):
     elb = ctx.client("elb")
+    rows = []
     for lb in paginate(elb, "describe_load_balancers", "LoadBalancerDescriptions"):
         ls = [d["Listener"] for d in lb.get("ListenerDescriptions", [])]
         rows.append({
@@ -108,7 +179,10 @@ def load_balancers(ctx):
             "VpcId": lb.get("VPCId"),
             "AvailabilityZones": join(lb.get("AvailabilityZones", [])),
             "Listeners": join(f"{x.get('Protocol')}:{x.get('LoadBalancerPort')}" for x in ls),
+            "HTTPWithoutRedirect": join(str(x.get("LoadBalancerPort")) for x in ls if x.get("Protocol") == "HTTP"),
             "SslPolicies": "",
+            "TargetGroups": "",
+            "HealthyTargets": f"{len(lb.get('Instances', []))} registered",
             "SecurityGroups": join(lb.get("SecurityGroups", [])),
             "CreatedTime": lb.get("CreatedTime"),
         })
@@ -124,8 +198,11 @@ def route53_zones(ctx):
         private = z.get("Config", {}).get("PrivateZone", False)
         vpcs = ""
         if private:
-            detail = try_call(r53.get_hosted_zone, Id=z["Id"], default={})
-            vpcs = join(f"{v['VPCId']} ({v['VPCRegion']})" for v in detail.get("VPCs", []))
+            detail = ctx.try_call(f"route53:GetHostedZone {z['Name']}", r53.get_hosted_zone, Id=z["Id"], default=None)
+            if detail is None:
+                vpcs = "<not readable>"
+                detail = {"VPCs": []}
+            vpcs = vpcs if vpcs else join(f"{v['VPCId']} ({v['VPCRegion']})" for v in detail.get("VPCs", []))
         rows.append({
             "Name": z["Name"],
             "ZoneId": z["Id"].split("/")[-1],

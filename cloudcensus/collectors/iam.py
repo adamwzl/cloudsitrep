@@ -66,6 +66,7 @@ def iam_users(ctx):
         report = _credential_report(ctx)
     except ClientError as exc:
         report, note = {}, f"<credential report: {error_code(exc)}>"
+        ctx.note(error_code(exc), f"IAM credential report not readable - MFA, console and key data missing: {exc}")
     else:
         note = ""
     rows = []

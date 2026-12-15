@@ -1,5 +1,5 @@
 from ..registry import collector
-from ..util import days_until, join, paginate, try_call
+from ..util import days_until, join, paginate
 
 ACM_KEY_TYPES = ["RSA_1024", "RSA_2048", "RSA_3072", "RSA_4096",
                  "EC_prime256v1", "EC_secp384r1", "EC_secp521r1"]
@@ -46,8 +46,9 @@ def eks_clusters(ctx):
         vpc = c.get("resourcesVpcConfig", {})
         logs = [t for lg in c.get("logging", {}).get("clusterLogging", []) if lg.get("enabled")
                 for t in lg.get("types", [])]
-        nodegroups = try_call(lambda: list(paginate(eks, "list_nodegroups", "nodegroups", clusterName=name)),
-                              default=[])
+        nodegroups = ctx.try_call(f"eks:ListNodegroups {name}",
+                                  lambda: list(paginate(eks, "list_nodegroups", "nodegroups", clusterName=name)),
+                                  default=[])
         rows.append({
             "ClusterName": name,
             "Version": c.get("version"),
@@ -78,8 +79,8 @@ def acm_certificates(ctx):
                       Includes={"keyTypes": ACM_KEY_TYPES}):
         # Older summaries lack expiry/usage fields; fill from DescribeCertificate when missing.
         if "NotAfter" not in s:
-            s = {**s, **try_call(acm.describe_certificate, CertificateArn=s["CertificateArn"],
-                                 default={}).get("Certificate", {})}
+            s = {**s, **ctx.try_call(f"acm:DescribeCertificate {s['CertificateArn']}", acm.describe_certificate,
+                                     CertificateArn=s["CertificateArn"], default={}).get("Certificate", {})}
         rows.append({
             "DomainName": s.get("DomainName"),
             "Status": s.get("Status"),

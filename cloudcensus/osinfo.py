@@ -84,7 +84,7 @@ def ssm_inventory(ctx) -> tuple[dict[str, dict], str]:
         return {}, code or type(exc).__name__
 
 
-def ami_details(ec2, image_ids: set[str]) -> dict[str, dict]:
+def ami_details(ec2, image_ids: set[str], ctx=None) -> dict[str, dict]:
     """ImageId -> image, for every AMI still visible (deregistered ones are simply missing)."""
     found: dict[str, dict] = {}
     ids = sorted(i for i in image_ids if i)
@@ -96,7 +96,9 @@ def ami_details(ec2, image_ids: set[str]) -> dict[str, dict]:
         except Exception:  # noqa: BLE001 - e.g. older APIs without IncludeDeprecated
             try:
                 imgs = ec2.describe_images(**kwargs)["Images"]
-            except Exception:  # noqa: BLE001  # nosec B112 - unreadable batch: those instances fall back to platform-only OS info
+            except Exception as exc:  # noqa: BLE001 - recorded; those instances fall back to platform-only OS info
+                if ctx is not None:
+                    ctx.note(type(exc).__name__, f"ec2:DescribeImages failed for {len(chunk)} AMIs: {exc}")
                 continue
         for img in imgs:
             found[img["ImageId"]] = img

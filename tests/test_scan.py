@@ -16,6 +16,22 @@ REGION = "us-east-1"
 
 
 @pytest.fixture(autouse=True)
+def ssm_gap_in_moto(monkeypatch):
+    """moto does not implement ssm:DescribeInstanceInformation; while moto is active, answer it
+    with 'no managed instances' so a simulated account scans Complete. (Stubber-based tests are
+    unaffected: they run with moto inactive.) Error handling is tested separately."""
+    from botocore.client import BaseClient
+    from moto.core.models import botocore_stubber
+    real = BaseClient._make_api_call
+
+    def call(self, operation, params):
+        if operation == "DescribeInstanceInformation" and botocore_stubber.enabled:
+            return {"InstanceInformationList": []}
+        return real(self, operation, params)
+    monkeypatch.setattr(BaseClient, "_make_api_call", call)
+
+
+@pytest.fixture(autouse=True)
 def fake_creds(monkeypatch):
     for k, v in {"AWS_ACCESS_KEY_ID": "testing", "AWS_SECRET_ACCESS_KEY": "testing",
                  "AWS_SESSION_TOKEN": "testing", "AWS_DEFAULT_REGION": REGION}.items():
@@ -252,7 +268,10 @@ def test_errors_go_to_separate_workbook(tmp_path):
     wb = load_workbook(report)
     assert "Errors" not in wb.sheetnames
     cells = [str(c.value) for row in wb["Summary"].iter_rows() for c in row if c.value is not None]
-    assert not any("error" in v.lower() for v in cells)
+    # no error list in the inventory - only the one-line scan status pointing to the separate workbook
+    mentions = [v for v in cells if "error" in v.lower()]
+    assert mentions == ["Partial - some data could not be read (see the Scan Errors workbook)"]
+    assert "AccessDenied" not in " ".join(cells)
     assert not any("rror" in f.name for f in csvdir.iterdir())
     assert "errors" not in json.loads(js.read_text())
     ews = load_workbook(errs)["Scan Errors"]
@@ -488,10 +507,17 @@ def _stubbed_ctx(responses):
         stubbers.append(st)
         clients[svc] = c
 
+    from cloudcensus.session import RegionContext
+
     class Ctx:
         region = REGION
         account = "123456789012"
         partition = "aws"
+        note = RegionContext.note
+        try_call = RegionContext.try_call
+
+        def __init__(self):
+            self.problems = []
 
         def client(self, service, region=None):
             return clients[service]
@@ -739,3 +765,88 @@ def test_software_and_patch_sheets_grouped_by_instance(tmp_path):
         iid = e.cell(row=r, column=eh.index("InstanceId") + 1).value
         loc = e.cell(row=r, column=eh.index("InstalledSoftware") + 1).hyperlink.location
         assert loc == f"'Software Inventory'!A{headers[iid][0]}"
+
+
+def _deny(monkeypatch, *operations):
+    """Make the given API operations fail with AccessDenied (on top of moto)."""
+    from botocore.client import BaseClient
+    from botocore.exceptions import ClientError
+    current = BaseClient._make_api_call
+
+    def call(self, operation, params):
+        if operation in operations:
+            raise ClientError({"Error": {"Code": "AccessDenied", "Message": f"denied {operation}"}}, operation)
+        return current(self, operation, params)
+    monkeypatch.setattr(BaseClient, "_make_api_call", call)
+
+
+@mock_aws
+def test_kms_key_kept_and_recorded_when_describe_denied(monkeypatch):
+    boto3.client("kms", region_name=REGION).create_key(Description="app key")
+    _deny(monkeypatch, "DescribeKey")
+    res = run_scan(AwsContext(), select(["kms_keys"]), [REGION], quiet=True)
+    assert len(res.rows["kms_keys"]) == 1 and res.rows["kms_keys"][0]["KeyManager"] == "unknown"
+    assert any(e["Severity"] == "partial" and e["Code"] == "AccessDenied" for e in res.errors)
+
+
+@mock_aws
+def test_classic_elb_failure_keeps_v2_rows(monkeypatch):
+    ec2 = boto3.client("ec2", region_name=REGION)
+    vpc = ec2.create_vpc(CidrBlock="10.0.0.0/16")["Vpc"]["VpcId"]
+    subs = [ec2.create_subnet(VpcId=vpc, CidrBlock=f"10.0.{i}.0/24", AvailabilityZone=f"{REGION}{z}")["Subnet"]["SubnetId"]
+            for i, z in ((1, "a"), (2, "b"))]
+    elbv2 = boto3.client("elbv2", region_name=REGION)
+    lb = elbv2.create_load_balancer(Name="web", Subnets=subs, Scheme="internet-facing")["LoadBalancers"][0]
+    elbv2.create_listener(LoadBalancerArn=lb["LoadBalancerArn"], Protocol="HTTP", Port=80, DefaultActions=[
+        {"Type": "redirect", "RedirectConfig": {"Protocol": "HTTPS", "Port": "443", "StatusCode": "HTTP_301"}}])
+    elbv2.create_listener(LoadBalancerArn=lb["LoadBalancerArn"], Protocol="HTTP", Port=8080, DefaultActions=[
+        {"Type": "fixed-response", "FixedResponseConfig": {"StatusCode": "200"}}])
+    from cloudcensus.collectors.network import load_balancers
+    from cloudcensus.session import RegionContext
+    aws = AwsContext()
+    # classic ELB denied: v2 rows survive, the failure is recorded
+    from botocore.client import BaseClient
+    from botocore.exceptions import ClientError
+    current = BaseClient._make_api_call
+
+    def call(self, operation, params):
+        if operation == "DescribeLoadBalancers" and self.meta.service_model.api_version == "2012-06-01":  # classic
+            raise ClientError({"Error": {"Code": "AccessDenied", "Message": "denied"}}, operation)
+        return current(self, operation, params)
+    monkeypatch.setattr(BaseClient, "_make_api_call", call)
+    ctx = RegionContext(aws, REGION)
+    rows = load_balancers(ctx)
+    assert [r["Name"] for r in rows] == ["web"]
+    assert rows[0]["HTTPWithoutRedirect"] == "8080"          # port 80 redirects to HTTPS -> not flagged
+    assert ctx.problems and "Classic ELB" in ctx.problems[0]["Message"]
+
+
+@mock_aws
+def test_denied_cloudtrail_is_incomplete_not_a_finding(monkeypatch, tmp_path):
+    from cloudcensus.evidence import run_checks, write_evidence
+    boto3.client("iam").create_user(UserName="ops")
+    _deny(monkeypatch, "DescribeTrails")
+    res = run_scan(AwsContext(), select(["cloudtrail_trails", "iam_users"]), [REGION], quiet=True)
+    findings, _ = run_checks(res)
+    assert not any(f.control == "AU-2" for f in findings)       # no false High from a permissions error
+    wb = load_workbook(write_evidence(res, tmp_path / "e.xlsx"))
+    st = {r[0].value: r[2].value for r in wb["Control Summary"].iter_rows(min_row=5) if r[0].value}
+    assert st["AU-2"].startswith("Incomplete") and st["CM-8"].startswith("Incomplete")
+    assert "Partial" in wb["Control Summary"]["A3"].value
+
+
+@mock_aws
+def test_exit_codes(monkeypatch, tmp_path):
+    assert main(["scan", "-r", REGION, "-s", "vpcs", "-o", str(tmp_path / "a"), "-q"]) == 0
+    _deny(monkeypatch, "DescribeFlowLogs")
+    assert main(["scan", "-r", REGION, "-s", "vpcs", "-o", str(tmp_path / "b"), "-q"]) == 4   # nothing collected
+    assert main(["scan", "-r", REGION, "-s", "vpcs,subnets", "-o", str(tmp_path / "c"), "-q"]) == 3  # partial
+
+
+@mock_aws
+def test_scan_timeout_reports_unfinished_tasks():
+    import time as _t
+    from cloudcensus.registry import Collector
+    slow = Collector("slow", "Slow", "core", "ec2", lambda ctx: _t.sleep(3) or [])
+    res = run_scan(AwsContext(), [slow], [REGION], quiet=True, timeout_minutes=1 / 60)
+    assert any(e["Code"] == "Timeout" and e["Severity"] == "error" for e in res.errors)

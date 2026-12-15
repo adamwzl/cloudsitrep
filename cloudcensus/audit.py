@@ -59,9 +59,11 @@ def append_audit_record(log: Path, aws, result, outputs: list[Path], account_nam
         "crypto": {"fips_endpoints": aws.fips, "endpoints_contacted": sorted(aws.endpoints),
                    "python": platform.python_version(), "openssl": ssl.OPENSSL_VERSION,
                    "host_kernel_fips_mode": _host_fips()},
-        "results": {"resources": sum(len(v) for v in result.rows.values()),
+        "results": {"status": __import__("cloudcensus.runner", fromlist=["scan_status"]).scan_status(result),
+                    "resources": sum(len(v) for v in result.rows.values()),
                     "errors": sum(e["Severity"] == "error" for e in result.errors),
-                    "not_available": sum(e["Severity"] != "error" for e in result.errors)},
+                    "partial": sum(e["Severity"] == "partial" for e in result.errors),
+                    "not_available": sum(e["Severity"] == "info" for e in result.errors)},
         "outputs": [h for p in outputs for h in _hash_output(Path(p))],
         "argv": sys.argv[1:],
     }

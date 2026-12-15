@@ -33,6 +33,19 @@ def _public_access_block(s3, name):
         return "not configured" if code == "NoSuchPublicAccessBlockConfiguration" else f"<{code}>"
 
 
+_PUBLIC_GRANTEES = ("http://acs.amazonaws.com/groups/global/AllUsers",
+                    "http://acs.amazonaws.com/groups/global/AuthenticatedUsers")
+
+
+def _acl_public(s3, name):
+    """True if the bucket ACL grants anything to everyone / any AWS account."""
+    try:
+        grants = s3.get_bucket_acl(Bucket=name).get("Grants", [])
+    except ClientError as exc:
+        return f"<{error_code(exc)}>"
+    return any((g.get("Grantee") or {}).get("URI") in _PUBLIC_GRANTEES for g in grants)
+
+
 def _policy_public(s3, name):
     try:
         return s3.get_bucket_policy_status(Bucket=name).get("PolicyStatus", {}).get("IsPublic", False)
@@ -44,7 +57,7 @@ def _policy_public(s3, name):
 @collector("s3_buckets", "S3 Buckets", "core", "s3", is_global=True,
            actions=["s3:ListAllMyBuckets", "s3:GetBucketLocation", "s3:GetEncryptionConfiguration",
                     "s3:GetBucketVersioning", "s3:GetBucketPublicAccessBlock",
-                    "s3:GetBucketPolicyStatus", "s3:GetBucketLogging", "s3:GetBucketTagging"])
+                    "s3:GetBucketPolicyStatus", "s3:GetBucketLogging", "s3:GetBucketAcl"])
 def s3_buckets(ctx):
     s3 = ctx.client("s3")
     rows = []
@@ -69,7 +82,7 @@ def _bucket_row(ctx, s3, b):
         logging_target = rs3.get_bucket_logging(Bucket=name).get("LoggingEnabled", {}).get("TargetBucket", "")
     except ClientError as exc:
         logging_target = f"<{error_code(exc)}>"
-    return {
+    row = {
         "Bucket": name,
         "BucketRegion": region,
         "CreationDate": b.get("CreationDate"),
@@ -77,5 +90,11 @@ def _bucket_row(ctx, s3, b):
         "Versioning": versioning,
         "PublicAccessBlock": _public_access_block(rs3, name),
         "PolicyIsPublic": _policy_public(rs3, name),
+        "AclPublic": _acl_public(rs3, name),
         "AccessLoggingTarget": logging_target,
     }
+    # Any detail that could not be read is shown as <ErrorCode> in its cell AND recorded.
+    for k, v in row.items():
+        if isinstance(v, str) and v.startswith("<"):
+            ctx.note(v.strip("<>").split(":")[0], f"s3 {name}: {k} not readable ({v})")
+    return row

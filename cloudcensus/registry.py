@@ -26,20 +26,21 @@ class Collector:
     func: Callable
     is_global: bool = False
     actions: tuple[str, ...] = field(default_factory=tuple)
+    dedupe: str | None = None  # row key that identifies one resource seen from several regions
 
 
 COLLECTORS: dict[str, Collector] = {}
 
 
 def collector(key: str, title: str, group: str, service: str, *, is_global: bool = False,
-              actions: tuple[str, ...] | list[str] = ()):
+              actions: tuple[str, ...] | list[str] = (), dedupe: str | None = None):
     if group not in GROUPS:
         raise ValueError(f"unknown group {group!r}")
 
     def deco(func: Callable) -> Callable:
         if key in COLLECTORS:
             raise ValueError(f"duplicate collector {key!r}")
-        COLLECTORS[key] = Collector(key, title, group, service, func, is_global, tuple(actions))
+        COLLECTORS[key] = Collector(key, title, group, service, func, is_global, tuple(actions), dedupe)
         return func
 
     return deco

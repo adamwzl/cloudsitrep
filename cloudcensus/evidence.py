@@ -78,11 +78,37 @@ def _truthy(v) -> bool:
     return v is True or str(v).lower() == "true"
 
 
+def read_errors(res: ScanResult) -> dict[str, set]:
+    """collector key -> regions where it failed or partly failed (severity error/partial)."""
+    out: dict[str, set] = {}
+    for e in res.errors:
+        if e["Severity"] in ("error", "partial"):
+            out.setdefault(e["Collector"], set()).add(e["Region"])
+    return out
+
+
+def control_errors(res: ScanResult) -> dict[str, int]:
+    """control -> number of read errors in the collectors its checks depend on."""
+    counts: dict[str, int] = {}
+    for ctl in CONTROLS:
+        sources = CONTROL_SOURCES.get(ctl, [])
+        relevant = [e for e in res.errors if e["Severity"] in ("error", "partial")
+                    and (ctl == "CM-8" or e["Collector"] in sources)]
+        if relevant:
+            counts[ctl] = len(relevant)
+    return counts
+
+
 def run_checks(res: ScanResult) -> tuple[list[Finding], dict[str, int]]:
-    """Return findings and, per control, how many resources were checked."""
+    """Return findings and, per control, how many resources were checked.
+
+    A finding that rests on something being ABSENT (no trail, no patch data) is only raised
+    when the data it depends on was read without errors - a denied API call must never turn
+    into a finding, or into a clean result (control status shows Incomplete instead)."""
     R = res.rows
     f: list[Finding] = []
     checked: dict[str, int] = {}
+    failed = read_errors(res)
 
     def add(control, sev, rtype, rid, region, issue, rec):
         f.append(Finding(control, sev, rtype, str(rid), region, issue, rec))
@@ -147,7 +173,7 @@ def run_checks(res: ScanResult) -> tuple[list[Finding], dict[str, int]]:
         count("AU-2", 1)
         count("AU-9", len(trails))
         logging_mr = [t for t in trails if _truthy(t.get("MultiRegion")) and _truthy(t.get("IsLogging"))]
-        if not logging_mr:
+        if not logging_mr and "cloudtrail_trails" not in failed:
             add("AU-2", "High", "CloudTrail", "(account)", "all",
                 "No multi-region CloudTrail trail is logging",
                 "Create a multi-region trail (or organization trail) that logs management events.")
@@ -213,8 +239,9 @@ def run_checks(res: ScanResult) -> tuple[list[Finding], dict[str, int]]:
     # ---- Flaw remediation (Patch Manager) ------------------------------------------------------
     if "patch_compliance" in R:
         patched = {p["InstanceId"] for p in R["patch_compliance"]}
+        unread = failed.get("patch_compliance", set())
         for i in R.get("ec2_instances", []):
-            if i.get("State") == "running" and i["InstanceId"] not in patched:
+            if i.get("State") == "running" and i["InstanceId"] not in patched and i.get("Region") not in unread:
                 count("SI-2", 1)
                 add("SI-2", "Moderate", "EC2 Instance", i["InstanceId"], i.get("Region"),
                     "Not managed by Systems Manager - patch state unknown",
@@ -349,6 +376,7 @@ def write_evidence(res: ScanResult, path: Path, account_name: str = "", include_
     head = (font(bold=True, color="FFFFFF"), PatternFill("solid", fgColor="1F3B57"))
     sev_fill = {"High": "F8CBAD", "Moderate": "FFE699", "Low": "DDEBF7"}
     findings, checked = run_checks(res)
+    errs = control_errors(res)
     ran = set(res.rows)
     title = security_title(res, account_name)
 
@@ -365,7 +393,11 @@ def write_evidence(res: ScanResult, path: Path, account_name: str = "", include_
     ws.append(("Automated evidence from a read-only scan of account "
                f"{res.account}. Supports - does not replace - control assessment.",))
     ws["A2"].font = font(italic=True, color="666666")
-    ws.append(())
+    from .runner import scan_status
+    st = scan_status(res)
+    ws.append((f"Scan status: {st}" + ("" if st == "Complete" else
+               " - some data could not be read; affected controls show Incomplete. See the Scan Errors workbook."),))
+    ws.cell(row=ws.max_row, column=1).font = font(bold=True, color="548235" if st == "Complete" else "C55A11")
     cols = ("Control", "Title", "Status", "Resources checked", "High", "Moderate", "Low")
     ws.append(cols)
     hdr = ws.max_row
@@ -378,8 +410,11 @@ def write_evidence(res: ScanResult, path: Path, account_name: str = "", include_
         items = by_ctl.get(ctl, [])
         sources = CONTROL_SOURCES.get(ctl, [])
         assessed = ctl == "CM-8" or any(s in ran for s in sources)
+        n_err = errs.get(ctl, 0)
         if not assessed:
             status = "Not assessed (resource types not scanned)"
+        elif n_err:
+            status = f"Incomplete - {n_err} read error{'s' if n_err > 1 else ''}" + (" (has findings)" if items else "")
         elif items:
             status = "Findings"
         elif not checked.get(ctl):
@@ -390,8 +425,10 @@ def write_evidence(res: ScanResult, path: Path, account_name: str = "", include_
                    sum(i.severity == "High" for i in items) or "",
                    sum(i.severity == "Moderate" for i in items) or "",
                    sum(i.severity == "Low" for i in items) or ""))
-        color = {"Findings": "C00000", "No findings": "548235"}.get(status, "999999")
-        ws.cell(row=ws.max_row, column=3).font = font(bold=status == "Findings", color=color)
+        color = "C55A11" if status.startswith("Incomplete") else \
+            {"Findings": "C00000", "No findings": "548235"}.get(status, "999999")
+        ws.cell(row=ws.max_row, column=3).font = font(bold=status == "Findings" or status.startswith("Incomplete"),
+                                                      color=color)
     for i, w in enumerate((10, 70, 40, 18, 8, 10, 8), 1):
         ws.column_dimensions[get_column_letter(i)].width = w
     ws.freeze_panes = f"A{hdr + 1}"

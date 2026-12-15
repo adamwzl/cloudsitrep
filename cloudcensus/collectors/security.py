@@ -1,21 +1,36 @@
 from botocore.exceptions import ClientError
 
 from ..registry import collector
-from ..util import error_code, join, paginate, try_call
+from ..util import error_code, join, paginate
 
 
-@collector("cloudtrail_trails", "CloudTrail Trails", "security", "cloudtrail",
+@collector("cloudtrail_trails", "CloudTrail Trails", "security", "cloudtrail", dedupe="TrailARN",
            actions=["cloudtrail:DescribeTrails", "cloudtrail:GetTrailStatus"])
 def cloudtrail_trails(ctx):
+    """Trails that apply to this region, including shadow copies of multi-region and
+    organization trails (an organization trail is only visible this way from a member
+    account). The runner keeps one row per trail ARN."""
     ct = ctx.client("cloudtrail")
     rows = []
-    # includeShadowTrails=False: each trail is reported once, in its home region.
-    for t in ct.describe_trails(includeShadowTrails=False).get("trailList", []):
-        status = try_call(ct.get_trail_status, Name=t["TrailARN"], default={})
+    for t in ct.describe_trails(includeShadowTrails=True).get("trailList", []):
+        home = t.get("HomeRegion") or ctx.region
+        try:
+            status = ctx.client("cloudtrail", home).get_trail_status(Name=t["TrailARN"])
+            logging = status.get("IsLogging")
+        except ClientError as exc:
+            status, code = {}, error_code(exc)
+            if t.get("IsOrganizationTrail"):
+                # Member accounts usually can't read an organization trail's status: expected, not a gap.
+                logging = "Managed by organization"
+                ctx.note(code, f"GetTrailStatus {t['Name']}: organization trail status not readable here",
+                         severity="info")
+            else:
+                logging = f"<{code}>"
+                ctx.note(code, f"GetTrailStatus {t['Name']}: {exc}")
         rows.append({
             "Name": t["Name"],
-            "HomeRegion": t.get("HomeRegion"),
-            "IsLogging": status.get("IsLogging", "") if isinstance(status, dict) else status,
+            "HomeRegion": home,
+            "IsLogging": logging,
             "MultiRegion": t.get("IsMultiRegionTrail"),
             "OrganizationTrail": t.get("IsOrganizationTrail"),
             "IncludeGlobalEvents": t.get("IncludeGlobalServiceEvents"),
@@ -23,7 +38,8 @@ def cloudtrail_trails(ctx):
             "KmsKeyId": t.get("KmsKeyId", ""),
             "S3Bucket": t.get("S3BucketName"),
             "CloudWatchLogGroup": (t.get("CloudWatchLogsLogGroupArn") or "").split(":log-group:")[-1].rstrip(":*"),
-            "LatestDeliveryTime": status.get("LatestDeliveryTime", "") if isinstance(status, dict) else "",
+            "LatestDeliveryTime": status.get("LatestDeliveryTime", ""),
+            "TrailARN": t["TrailARN"],
         })
     return rows
 
@@ -118,16 +134,24 @@ def kms_keys(ctx):
             aliases.setdefault(a["TargetKeyId"], []).append(a["AliasName"])
     rows = []
     for k in paginate(kms, "list_keys", "Keys"):
-        md = try_call(kms.describe_key, KeyId=k["KeyId"], default={}).get("KeyMetadata", {})
-        if md.get("KeyManager") != "CUSTOMER":
+        names = aliases.get(k["KeyId"], [])
+        md = ctx.try_call(f"kms:DescribeKey {k['KeyId']}", kms.describe_key, KeyId=k["KeyId"], default={}) \
+            .get("KeyMetadata", {})
+        if not md:
+            # Unreadable key: keep it (flagged) unless its alias proves it is AWS-managed.
+            if names and all(n.startswith("alias/aws/") for n in names):
+                continue
+            md = {"KeyState": "<DescribeKey denied>", "KeyManager": "unknown"}
+        elif md.get("KeyManager") != "CUSTOMER":
             continue
         rotation = ""
         if md.get("KeySpec") == "SYMMETRIC_DEFAULT" and md.get("Origin") == "AWS_KMS" \
                 and md.get("KeyState") == "Enabled":
-            rotation = try_call(kms.get_key_rotation_status, KeyId=k["KeyId"], default={}) \
-                .get("KeyRotationEnabled", "")
+            rotation = ctx.try_call(f"kms:GetKeyRotationStatus {k['KeyId']}", kms.get_key_rotation_status,
+                                    KeyId=k["KeyId"], default={}).get("KeyRotationEnabled", "")
         rows.append({
             "KeyId": k["KeyId"],
+            "KeyManager": md.get("KeyManager", ""),
             "Aliases": join(aliases.get(k["KeyId"], [])),
             "State": md.get("KeyState"),
             "KeySpec": md.get("KeySpec"),

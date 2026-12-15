@@ -104,6 +104,7 @@ class AwsContext:
             if key not in self._clients:
                 cfg = Config(
                     retries={"max_attempts": self._max_attempts, "mode": "adaptive"},
+                    connect_timeout=10, read_timeout=60,   # a hung endpoint can't stall the scan
                     use_fips_endpoint=use_fips,
                     user_agent_extra="cloudcensus",
                 )
@@ -127,12 +128,30 @@ class AwsContext:
 
 
 class RegionContext:
-    """What a collector sees: the account context pinned to one region."""
+    """What a collector sees: the account context pinned to one region.
+
+    Collectors never swallow a failed API call: `try_call` returns a default so the rest of
+    the inventory continues, but records the failure in `problems`, which the runner reports
+    (severity "partial") and the evidence logic uses to mark affected controls Incomplete."""
 
     def __init__(self, aws: AwsContext, region: str, fips: bool | None = None):
         self.aws = aws
         self.region = region
         self.fips = fips
+        self.problems: list[dict] = []
+
+    def note(self, code: str, message: str, severity: str = "partial") -> None:
+        self.problems.append({"Code": code, "Message": message[:500], "Severity": severity})
+
+    def try_call(self, what: str, func, *args, default=None, **kwargs):
+        """Call an API for a detail; on failure record it and return `default`."""
+        try:
+            return func(*args, **kwargs)
+        except (ClientError, BotoCoreError) as exc:
+            code = exc.response.get("Error", {}).get("Code", "ClientError") if isinstance(exc, ClientError) \
+                else type(exc).__name__
+            self.note(code, f"{what}: {exc}")
+            return default
 
     @property
     def account(self) -> str:

@@ -22,6 +22,10 @@ from .runner import run_scan
 from .session import AwsContext
 
 
+# Exit codes - for cron, CI and ConMon jobs: anything but 0 needs a look.
+EXIT_CODES = {"Complete": 0, "Partial": 3, "Failed": 4}   # 2 = usage / credentials error
+
+
 def _csv_list(value: str) -> list[str]:
     return [v.strip() for v in value.split(",") if v.strip()]
 
@@ -173,8 +177,12 @@ def do_scan(profile, regions, services, formats, output, account_name="", worker
             append_audit_record(Path(audit_log), aws, result, paths, account_name)
         for p in paths:
             print(p)
-    return 1 if any(e["Severity"] == "error" for e in result.errors) and \
-        not any(result.rows.values()) else 0
+    from .runner import scan_status
+    status = scan_status(result)
+    if not quiet and status != "Complete":
+        print(f"WARNING: scan {status.upper()} - some data could not be read; see the Scan Errors workbook.",
+              file=sys.stderr)
+    return EXIT_CODES[status]
 
 
 def main(argv: list[str] | None = None) -> int:

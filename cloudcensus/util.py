@@ -47,12 +47,6 @@ def error_code(exc: Exception) -> str:
     return type(exc).__name__
 
 
-def try_call(func, *args, default: Any = None, **kwargs) -> Any:
-    """Call an API for an optional detail; return ``default`` (or the error code) on failure."""
-    try:
-        return func(*args, **kwargs)
-    except ClientError as exc:
-        return default if default is not None else f"<{error_code(exc)}>"
 
 
 def days_since(dt: datetime | str | None) -> int | None:

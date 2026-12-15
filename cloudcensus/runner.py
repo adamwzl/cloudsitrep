@@ -4,6 +4,7 @@ from __future__ import annotations
 import sys
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import TimeoutError as FuturesTimeout
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 
@@ -33,18 +34,28 @@ class ScanResult:
     collectors: list[Collector] = field(default_factory=list)
 
 
-def _run_one(aws: AwsContext, col: Collector, region: str) -> list[dict]:
+def _run_one(aws: AwsContext, col: Collector, region: str) -> tuple[list[dict], list[dict]]:
     # No fallback: with FIPS on, a service without a reachable FIPS endpoint is reported as
     # an error and skipped - it is never retried against a non-FIPS endpoint.
-    rows = col.func(RegionContext(aws, region))
+    ctx = RegionContext(aws, region)
+    rows = col.func(ctx)
     out = []
     for row in rows or []:
         out.append({"Account": aws.account, "Region": "global" if col.is_global else region, **row})
-    return out
+    return out, ctx.problems
+
+
+def scan_status(result: "ScanResult") -> str:
+    """Complete | Partial | Failed - the single answer to 'can I trust this inventory?'."""
+    bad = [e for e in result.errors if e["Severity"] in ("error", "partial")]
+    if not bad:
+        return "Complete"
+    collected = sum(len(v) for v in result.rows.values())
+    return "Failed" if not collected else "Partial"
 
 
 def run_scan(aws: AwsContext, collectors: list[Collector], regions: list[str],
-             workers: int = 8, quiet: bool = False) -> ScanResult:
+             workers: int = 8, quiet: bool = False, timeout_minutes: float = 60) -> ScanResult:
     result = ScanResult(aws.account, aws.partition, aws.arn, regions,
                         started=datetime.now(timezone.utc), collectors=collectors)
     tasks: list[tuple[Collector, str]] = []
@@ -67,16 +78,25 @@ def run_scan(aws: AwsContext, collectors: list[Collector], regions: list[str],
         f"- {len(collectors)} collectors x {len(regions)} regions = {len(tasks)} tasks")
     t0 = time.monotonic()
     done = 0
-    with ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
-        futures = {pool.submit(_run_one, aws, c, r): (c, r) for c, r in tasks}
-        for fut in as_completed(futures):
+    pool = ThreadPoolExecutor(max_workers=max(1, workers))
+    futures = {pool.submit(_run_one, aws, c, r): (c, r) for c, r in tasks}
+    pending = set(futures)
+    try:
+        for fut in as_completed(futures, timeout=timeout_minutes * 60 if timeout_minutes else None):
+            pending.discard(fut)
             col, region = futures[fut]
             done += 1
             where = "global" if col.is_global else region
             try:
-                rows = fut.result()
+                rows, problems = fut.result()
                 result.rows[col.key].extend(rows)
-                log(f"  [{done}/{len(tasks)}] {col.key:<24} {where:<16} {len(rows)} rows")
+                for p in problems:
+                    result.errors.append({"Collector": col.key, "Region": where,
+                                          "Severity": p.get("Severity", "partial"),
+                                          "Code": p["Code"], "Message": p["Message"]})
+                n_bad = sum(p.get("Severity", "partial") == "partial" for p in problems)
+                flag = f"  ({n_bad} detail calls failed)" if n_bad else ""
+                log(f"  [{done}/{len(tasks)}] {col.key:<24} {where:<16} {len(rows)} rows{flag}")
             except NoCredentialsError:
                 raise
             except (ClientError, BotoCoreError) as exc:
@@ -89,10 +109,32 @@ def run_scan(aws: AwsContext, collectors: list[Collector], regions: list[str],
                 result.errors.append({"Collector": col.key, "Region": where, "Severity": "error",
                                       "Code": type(exc).__name__, "Message": str(exc)[:500]})
                 log(f"  [{done}/{len(tasks)}] {col.key:<24} {where:<16} ERROR: {exc!r}")
+    except FuturesTimeout:
+        # Whatever has not finished by the deadline is reported, not waited on.
+        for fut in pending:
+            col, region = futures[fut]
+            result.errors.append({"Collector": col.key, "Region": "global" if col.is_global else region,
+                                  "Severity": "error", "Code": "Timeout",
+                                  "Message": f"not finished within the {timeout_minutes:g}-minute scan limit"})
+        log(f"  TIMEOUT: {len(pending)} tasks still running after {timeout_minutes:g} minutes - reported as errors")
+    finally:
+        pool.shutdown(wait=not pending, cancel_futures=True)
 
+    by_key = {c.key: c for c in collectors}
     for key in result.rows:
-        result.rows[key].sort(key=lambda r: (str(r.get("Region", "")),))
+        rows = result.rows[key]
+        dedupe = by_key[key].dedupe if key in by_key else None
+        if dedupe:  # e.g. a multi-region trail seen from every region: keep one row per trail
+            seen, unique = set(), []
+            for r in sorted(rows, key=lambda r: (r.get("Region") != r.get("HomeRegion"), str(r.get("Region")))):
+                if r.get(dedupe) not in seen:
+                    seen.add(r.get(dedupe))
+                    unique.append(r)
+            rows = unique
+        result.rows[key] = sorted(rows, key=lambda r: (str(r.get("Region", "")),))
     result.finished = datetime.now(timezone.utc)
-    log(f"Done in {time.monotonic() - t0:.1f}s: {sum(map(len, result.rows.values()))} resources, "
-        f"{sum(e['Severity'] == 'error' for e in result.errors)} errors")
+    n_err = sum(e["Severity"] == "error" for e in result.errors)
+    n_part = sum(e["Severity"] == "partial" for e in result.errors)
+    log(f"Done in {time.monotonic() - t0:.1f}s: {sum(map(len, result.rows.values()))} resources - "
+        f"scan {scan_status(result).upper()} ({n_err} failed collectors, {n_part} failed detail calls)")
     return result
