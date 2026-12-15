@@ -28,20 +28,36 @@ class MarkingRequired(ValueError):
     pass
 
 
-def resolve(partition: str, override: str | None = None) -> str:
-    """The banner for this partition, or the operator's override ('' = unmarked)."""
+def clean_org(name: str | None) -> str:
+    """Organization name as it goes on a banner: printable, single line, at most 60 characters."""
+    text = " ".join("".join(ch for ch in (name or "") if ch.isprintable()).split())
+    return text[:60].upper()
+
+
+def resolve(partition: str, override: str | None = None, organization: str | None = None) -> str:
+    """The banner for this partition, or the operator's override ('' = unmarked).
+
+    With an organization name, the commercial banner names it: "ACME CORP CONFIDENTIAL" instead of
+    "COMPANY CONFIDENTIAL". CUI is never renamed (the organization goes in the designation line)."""
     override = override if override is not None else os.environ.get("CLOUDSITREP_MARKING")
     if override is not None and override.strip():
         text = override.strip()
         return "" if text.lower() == "none" else text.upper()
     if partition in DEFAULTS:
+        org = clean_org(organization if organization is not None else os.environ.get("CLOUDSITREP_ORGANIZATION"))
+        if org and DEFAULTS[partition] == "COMPANY CONFIDENTIAL":
+            return f"{org} CONFIDENTIAL"
         return DEFAULTS[partition]
     raise MarkingRequired(f"partition {partition!r} has no default marking; give the correct "
                           "classification banner with --marking (or CLOUDSITREP_MARKING)")
 
 
 def handling_note(marking: str) -> str:
-    return HANDLING.get(marking, "Handle according to the marking above.") if marking else ""
+    if not marking:
+        return ""
+    if marking.endswith(" CONFIDENTIAL") and marking not in HANDLING:
+        return HANDLING["COMPANY CONFIDENTIAL"]
+    return HANDLING.get(marking, "Handle according to the marking above.")
 
 
 def apply_print_marking(wb, marking: str) -> None:

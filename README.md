@@ -58,6 +58,7 @@ Each scan ends with a banner showing the **full path** of the download and, in C
 | `--accounts IDS`, `--org` | Also scan other accounts (comma-separated IDs), or every active account in the Organization, by assuming `--role-name` in each. One combined report; every row and finding has an Account column |
 | `--role-name NAME` | Read-only role assumed in each account (default `CloudSitrepReadOnly`) |
 | `--marking TEXT` | Handling banner on every report. Default `CUI` in GovCloud, `COMPANY CONFIDENTIAL` in commercial; required in other partitions (for example aws-iso). `none` turns it off |
+| `--organization NAME` | Company or organization name for the banner: commercial reports are marked `NAME CONFIDENTIAL` (default `COMPANY CONFIDENTIAL`). On GovCloud the banner stays `CUI` and the name becomes the "Controlled by" line, unless `--cui-designation` is given. Also `CLOUDSITREP_ORGANIZATION`, and asked in the menu |
 | `--cui-designation TEXT` | CUI designation indicator under the banner, e.g. `"Controlled by: ACME IT \| CUI Category: CRIT \| POC: ops@example.mil"` |
 | `--history DIR`, `--no-history` | Where the sitrep history is kept (default `<output>/.cloudsitrep-history`), or turn it off |
 | `--no-zip` | Leave the files separate instead of one zip |
@@ -153,8 +154,8 @@ An account whose role can't be assumed is listed in Scan Errors and the rest are
 
 | Partition | Default marking |
 |---|---|
-| AWS GovCloud (US) | `CUI` (with an optional designation indicator from `--cui-designation`) |
-| AWS commercial | `COMPANY CONFIDENTIAL` (the bare word CONFIDENTIAL is avoided because it's a U.S. classification level) |
+| AWS GovCloud (US) | `CUI`, with an optional designation indicator from `--cui-designation` (or `Controlled by: <organization>` from `--organization`) |
+| AWS commercial | `COMPANY CONFIDENTIAL`, or `ACME CORP CONFIDENTIAL` with `--organization "Acme Corp"` (the bare word CONFIDENTIAL is avoided because it's a U.S. classification level) |
 | Other partitions (aws-iso, aws-iso-b, ...) | None: `--marking` is required, because only you know the correct classification banner |
 
 The marking appears as a banner at the top of the Briefing, Summary, Operations Checks, Patch Dashboard, Changes and Scan Errors sheets, in the print header and footer of every sheet, in the file properties, as `marking` in the JSON, and as a `_<MARKING> - READ FIRST.txt` file in the CSV folder.

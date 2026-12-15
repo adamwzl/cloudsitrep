@@ -318,9 +318,10 @@ def test_region_shortcut_govcloud(monkeypatch):
 @mock_aws
 def test_menu_us_regions(tmp_path, monkeypatch, capsys):
     # profile, groups=1 (core), no per-type pick, regions choice 1 (US), format 1 (xlsx), outdir, name
-    # then FIPS=n
+    # then organization, FIPS=n
     monkeypatch.delenv("CLOUDSITREP_FIPS", raising=False)
-    answers = iter(["", "1", "n", "1", "1", str(tmp_path), "TestSystem", "n"])
+    monkeypatch.delenv("CLOUDSITREP_ORGANIZATION", raising=False)
+    answers = iter(["", "1", "n", "1", "1", str(tmp_path), "TestSystem", "Acme Corp", "n"])
     monkeypatch.setattr("builtins.input", lambda *_: next(answers))
     import cloudsitrep.cli as cli
     seen = {}
@@ -329,6 +330,13 @@ def test_menu_us_regions(tmp_path, monkeypatch, capsys):
         aws, cols[:1], regions[:1], **kw))
     assert main([]) == 0
     assert seen["r"] and all(r.startswith("us-") for r in seen["r"])
+    zpath = next(tmp_path.glob("*.zip"))
+    import zipfile
+    with zipfile.ZipFile(zpath) as z:
+        z.extractall(tmp_path / "x")
+    wb = load_workbook(next((tmp_path / "x").rglob("*Sitrep*.xlsx")))
+    assert wb["Summary"]["A1"].value == "ACME CORP CONFIDENTIAL"
+    assert wb["Summary"].oddFooter.center.text == "ACME CORP CONFIDENTIAL"
 
 
 @mock_aws
@@ -1028,8 +1036,13 @@ def test_old_cloudcensus_settings_still_apply(monkeypatch):
 
 
 def test_marking_defaults_by_partition(monkeypatch):
-    from cloudsitrep.marking import MarkingRequired, resolve
+    from cloudsitrep.marking import MarkingRequired, handling_note, resolve
     monkeypatch.delenv("CLOUDSITREP_MARKING", raising=False)
+    monkeypatch.delenv("CLOUDSITREP_ORGANIZATION", raising=False)
+    assert resolve("aws", organization="Acme Corp\n") == "ACME CORP CONFIDENTIAL"
+    assert resolve("aws-us-gov", organization="Acme Corp") == "CUI"            # CUI is never renamed
+    assert resolve("aws", "proprietary", organization="Acme") == "PROPRIETARY"  # --marking still wins
+    assert handling_note("ACME CORP CONFIDENTIAL").startswith("Internal use only")
     assert resolve("aws-us-gov") == "CUI"
     assert resolve("aws") == "COMPANY CONFIDENTIAL"           # never the bare classification word
     assert resolve("aws", "proprietary") == "PROPRIETARY" and resolve("aws-us-gov", "none") == ""

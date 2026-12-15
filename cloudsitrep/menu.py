@@ -37,7 +37,7 @@ def run_menu() -> int:
     from .cli import do_scan
 
     load_all()
-    print("CloudSitrep - read-only AWS inventory\n" + "-" * 38)
+    print("CloudSitrep - read-only AWS operations sitrep\n" + "-" * 45)
 
     profiles = boto3.Session().available_profiles
     if profiles:
@@ -74,6 +74,9 @@ def run_menu() -> int:
     fmts = _pick_many("Output formats:", [(f, f) for f in FORMATS], default_all=False) or ["xlsx"]
     out = Path(_ask("Output directory", os.environ.get("CLOUDSITREP_OUTPUT", "output")))
     name = _ask("Friendly account name for the report (optional)", "")
+    org = _ask("Company or organization name for the report banner - commercial accounts are marked "
+               "'<NAME> CONFIDENTIAL' (blank = COMPANY CONFIDENTIAL; GovCloud stays CUI)",
+               os.environ.get("CLOUDSITREP_ORGANIZATION", ""))
     fips = None
     env_fips = os.environ.get("CLOUDSITREP_FIPS", "").strip().lower()
     if env_fips in ("", "auto"):
@@ -84,4 +87,4 @@ def run_menu() -> int:
     print()
     return do_scan(profile, regions, services, fmts, out, account_name=name, fips=fips,
                    audit_log=Path(audit) if audit else None,
-                   boundary=Path(b) if b else None)
+                   boundary=Path(b) if b else None, organization=org)

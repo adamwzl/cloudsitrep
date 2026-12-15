@@ -6,6 +6,9 @@ Builds delivered between 0.1.0 and 0.2.0 still reported version 0.1.0; they are 
 
 ## [0.7.2] - 2026-12-15
 
+### Added
+- Organization name for the report banner: `--organization "Acme Corp"` (or `CLOUDSITREP_ORGANIZATION`, or the new menu question) marks commercial reports `ACME CORP CONFIDENTIAL` instead of `COMPANY CONFIDENTIAL`. GovCloud reports stay `CUI`, and the name becomes the `Controlled by:` designation line unless `--cui-designation` is given.
+
 ### Changed
 - Sheets are grouped by section, each with its own tab colour: Overview (Briefing, Summary, Operations Checks, Changes), Patching, Compute, Network, Storage & backup, Databases & messaging, Identity & secrets, Monitoring. The Summary's resource table shows each sheet's section.
 

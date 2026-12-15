@@ -68,6 +68,9 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--marking", default=None,
                    help="handling banner on every report. Default: CUI in GovCloud, COMPANY CONFIDENTIAL in "
                         "commercial; required in other partitions. 'none' turns it off")
+    s.add_argument("--organization", default=os.environ.get("CLOUDSITREP_ORGANIZATION", ""),
+                   help='company or organization name for the banner: "ACME CORP CONFIDENTIAL" on commercial '
+                        'accounts; on GovCloud it becomes the CUI "Controlled by" line unless --cui-designation is set')
     s.add_argument("--cui-designation", default=os.environ.get("CLOUDSITREP_CUI_DESIGNATION", ""),
                    help='CUI designation indicator printed under the banner, e.g. '
                         '"Controlled by: ACME IT | CUI Category: CTI | POC: ops@example.mil"')
@@ -209,7 +212,8 @@ def target_accounts(aws, accounts: list[str] | None, org: bool) -> list[str]:
 
 def do_scan(profile, regions, services, formats, output, account_name="", workers=8, fips=None,
             quiet=False, audit_log=None, zip_output=True, boundary=None, accounts=None, org=False,
-            role_name="CloudSitrepReadOnly", marking=None, designation="", history=None, use_history=True) -> int:
+            role_name="CloudSitrepReadOnly", marking=None, designation="", history=None, use_history=True,
+            organization="") -> int:
     for f in formats:
         if f not in FORMATS:
             print(f"error: unknown format {f!r} (choose from {', '.join(FORMATS)})", file=sys.stderr)
@@ -240,7 +244,7 @@ def do_scan(profile, regions, services, formats, output, account_name="", worker
 
     try:
         from .marking import MarkingRequired, resolve
-        mark = resolve(aws.partition, marking)
+        mark = resolve(aws.partition, marking, organization)
     except MarkingRequired as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
@@ -294,6 +298,9 @@ def do_scan(profile, regions, services, formats, output, account_name="", worker
         print("error: no account could be scanned", file=sys.stderr)
         return 4
     result = merge_results(results, access_errors)
+    from .marking import clean_org
+    if mark == "CUI" and not designation and clean_org(organization):
+        designation = f"Controlled by: {clean_org(organization)}"
     result.marking, result.designation = mark, (designation if mark == "CUI" else "")
     n_regions = len(result.regions)
     result.boundary = f"{Path(boundary).name} ({n_regions} region{'' if n_regions == 1 else 's'})" if boundary else ""
@@ -394,7 +401,7 @@ def main(argv: list[str] | None = None) -> int:
     return do_scan(args.profile, args.regions, args.services, args.format, args.output,
                    args.account_name, args.workers, args.fips, args.quiet, args.audit_log, args.zip,
                    args.boundary, args.accounts, args.org, args.role_name, args.marking, args.cui_designation,
-                   args.history, args.use_history)
+                   args.history, args.use_history, args.organization)
 
 
 if __name__ == "__main__":
