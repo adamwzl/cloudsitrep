@@ -155,6 +155,11 @@ def test_registry_and_policy():
     acts = pol["Statement"][0]["Action"]
     assert "ec2:DescribeInstances" in acts and not any(a.split(":")[1].startswith(("Put", "Delete", "Create"))
                                                        for a in acts)
+    # never a way to read secret values or API keys
+    every = [a for st in pol["Statement"] for a in st["Action"]]
+    assert not any(a in every for a in ("secretsmanager:GetSecretValue", "ssm:GetParameter", "kms:Decrypt"))
+    api = next(st for st in pol["Statement"] if "apigateway:GET" in st["Action"])
+    assert api["Resource"] != "*" and all(r.endswith(("/restapis", "/apis")) for r in api["Resource"])
 
 
 @mock_aws

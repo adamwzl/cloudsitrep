@@ -7,7 +7,6 @@
       "Action": [
         "acm:DescribeCertificate",
         "acm:ListCertificates",
-        "apigateway:GET",
         "autoscaling:DescribeAutoScalingGroups",
         "backup:GetBackupPlan",
         "backup:ListBackupPlans",
@@ -92,6 +91,17 @@
         "sts:GetCallerIdentity"
       ],
       "Resource": "*"
+    },
+    {
+      "Sid": "CloudCensusApiGatewayListOnly",
+      "Effect": "Allow",
+      "Action": [
+        "apigateway:GET"
+      ],
+      "Resource": [
+        "arn:*:apigateway:*::/restapis",
+        "arn:*:apigateway:*::/apis"
+      ]
     }
   ]
 }

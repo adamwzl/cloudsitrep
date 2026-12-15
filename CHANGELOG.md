@@ -4,6 +4,49 @@ All notable changes to CloudCensus. Dates are US Eastern. The format follows [Ke
 
 Builds delivered between 0.1.0 and 0.2.0 still reported version 0.1.0; they are grouped here as 0.1.1.
 
+## [0.4.0] - 2026-12-14
+
+This release addresses the 14 Dec 2026 external review. Scans no longer fail silently, evidence never reads clean when data is missing, the compliance mappings are corrected, and coverage is wider for day-to-day IT operations. Several defaults changed. See **Changed**.
+
+### Added
+- **Operations Checks** sheet, second in the asset inventory workbook (and `Operations Checks.csv`, and `operations_checks` in JSON). It has 25 checks in five categories: lifecycle and patching, reliability and backup, monitoring, cost, and housekeeping. Each finding has a severity, the resource, what was found and a suggested action. A check-status table shows what was checked and where the source data was incomplete. The Summary sheet links to it.
+- **`ops` group with 18 collectors:** NAT gateways, VPC endpoints, Transit Gateways, Elastic IPs, Auto Scaling groups, ECS clusters, ECR repositories, DynamoDB tables, ElastiCache clusters, EFS file systems, SQS queues, SNS topics, Secrets Manager (metadata only), CloudFront, API Gateway (REST/HTTP/WebSocket), AWS Backup plans and protected resources, and CloudWatch alarms.
+- **Scan status** of Complete, Partial or Failed, shown on the Summary sheet, in the workbook properties and in the audit log. **Exit codes:** 0 complete, 3 partial, 4 failed (2 usage, 5 integrity failure in `run.sh`).
+- Failed detail calls inside a collector (for example one bucket's encryption, one key's DescribeKey) are recorded in the Scan Errors workbook instead of leaving a silent blank.
+- 60-minute scan timeout. Unfinished tasks are reported as errors instead of hanging the run.
+- `--boundary FILE` (or `CLOUDCENSUS_BOUNDARY`): an authorization-boundary file lists the in-scope regions and, optionally, accounts. The scan is limited to them and refuses other accounts.
+- `CLOUDCENSUS_FIPS=on|off|auto`, and a FIPS question in the menu.
+- IAM users: `Privileged` and `PrivilegedVia` columns (AdministratorAccess, IAMFullAccess, AWSOrganizationsFullAccess, or any `*`/`iam:*`/`NotAction` allow on `*`, directly, inline or through groups).
+- Load balancers: `TargetGroups`, `HealthyTargets` and `HTTPWithoutRedirect` columns. Lambda: `FunctionUrlAuth`. S3: `AclPublic`. EC2: `StoppedSince`. CloudTrail: `TrailARN`. KMS: `KeyManager`.
+- End-of-support dates moved to `cloudcensus/data/os_support.csv`, with a vendor source and check date per row. The OS Summary sheet shows the as-of date. `CLOUDCENSUS_OS_SUPPORT_CSV` points at your own copy. Releases ending within 12 months are flagged too.
+- COMPLIANCE.md (replaces FEDRAMP.md), organized by platform (where) and by audience (which rules), with an explicit not-covered list.
+
+### Changed
+- **The FedRAMP IIW is opt-in** (`--iiw`). It's a CSP deliverable. `--no-iiw` is still accepted.
+- **Security evidence is error-aware:** a control whose source data had read errors shows "Incomplete - N read errors", and absence findings (for example "no CloudTrail") are not raised when the source call failed.
+- **IA-2(1)** covers privileged IAM users without MFA, as well as root. IA-2(2) covers everyone else.
+- **SC-8** no longer flags HTTP listeners that only redirect to HTTPS. The OpenSearch TLS check moved here from SC-13.
+- **SC-13 removed:** a TLS policy isn't evidence of FIPS-validated cryptography. The evidence workbook now covers 21 controls.
+- SC-7 adds public S3 ACLs and Lambda function URLs with `AuthType NONE`.
+- IIW *Public*: Lambda functions with an `AuthType NONE` URL, RDS clusters with a public member, and S3 buckets public by ACL are now Yes.
+- Workbook properties name the real producer, `CloudCensus 0.4.0`, plus the build manifest digest and scan status, instead of claiming Microsoft Excel. (This reverses a 0.2.x request to make the files look hand-made: an evidence file has to identify the tool that produced it.)
+- The inventory Summary sheet has a one-line **Scan status** (the error details stay in the Scan Errors workbook).
+- Summary sheet: new *Scope* (boundary file) and *API endpoints* (FIPS or standard) lines.
+- IAM policy: 85 actions. `apigateway:GET` is limited to the `/restapis` and `/apis` list resources so it can't read API key values.
+- Menu: separate questions for the evidence workbook, the IIW (default no) and FIPS.
+
+### Fixed
+- CloudTrail: organization trails and multi-region trails seen from member regions are found (`includeShadowTrails`) and listed once, from their home region.
+- A denied `DescribeKey` no longer drops the KMS key from the list.
+- A classic ELB failure no longer loses the ALB/NLB rows, and vice versa.
+- An unreadable Route 53 zone, EKS node group, ACM certificate detail or IAM credential report is recorded instead of failing silently.
+- `run.sh` integrity failure exits 5 (was 3, which now means a partial scan).
+
+### Documentation
+- SECURITY.md states what the integrity check, audit log and workbook properties do and don't prove, and notes that bundled botocore freezes endpoint data.
+- "Installs nothing" is qualified: Python 3.11 is an optional one-time `dnf` install.
+- Suggested SSP text no longer claims "FIPS 140 validated endpoints" or CM-8 coverage beyond what's collected.
+
 ## [0.3.3] - 2026-12-14
 
 ### Added

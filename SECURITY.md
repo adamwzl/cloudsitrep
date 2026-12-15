@@ -1,11 +1,11 @@
 # CloudCensus security review
 
-Reviewed 2026-12-14 (CloudCensus code, `run.sh`, and every bundled third-party package).
+Reviewed 2026-12-14 for v0.4.0 (CloudCensus code, `run.sh`, and every bundled third-party package).
 
 ## What CloudCensus can and cannot do
 
-- **Read-only in AWS.** The IAM policy has 56 actions. All but one are `Describe*`, `List*` or `Get*`. The exception, `iam:GenerateCredentialReport`, asks IAM to build its standard credentials report and doesn't change any configuration. It's included in AWS's own `SecurityAudit` policy. There are no create, put, update, delete, attach, tag, start, stop or invoke calls (checked by scanning the source code). `policies/cloudcensus-readonly.json` lists exactly these actions, so a role using it physically can't change anything.
-- **No secrets collected.** It doesn't read Lambda environment variables, EC2 user data, Secrets Manager or SSM parameter values, or access key secrets. It doesn't print or store credentials.
+- **Read-only in AWS.** The IAM policy (`policies/cloudcensus-readonly.json`, generated from the collectors' declared actions) has 85 actions. All are `Describe*`, `List*` or `Get*`, apart from `iam:GenerateCredentialReport` (asks IAM to build its standard credentials report and changes no configuration; it's in AWS's own `SecurityAudit` policy) and `apigateway:GET`. `apigateway:GET` is limited to the `/restapis` and `/apis` list resources, because on `*` it could read API key values. There are no create, put, update, delete, attach, tag, start, stop or invoke calls (checked by scanning the source code), so a role with this policy can't change anything.
+- **No secrets collected.** It doesn't read Lambda environment variables, EC2 user data, SSM parameter values, access key secrets or API keys. For Secrets Manager it calls only `ListSecrets`, which returns names, rotation settings and last-access dates, never `GetSecretValue`. A test checks that the policy contains no `GetSecretValue`, `GetParameter` or `Decrypt`. It doesn't print or store credentials.
 - **No outbound traffic except AWS APIs**, over TLS with certificate verification on (boto3's default; it's never turned off).
 - **No shell execution, `eval`, `exec` or pickle**, and no downloads or installs at runtime.
 - **Writes only** to the output folder (`~/cloudcensus-output` by default). Files are created readable only by you (`umask 077`, so mode 600/700).
@@ -21,6 +21,13 @@ Reviewed 2026-12-14 (CloudCensus code, `run.sh`, and every bundled third-party p
 | 5 | Low | `PYTHONWARNINGS=ignore` hid all warnings, including security ones. | Only boto3's Python-3.9 deprecation notice is suppressed now. |
 | 6 | **Medium** | **FIPS gaps in GovCloud.** A hard-coded exception list sent OpenSearch and Security Hub to standard endpoints even though FIPS endpoints exist (`es-fips`, `securityhub-fips`), and an unreachable FIPS endpoint fell back to a non-FIPS one. | The exception list and fallback are removed; the AWS SDK's endpoint rules choose the FIPS endpoint for every service. A test resolves the real hostnames, and every endpoint contacted is written to the audit log. |
 | 7 | Info | shellcheck style warnings in `run.sh` (`ls \| grep`, unquoted variable). | Fixed; shellcheck is clean. |
+
+## Limits of the built-in safeguards
+
+- **The integrity check catches accidents, not tampering.** `SHA256SUMS` ships inside the bundle it describes, so anyone who can change a file can also regenerate it. The real control is comparing the bundle and manifest digests with the values recorded when the version was approved. They're published in the GitHub Release notes for each version and printed by `./run.sh verify`.
+- **The audit log is a convenience, not an AU-9 record.** It's an append-mode file in the CloudShell home directory, so the user can edit it and AWS removes inactive home directories. CloudTrail is the authoritative record of every API call.
+- **Bundled botocore freezes AWS endpoint data** at build time. Regions or FIPS hosts AWS adds later need a newer CloudCensus release.
+- **Workbook properties name CloudCensus** as the producing application (with version, manifest digest and scan status). They're informational, not a signature.
 
 ## Residual risk (accepted)
 

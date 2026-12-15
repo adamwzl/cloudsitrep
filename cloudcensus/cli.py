@@ -53,7 +53,8 @@ def build_parser() -> argparse.ArgumentParser:
                       help="use FIPS endpoints - set this for any federal system, Commercial or GovCloud "
                            "(default: CLOUDCENSUS_FIPS=on|off|auto; auto = on in GovCloud only)")
     fips.add_argument("--no-fips", dest="fips", action="store_false", help="never use FIPS endpoints")
-    s.add_argument("--boundary", type=Path, default=None,
+    s.add_argument("--boundary", type=Path,
+                   default=Path(os.environ["CLOUDCENSUS_BOUNDARY"]) if os.environ.get("CLOUDCENSUS_BOUNDARY") else None,
                    help="authorization-boundary file: the regions (and optionally accounts) in scope, "
                         "one per line; the scan is limited to them and refuses other accounts")
     s.add_argument("-q", "--quiet", action="store_true", help="no progress output")
@@ -88,11 +89,21 @@ def cmd_list() -> int:
     return 0
 
 
+# Actions that would reach more than metadata on Resource "*" are scoped to the list calls used.
+# apigateway:GET on "*" could read API key values (GET /apikeys?includeValues=true).
+SCOPED_ACTIONS = {"apigateway:GET": ["arn:*:apigateway:*::/restapis", "arn:*:apigateway:*::/apis"]}
+
+
 def iam_policy(services: list[str]) -> dict:
     actions = sorted({a for c in select(services) for a in c.actions} | {"ec2:DescribeRegions",
                                                                        "sts:GetCallerIdentity"})
-    return {"Version": "2012-10-17",
-            "Statement": [{"Sid": "CloudCensusReadOnly", "Effect": "Allow", "Action": actions, "Resource": "*"}]}
+    statements = [{"Sid": "CloudCensusReadOnly", "Effect": "Allow",
+                   "Action": [a for a in actions if a not in SCOPED_ACTIONS], "Resource": "*"}]
+    for action, resources in SCOPED_ACTIONS.items():
+        if action in actions:
+            statements.append({"Sid": "CloudCensusApiGatewayListOnly", "Effect": "Allow",
+                               "Action": [action], "Resource": resources})
+    return {"Version": "2012-10-17", "Statement": statements}
 
 
 def resolve_regions(aws, requested: list[str] | None) -> list[str]:

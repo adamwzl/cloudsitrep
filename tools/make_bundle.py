@@ -37,7 +37,7 @@ VENDOR = [
     ("vendor-urllib3-py39", "3.9", ["urllib3==1.26.20"]),    # Python 3.9: last line botocore supports
 ]
 COPY = ["cloudcensus", "policies", "run.sh", "LICENSE", "README.md", "CLOUDSHELL.md", "SECURITY.md",
-        "FEDRAMP.md", "CHANGELOG.md"]
+        "COMPLIANCE.md", "CHANGELOG.md"]
 
 
 def sha256(path: Path) -> str:

@@ -5,6 +5,9 @@
 #   ./run.sh menu                interactive menu
 #   ./run.sh -r us-gov-west-1 -s iam,security     any `cloudcensus scan` options
 #   ./run.sh list | policy | verify | help
+#   ./run.sh --boundary boundary.txt                 scope regions (and accounts) from a boundary file
+#
+# Exit codes: 0 complete, 3 partial (some data unreadable), 4 failed, 2 usage error, 5 integrity check failed.
 #
 # Every run produces ONE download, ~/cloudcensus-output/"<Friendly name> - AWS Reports - <Mon YYYY>.zip",
 # with Asset Inventory/, Security Evidence/ and (if needed) Scan Errors/ folders. The packaging is
@@ -124,11 +127,11 @@ show_result() {
 }
 
 if [ "${1:-}" = "verify" ]; then verify_bundle 1; exit $?; fi
-verify_bundle 0 || exit 3
+verify_bundle 0 || exit 5   # 5 = bundle integrity check failed (3/4 are scan statuses)
 
 case "${1:-}" in
   help|-h|--help)
-    sed -n '2,11p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//'
     echo; cc scan --help; exit 0 ;;
   list)    cc list; exit 0 ;;
   policy)  cc policy "${@:2}"; exit 0 ;;
