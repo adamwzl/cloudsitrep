@@ -4,6 +4,12 @@ All notable changes to CloudSitrep (named CloudCensus before 0.6.0). Dates are U
 
 Builds delivered between 0.1.0 and 0.2.0 still reported version 0.1.0; they are grouped here as 0.1.1.
 
+## [0.7.4] - 2026-12-15
+
+### Added
+- **Workbook guide** on the Briefing (its own printed page): a colour legend for the tab sections, each section with a one-line description and a collapsible group (+/-) listing its sheets as links, each with what it shows.
+- A **< Briefing** link on the first row of every other sheet, so you can jump back without scrolling the tabs.
+
 ## [0.7.3] - 2026-12-15
 
 ### Added

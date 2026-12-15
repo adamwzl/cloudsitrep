@@ -163,6 +163,73 @@ SECTIONS = [
      ["iam_users", "iam_roles", "iam_policies", "iam_account_settings", "secrets"]),
     ("Monitoring", "7F7F7F", [], ["cloudwatch_alarms"]),
 ]
+SECTION_NOTES = {
+    "Overview": "Start here: the bottom line, key figures, what needs doing and what changed.",
+    "Systems Manager": "Which servers SSM manages and which it doesn't (and why). Patch Manager only sees managed servers.",
+    "Patching": "Patch Manager status: who is compliant, what is missing, and how patching is set up.",
+    "Compute": "What is running: instances, operating systems, installed software, containers and functions.",
+    "Network": "How it is connected and exposed: VPCs, firewall rules, load balancers, DNS and certificates.",
+    "Storage & backup": "Where data lives and whether it is backed up.",
+    "Databases & messaging": "Databases, caches, search domains, queues and topics.",
+    "Identity & secrets": "Who and what can sign in or act: users, roles, policies, secrets (metadata only).",
+    "Monitoring": "CloudWatch alarms and their current state.",
+    "Other": "Sheets that don't belong to a section above.",
+}
+# One line per sheet for the Briefing's workbook guide (collector key, or report sheet name)
+SHEET_NOTES = {
+    "Briefing": "One-page sitrep: bottom line, key figures against the last run, top actions, this guide.",
+    "Summary": "Run details and resource counts per service, region and account.",
+    "Operations Checks": "Every finding with severity, the resource it applies to and the suggested action.",
+    "Changes": "What changed since the last sitrep: new and resolved findings, patch status changes.",
+    "ssm_managed_nodes": "Servers registered with SSM, problems first: health, last check-in, agent version.",
+    "SSM Not Managed": "EC2 instances SSM doesn't know about, with the likely cause and the fix.",
+    "Patch Dashboard": "Fleet patch picture: compliance %, known-exploited and overdue patches, by OS.",
+    "patch_compliance": "Patch status per instance: missing, failed, reboot pending, last scan.",
+    "Missing Patches": "Every missing patch, known-exploited (CISA KEV) first, with days missing.",
+    "patch_details": "Each instance's patches, grouped per instance (+/- to expand).",
+    "patch_baselines": "Patch baselines in use: approval rules, default per OS, patch groups.",
+    "patch_schedules": "When patching runs: maintenance windows and State Manager associations.",
+    "OS Summary": "Instance count per operating system and version.",
+    "Software Summary": "Installed software across the fleet, with instance counts.",
+    "ec2_instances": "Every EC2 instance: state, type, OS, IPs, profile, tags.",
+    "software_inventory": "Software installed on each instance, grouped per instance (+/- to expand).",
+    "autoscaling_groups": "Auto Scaling groups: size, launch template, health checks.",
+    "lambda_functions": "Lambda functions: runtime (and deprecated runtimes), memory, last change.",
+    "ecs_clusters": "ECS clusters, services and tasks.",
+    "ecr_repositories": "Container image repositories: scanning and tag immutability.",
+    "eks_clusters": "EKS clusters: Kubernetes version and endpoint access.",
+    "vpcs": "VPCs and their CIDR ranges.",
+    "subnets": "Subnets: zone, CIDR, free IP addresses, public IP on launch.",
+    "security_group_rules": "Every security group rule, one per line: who can reach what.",
+    "load_balancers": "Load balancers: type, scheme, listeners.",
+    "nat_gateways": "NAT gateways and their public IPs.",
+    "vpc_endpoints": "VPC endpoints (private paths to AWS services).",
+    "transit_gateways": "Transit gateways and attachments.",
+    "elastic_ips": "Elastic IPs and what they are attached to (unattached ones cost money).",
+    "route53_zones": "Route 53 hosted zones.",
+    "cloudfront_distributions": "CloudFront distributions.",
+    "api_gateways": "API Gateway REST and HTTP APIs.",
+    "acm_certificates": "Certificates and when they expire.",
+    "ebs_volumes": "EBS volumes: size, type, encryption, attached or not.",
+    "ebs_snapshots": "Snapshots this account owns, with age.",
+    "s3_buckets": "S3 buckets: region, encryption, public access block, versioning.",
+    "efs_filesystems": "EFS file systems.",
+    "backup_plans": "AWS Backup plans and rules.",
+    "backup_protected_resources": "Resources AWS Backup protects, with the last backup time.",
+    "rds_instances": "RDS DB instances: engine version, Multi-AZ, backups, encryption.",
+    "rds_clusters": "Aurora / RDS clusters.",
+    "dynamodb_tables": "DynamoDB tables.",
+    "elasticache_clusters": "ElastiCache clusters.",
+    "opensearch_domains": "OpenSearch domains: version, encryption, access.",
+    "sqs_queues": "SQS queues.",
+    "sns_topics": "SNS topics.",
+    "iam_users": "IAM users: console access, MFA, key age, last used.",
+    "iam_roles": "IAM roles and when they were last used.",
+    "iam_policies": "Customer-managed IAM policies.",
+    "iam_account_settings": "Password policy and account-level IAM settings.",
+    "secrets": "Secrets Manager secrets (names and rotation only, never values).",
+    "cloudwatch_alarms": "CloudWatch alarms and their current state.",
+}
 SECTION_OF = {k: name for name, _, _, keys in SECTIONS for k in keys}
 _KEY_ORDER = [k for _, _, _, keys in SECTIONS for k in keys if not k.startswith("__")]
 
@@ -535,8 +602,87 @@ def write_xlsx(res: ScanResult, path: Path, account_name: str = "", ops=None) ->
     wb._sheets = order   # noqa: SLF001 - openpyxl has no public reorder
     for ws in wb.worksheets:
         ws.sheet_properties.tabColor = colour.get(ws.title, "A6A6A6")
+    if "Briefing" in wb.sheetnames:
+        write_workbook_guide(wb, sheet_for, Font, head_font, head_fill, link_font)
+        add_back_links(wb, res, link_font)
     wb.active = 0
     return _save_workbook(wb, res, path, report_title(res, account_name))
+
+
+def workbook_guide(wb, sheet_for: dict) -> list[tuple[str, str, str, list[tuple[str, str]]]]:
+    """[(section, tab colour, section note, [(sheet name, note), ...]), ...] in tab order, for the
+    sheets actually in this workbook."""
+    note_of = {sheet_for.get(k, k): n for k, n in SHEET_NOTES.items()}
+    colour_of = {name: tab for name, tab, _, _ in SECTIONS}
+    groups: dict[str, list] = {}
+    for ws in wb.worksheets:
+        section = next((name for name, _, lead, keys in SECTIONS
+                        if ws.title in lead or ws.title in [k[2:] if k.startswith("__") else sheet_for.get(k)
+                                                            for k in keys]), "Other")
+        groups.setdefault(section, []).append((ws.title, note_of.get(ws.title, "")))
+    return [(s, colour_of.get(s, "A6A6A6"), SECTION_NOTES.get(s, ""), groups[s]) for s in groups]
+
+
+def write_workbook_guide(wb, sheet_for: dict, Font, head_font, head_fill, link_font, collapsed: bool = True) -> None:
+    """Workbook guide at the foot of the Briefing: a colour legend for the tab sections, each
+    section a collapsible group (+/-) listing its sheets as links with a one-line description."""
+    from openpyxl.styles import Alignment, PatternFill
+    from openpyxl.worksheet.pagebreak import Break
+    sh = wb["Briefing"]
+    sh.append(())
+    sh.row_breaks.append(Break(id=sh.max_row))   # the guide prints on its own page
+    sh.append(("WORKBOOK GUIDE",))
+    sh.cell(row=sh.max_row, column=1).font = Font(bold=True, size=12)
+    sh.append(("Tab colours mark the section. Click + beside a section to list its sheets; click a sheet name to "
+               "open it. Every sheet has a '< Briefing' link on its first row to come back here.",))
+    sh.cell(row=sh.max_row, column=1).font = Font(italic=True, color="666666")
+    sh.cell(row=sh.max_row, column=1).alignment = Alignment(wrap_text=True, vertical="top")
+    sh.merge_cells(start_row=sh.max_row, start_column=1, end_row=sh.max_row, end_column=4)
+    sh.row_dimensions[sh.max_row].height = 30
+    sh.append(("Section (tab colour)", "Sheets", "", "What it covers"))
+    for c in range(1, 5):
+        cell = sh.cell(row=sh.max_row, column=c)
+        cell.font, cell.fill = head_font, head_fill
+    sh.sheet_properties.outlinePr.summaryBelow = False   # +/- on the section row
+    top = Alignment(vertical="top")
+    wrap = Alignment(wrap_text=True, vertical="top")
+    for section, colour, note, sheets in workbook_guide(wb, sheet_for):
+        sh.append((section, f"{len(sheets)} sheet{'s' if len(sheets) != 1 else ''}", "", note))
+        hr = sh.max_row
+        sh.cell(row=hr, column=1).fill = PatternFill("solid", fgColor=colour)
+        sh.cell(row=hr, column=1).font = Font(bold=True, color="FFFFFF")
+        sh.cell(row=hr, column=1).alignment = top
+        sh.cell(row=hr, column=2).alignment = top
+        sh.cell(row=hr, column=4).alignment = wrap
+        sh.cell(row=hr, column=4).font = Font(bold=True)
+        for title, desc in sheets:
+            sh.append((title, "", "", desc))
+            r = sh.max_row
+            cell = sh.cell(row=r, column=1)
+            internal_link(cell, title)
+            cell.font = link_font
+            cell.alignment = Alignment(indent=2, vertical="top")
+            sh.cell(row=r, column=4).alignment = wrap
+        if sheets:
+            sh.row_dimensions.group(hr + 1, sh.max_row, outline_level=1, hidden=collapsed)
+            if collapsed:
+                sh.row_dimensions[hr].collapsed = True
+    # the Briefing is now more than one page: fit to width only
+    sh.page_setup.fitToHeight = 0
+
+
+def add_back_links(wb, res: ScanResult, link_font) -> None:
+    """'< Briefing' link on row 1 of every other sheet: beside the marking in the banner row, or
+    just past the last column of a sheet without a banner. Row 1 stays in view when scrolling."""
+    from openpyxl.styles import Font as _F
+    for ws in wb.worksheets:
+        if ws.title == "Briefing":
+            continue
+        has_banner = bool(res.marking) and ws.cell(row=1, column=1).value == res.marking
+        cell = ws.cell(row=1, column=9 if has_banner else ws.max_column + 2)
+        cell.value = "< Briefing"
+        internal_link(cell, "Briefing")
+        cell.font = _F(name="Calibri", size=11, bold=True, underline="single", color=link_font.color)
 
 
 # Sheets written as one collapsible group per instance: key -> (label column, unit word)

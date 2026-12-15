@@ -1256,3 +1256,44 @@ def test_ssm_managed_and_not_managed(tmp_path):
     assert u["i-0ccccccccccccccc4"][0] == "Unknown (SSM data unreadable)"      # never "not managed" on a denied read
     summary = " ".join(str(c.value) for r in wb["Summary"].iter_rows() for c in r if c.value)
     assert "3 managed (1 offline); 3 EC2 instances not managed (2 running); 1 unknown" in summary
+
+
+def test_briefing_workbook_guide_and_back_links(tmp_path):
+    import datetime as dt
+    from cloudsitrep.output import SECTIONS, write_all
+    from cloudsitrep.registry import select as sel
+    from cloudsitrep.runner import ScanResult
+    ec2 = [{"Account": "123456789012", "Region": REGION, "InstanceId": "i-0aaaaaaaaaaaaaaa1", "Name": "web1",
+            "State": "running", "OS": "RHEL 9"}]
+    now = dt.datetime.now(dt.timezone.utc)
+    res = ScanResult("123456789012", "aws", "arn:aws:iam::123456789012:user/jdoe", [REGION],
+                     started=now, finished=now, rows={"ec2_instances": ec2, "vpcs": []},
+                     collectors=sel(["ec2_instances", "vpcs"]), marking="COMPANY CONFIDENTIAL")
+    wb = load_workbook(write_all(res, tmp_path, ["xlsx"], "T")[0])
+    br = wb["Briefing"]
+    rows = list(br.iter_rows())
+    start = next(i for i, r in enumerate(rows) if r[0].value == "WORKBOOK GUIDE")
+    guide = rows[start + 3:]
+    colours = {name: tab for name, tab, _, _ in SECTIONS}
+    sections = [r for r in guide if r[0].value in colours]
+    assert [r[0].value for r in sections][:2] == ["Overview", "Compute"]
+    for r in sections:                                     # legend: the cell carries the tab colour
+        assert r[0].fill.fgColor.rgb.endswith(colours[r[0].value])
+        assert r[3].value                                   # and a description
+    # every sheet is listed once, linked, described, and grouped under its section (collapsed)
+    listed = {r[0].value: r for r in guide if r[0].hyperlink is not None}
+    assert set(listed) == set(wb.sheetnames)
+    ec2_row = listed["EC2 Instances"]
+    assert ec2_row[0].hyperlink.location == "'EC2 Instances'!A1"
+    assert "EC2 instance" in ec2_row[3].value
+    dims = br.row_dimensions[ec2_row[0].row]
+    assert dims.outlineLevel == 1 and dims.hidden
+    assert br.sheet_properties.outlinePr.summaryBelow is False
+    # every other sheet links back to the Briefing from its banner row
+    for name in wb.sheetnames:
+        if name != "Briefing":
+            ws = wb[name]
+            cell = next(c for c in ws[1] if c.value == "< Briefing")
+            assert cell.hyperlink.location == "'Briefing'!A1", name
+            if ws["A1"].value == "COMPANY CONFIDENTIAL":
+                assert cell.column == 9
