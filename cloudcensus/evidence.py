@@ -444,8 +444,12 @@ def _add_security_sheets(wb, res: ScanResult, keys, _cell, _columns, font, head)
         ws = wb.create_sheet(titles.get(key, key)[:31])
         cols = _columns(rows) or ["Account", "Region", "(no resources found)"]
         ws.append(cols)
-        for r in rows:
-            ws.append([_cell(r.get(c, "")) for c in cols])
+        from .output import GROUPED_SHEETS, write_grouped_rows
+        if key in GROUPED_SHEETS and rows:
+            write_grouped_rows(ws, rows, cols, GROUPED_SHEETS[key])
+        else:
+            for r in rows:
+                ws.append([_cell(r.get(c, "")) for c in cols])
         for c in range(1, len(cols) + 1):
             ws.cell(row=1, column=c).font, ws.cell(row=1, column=c).fill = head
         ws.freeze_panes = "A2"

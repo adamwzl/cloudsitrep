@@ -1,5 +1,6 @@
 import json
 import os
+from pathlib import Path
 
 import boto3
 import pytest
@@ -79,17 +80,48 @@ def test_full_scan_and_outputs(tmp_path):
 
 
 @mock_aws
-def test_cli_scan_subset(tmp_path, capsys):
+def test_cli_scan_subset(tmp_path, capsys, monkeypatch):
+    import zipfile
     seed()
-    rc = main(["scan", "-r", REGION, "-s", "core,iam_users", "-f", "xlsx", "-o", str(tmp_path), "-q"])
+    result_file = tmp_path / "result.txt"
+    monkeypatch.setenv("CLOUDCENSUS_RESULT_FILE", str(result_file))
+    rc = main(["scan", "-r", REGION, "-s", "core,iam_users,security_group_rules", "-n", "Example",
+               "-o", str(tmp_path / "out"), "-q"])
+    assert rc == 0
+    out = capsys.readouterr().out.strip().splitlines()
+    assert len(out) == 1 and out[0].endswith("Example - AWS Reports - " + out[0].split(" - ")[-1])
+    zpath = Path(out[0])
+    assert zpath.suffix == ".zip" and result_file.read_text() == str(zpath)
+    # only the zip is left behind - no loose files, no staging folder
+    assert [p.name for p in (tmp_path / "out").iterdir()] == [zpath.name]
+    names = zipfile.ZipFile(zpath).namelist()
+    tops = {n.split("/")[0] for n in names}
+    assert {"Asset Inventory", "Security Evidence"} <= tops <= {"Asset Inventory", "Security Evidence", "Scan Errors"}
+    assert all("Scan Errors" in n for n in names if n.startswith("Scan Errors/"))
+    assert any(n.startswith("Asset Inventory/") and n.endswith("Integrated Inventory Workbook.xlsx") for n in names)
+    assert any(n.startswith("Asset Inventory/") and "CSV/" not in n and n.endswith(" - Dec 2026.xlsx") or
+               n.startswith("Asset Inventory/") and n.endswith(".xlsx") for n in names)
+    assert all("Security Evidence" in n for n in names if n.startswith("Security Evidence/"))
+    assert not any("NIST" in n for n in names if n.startswith("Asset Inventory/"))
+    with zipfile.ZipFile(zpath) as z:
+        inv = next(n for n in names if n.startswith("Asset Inventory/") and n.endswith(".xlsx")
+                   and "Integrated" not in n)
+        z.extract(inv, tmp_path / "x")
+    wb = load_workbook(tmp_path / "x" / inv)
+    assert "IAM Users" in wb.sheetnames and "KMS Customer-Managed Keys" not in wb.sheetnames
+    # a second run the same month never overwrites the first
+    main(["scan", "-r", REGION, "-s", "vpcs", "-n", "Example", "-o", str(tmp_path / "out"), "-q"])
+    second = Path(capsys.readouterr().out.strip())
+    assert second.name.endswith(" (2).zip") and zpath.exists()
+
+
+@mock_aws
+def test_cli_no_zip_keeps_separate_files(tmp_path, capsys):
+    rc = main(["scan", "-r", REGION, "-s", "vpcs", "-n", "Example", "-o", str(tmp_path), "-q", "--no-zip"])
     assert rc == 0
     outs = capsys.readouterr().out.strip().splitlines()
-    out = outs[0]
-    assert out.endswith(".xlsx") and os.path.exists(out)
+    assert outs[0].endswith(".xlsx") and os.path.exists(outs[0])
     assert any("Integrated Inventory Workbook" in o for o in outs)
-    assert any("NIST 800-53 Security Evidence" in o and "Asset Inventory" not in o for o in outs)
-    wb = load_workbook(out)
-    assert "IAM Users" in wb.sheetnames and "KMS Customer-Managed Keys" not in wb.sheetnames
 
 
 def test_bad_args():
@@ -667,3 +699,43 @@ def test_paginate_follows_nexttoken_without_sdk_paginator():
     c = C()
     assert list(paginate(c, "list_things", "Items", Foo=1)) == [1, 2, 3, 4]
     assert c.calls == [None, "a", "b"]
+
+
+def test_software_and_patch_sheets_grouped_by_instance(tmp_path):
+    import datetime as dt
+    from cloudcensus.output import write_all
+    from cloudcensus.registry import select as sel
+    from cloudcensus.runner import ScanResult
+    sw, pc = _software_and_patch_rows()
+    ec2 = [{"Account": "123456789012", "Region": REGION, "InstanceId": i, "Name": n, "State": "running"}
+           for i, n in (("i-aaa", "web1"), ("i-bbb", "db1"))]
+    res = ScanResult("123456789012", "aws", "arn:aws:iam::123456789012:user/jdoe", [REGION],
+                     started=dt.datetime.now(dt.timezone.utc), finished=dt.datetime.now(dt.timezone.utc),
+                     rows={"ec2_instances": ec2, "software_inventory": sw},
+                     collectors=sel(["ec2_instances", "software_inventory"]))
+    wb = load_workbook(write_all(res, tmp_path, ["xlsx"], "Example")[0])
+    names = wb.sheetnames
+    assert names.index("Software Inventory") == names.index("EC2 Instances") + 1
+    ws = wb["Software Inventory"]
+    assert ws.sheet_properties.outlinePr.summaryBelow is False
+    hdr = [c.value for c in ws[1]]
+    sw_col, id_col = hdr.index("Software") + 1, hdr.index("InstanceId") + 1
+    headers = {}
+    for r in range(2, ws.max_row + 1):
+        v = ws.cell(row=r, column=sw_col).value
+        if ws.cell(row=r, column=sw_col).font.bold:
+            headers[ws.cell(row=r, column=id_col).value] = (r, v)
+            assert ws.row_dimensions[r].outlineLevel in (0, None) and ws.row_dimensions[r].collapsed
+        else:
+            assert ws.row_dimensions[r].outlineLevel == 1 and ws.row_dimensions[r].hidden
+    # db1 sorts before web1; each header names the instance and its package count
+    assert headers["i-bbb"][1] == "db1 (i-bbb) - 2 packages"
+    assert headers["i-aaa"][1] == "web1 (i-aaa) - 2 packages"
+    assert headers["i-bbb"][0] < headers["i-aaa"][0]
+    # the EC2 link lands on the instance's header row, which stays visible when collapsed
+    e = wb["EC2 Instances"]
+    eh = [c.value for c in e[1]]
+    for r in range(2, e.max_row + 1):
+        iid = e.cell(row=r, column=eh.index("InstanceId") + 1).value
+        loc = e.cell(row=r, column=eh.index("InstalledSoftware") + 1).hyperlink.location
+        assert loc == f"'Software Inventory'!A{headers[iid][0]}"

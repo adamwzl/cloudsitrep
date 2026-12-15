@@ -4,6 +4,16 @@ All notable changes to CloudCensus. Dates are US Eastern. The format follows [Ke
 
 Builds delivered between 0.1.0 and 0.2.0 still reported version 0.1.0; they are grouped here as 0.1.1.
 
+## [0.3.3] - 2026-12-14
+
+### Added
+- Software Inventory and Patch Details sheets are grouped by instance: a bold header row per instance ("web1 (i-0abc) - 214 packages") with its rows in a collapsible Excel outline group, collapsed by default. The EC2 sheet's link lands on that header row.
+
+### Changed
+- `cloudcensus scan` (pip-installed or from GitHub) now produces the same single download as the CloudShell bundle: `<name> - AWS Reports - <Mon YYYY>.zip` with `Asset Inventory/`, `Security Evidence/` and `Scan Errors/` folders, and nothing else left in the output folder. `--no-zip` keeps the separate files.
+- `run.sh` uses this built-in packaging instead of its own copy.
+- The Software Inventory sheet follows the EC2 Instances sheet in the asset inventory workbook.
+
 ## [0.3.2] - 2026-12-14
 
 ### Fixed

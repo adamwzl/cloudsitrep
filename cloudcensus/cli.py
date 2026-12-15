@@ -57,6 +57,9 @@ def build_parser() -> argparse.ArgumentParser:
                    help="skip the NIST 800-53 evidence workbook (written by default)")
     s.add_argument("--audit-log", type=Path, default=None,
                    help="append a JSON audit record of this run to this file")
+    s.add_argument("--no-zip", dest="zip", action="store_false", default=True,
+                   help="leave the reports as separate files instead of one zip "
+                        "(default: one '<name> - AWS Reports - <Mon YYYY>.zip' with separate folders)")
 
     sub.add_parser("list", help="list collectors and groups")
     pol = sub.add_parser("policy", help="print a least-privilege read-only IAM policy")
@@ -104,7 +107,7 @@ def resolve_regions(aws, requested: list[str] | None) -> list[str]:
 
 
 def do_scan(profile, regions, services, formats, output, account_name="", workers=8, fips=None,
-            quiet=False, iiw=True, iiw_template=None, evidence=True, audit_log=None) -> int:
+            quiet=False, iiw=True, iiw_template=None, evidence=True, audit_log=None, zip_output=True) -> int:
     for f in formats:
         if f not in FORMATS:
             print(f"error: unknown format {f!r} (choose from {', '.join(FORMATS)})", file=sys.stderr)
@@ -137,13 +140,39 @@ def do_scan(profile, regions, services, formats, output, account_name="", worker
         print(f"error: IIW template not found: {iiw_template}", file=sys.stderr)
         return 2
     result = run_scan(aws, collectors, regions, workers=workers, quiet=quiet)
-    paths = write_all(result, output, formats, account_name, iiw=iiw, iiw_template=iiw_template,
-                      evidence=evidence)
-    if audit_log:
-        from .audit import append_audit_record
-        append_audit_record(Path(audit_log), aws, result, paths, account_name)
-    for p in paths:
-        print(p)
+    output = Path(output)
+    if zip_output:
+        # Write into a private staging folder, then package everything into one zip in `output`.
+        import shutil
+        import tempfile
+        from .output import base_name
+        from .package import contents, package
+        output.mkdir(parents=True, exist_ok=True)
+        stage = Path(tempfile.mkdtemp(prefix=".cloudcensus-", dir=output))
+        try:
+            paths = write_all(result, stage, formats, account_name, iiw=iiw, iiw_template=iiw_template,
+                              evidence=evidence)
+            zpath = package(paths, output, base_name(result, account_name))
+            if audit_log:
+                from .audit import append_audit_record
+                append_audit_record(Path(audit_log), aws, result, paths + [zpath], account_name)
+        finally:
+            shutil.rmtree(stage, ignore_errors=True)
+        print(zpath)
+        if not quiet:
+            for folder, item in contents(zpath):
+                print(f"  {folder + '/':<20}{item}", file=sys.stderr)
+        result_file = os.environ.get("CLOUDCENSUS_RESULT_FILE")
+        if result_file:
+            Path(result_file).write_text(str(zpath), encoding="utf-8")
+    else:
+        paths = write_all(result, output, formats, account_name, iiw=iiw, iiw_template=iiw_template,
+                          evidence=evidence)
+        if audit_log:
+            from .audit import append_audit_record
+            append_audit_record(Path(audit_log), aws, result, paths, account_name)
+        for p in paths:
+            print(p)
     return 1 if any(e["Severity"] == "error" for e in result.errors) and \
         not any(result.rows.values()) else 0
 
@@ -160,7 +189,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     return do_scan(args.profile, args.regions, args.services, args.format, args.output,
                    args.account_name, args.workers, args.fips, args.quiet, args.iiw, args.iiw_template,
-                   args.evidence, args.audit_log)
+                   args.evidence, args.audit_log, args.zip)
 
 
 if __name__ == "__main__":

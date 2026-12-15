@@ -307,8 +307,11 @@ def write_xlsx(res: ScanResult, path: Path, account_name: str = "") -> Path:
         sh = wb.create_sheet(sheet_for[col.key])
         cols = _columns(rows) or ["Account", "Region", "(no resources found)"]
         sh.append(cols)
-        for r in rows:
-            sh.append([_cell(r.get(c, "")) for c in cols])
+        if col.key in GROUPED_SHEETS and rows:
+            write_grouped_rows(sh, rows, cols, GROUPED_SHEETS[col.key])
+        else:
+            for r in rows:
+                sh.append([_cell(r.get(c, "")) for c in cols])
         style_header(sh, len(cols))
         if rows:
             sh.auto_filter.ref = sh.dimensions
@@ -317,6 +320,45 @@ def write_xlsx(res: ScanResult, path: Path, account_name: str = "") -> Path:
     if "ec2_instances" in sheet_for and "software_inventory" in sheet_for:
         link_blocks(wb, sheet_for["ec2_instances"], sheet_for["software_inventory"], link_font)
     return _save_workbook(wb, res, path, report_title(res, account_name))
+
+
+# Sheets written as one collapsible group per instance: key -> (label column, unit word)
+GROUPED_SHEETS = {"software_inventory": ("Software", "packages"), "patch_details": ("Title", "patches")}
+
+
+def write_grouped_rows(ws, rows: list[dict], cols: list[str], spec: tuple[str, str],
+                       collapsed: bool = True) -> None:
+    """One bold header row per instance ("web1 (i-0abc) - 214 packages") with that instance's
+    rows grouped beneath it (Excel outline level 1), collapsed by default; the +/- sits on the
+    header row. Rows must already be sorted so each instance's rows are contiguous."""
+    from openpyxl.styles import Font, PatternFill
+    label_col, unit = spec
+    bold = Font(name="Calibri", size=11, bold=True)
+    fill = PatternFill("solid", fgColor="DDEBF7")
+    ws.sheet_properties.outlinePr.summaryBelow = False   # +/- on the header row above its group
+    i = 0
+    while i < len(rows):
+        iid = rows[i].get("InstanceId", "")
+        j = i
+        while j < len(rows) and rows[j].get("InstanceId", "") == iid:
+            j += 1
+        first = rows[i]
+        header = {c: "" for c in cols}
+        header.update({k: first.get(k, "") for k in ("Account", "Region", "InstanceId", "InstanceName")
+                       if k in header})
+        name = first.get("InstanceName") or ""
+        header[label_col] = f"{name + ' (' + iid + ')' if name else iid} - {j - i} {unit}"
+        ws.append([_cell(header.get(c, "")) for c in cols])
+        hr = ws.max_row
+        for c in range(1, len(cols) + 1):
+            ws.cell(row=hr, column=c).font, ws.cell(row=hr, column=c).fill = bold, fill
+        for r in rows[i:j]:
+            ws.append([_cell(r.get(c, "")) for c in cols])
+        if j > i:
+            ws.row_dimensions.group(hr + 1, ws.max_row, outline_level=1, hidden=collapsed)
+            if collapsed:
+                ws.row_dimensions[hr].collapsed = True
+        i = j
 
 
 def internal_link(cell, sheet: str, row: int = 1) -> None:
@@ -476,6 +518,11 @@ def split_inventory(res: ScanResult) -> tuple[ScanResult, list]:
     """Inventory view of the scan (security sheets removed) and the security collectors that ran."""
     from dataclasses import replace
     inv_cols = [c for c in res.collectors if c.key not in SECURITY_SHEETS]
+    # Installed software sits right after the instances it belongs to (sheets, Summary table, CSVs)
+    keys = [c.key for c in inv_cols]
+    if "software_inventory" in keys and "ec2_instances" in keys:
+        sw = inv_cols.pop(keys.index("software_inventory"))
+        inv_cols.insert([c.key for c in inv_cols].index("ec2_instances") + 1, sw)
     sec_cols = [c for c in res.collectors if c.key in SECURITY_SHEETS]
     rows = {k: v for k, v in res.rows.items() if k not in SECURITY_SHEETS}
     if "software_inventory" in rows:

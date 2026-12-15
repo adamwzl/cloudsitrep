@@ -31,6 +31,8 @@ cloudcensus policy > cloudcensus-readonly.json   # least-privilege IAM policy fo
 
 `python -m cloudcensus ...` works without installing.
 
+Each scan writes **one zip** to the output folder, `<name> - AWS Reports - <Mon YYYY>.zip`, with separate folders: `Asset Inventory/` (inventory workbook, FedRAMP IIW, CSV/JSON), `Security Evidence/` (NIST 800-53 workbook) and, only if something couldn't be read, `Scan Errors/`. Use `--no-zip` to get the separate files instead.
+
 | Option | Meaning |
 |---|---|
 | `-p/--profile` | AWS profile (defaults to `AWS_PROFILE` / default credential chain, so SSO, env vars and instance roles all work) |
@@ -43,6 +45,7 @@ cloudcensus policy > cloudcensus-readonly.json   # least-privilege IAM policy fo
 | `--fips / --no-fips` | Force FIPS endpoints on/off. **Default: on in GovCloud, off elsewhere**. With FIPS on there is never a fallback to a non-FIPS endpoint |
 | `--iiw-template PATH` | Fill your copy of the official FedRAMP Integrated Inventory Workbook template |
 | `--no-iiw`, `--no-evidence` | Skip the IIW / NIST 800-53 evidence workbooks (both written by default) |
+| `--no-zip` | Leave the reports as separate files instead of one zip |
 | `--audit-log PATH` | Append a JSON audit record of the run (`run.sh` always does, to `~/cloudcensus-output/audit.log`) |
 
 ## What it collects

@@ -6,14 +6,13 @@
 #   ./run.sh -r us-gov-west-1 -s iam,security     any `cloudcensus scan` options
 #   ./run.sh list | policy | verify | help
 #
-# Results go to ~/cloudcensus-output/<timestamp>/ and are zipped to
-# ~/cloudcensus-output/"<Friendly name> - AWS Asset Inventory - <Mon YYYY>.zip" for download.
+# Every run produces ONE download, ~/cloudcensus-output/"<Friendly name> - AWS Reports - <Mon YYYY>.zip",
+# with Asset Inventory/, Security Evidence/ and (if needed) Scan Errors/ folders. The packaging is
+# done by CloudCensus itself, so the pip-installed `cloudcensus scan` produces the same zip.
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 OUT_ROOT="${CLOUDCENSUS_OUTPUT_ROOT:-$HOME/cloudcensus-output}"
-STAMP="$(date -u +%Y%m%dT%H%M%SZ)"
-RUN_DIR="$OUT_ROOT/$STAMP"
 
 # Reports describe your whole account: keep every file this script writes private to you.
 umask 077
@@ -108,65 +107,20 @@ sys.argv = ["cloudcensus"] + sys.argv[2:]
 sys.exit(main())'
 cc() { "$PY" -E -B -c "$LAUNCH" "$SEARCH" "$@"; }
 
-# Everything a run exports goes into ONE zip, sorted into folders so the security results stay
-# separate from the asset inventory (share or withhold each independently):
-#   Asset Inventory/    inventory workbook, Integrated Inventory Workbook, CSVs, JSON
-#   Security Evidence/  NIST 800-53 Security Evidence workbook
-#   Scan Errors/        only when something could not be read
-package_results() {
-  if [ -d "$RUN_DIR" ] && [ -n "$(ls -A "$RUN_DIR" 2>/dev/null)" ]; then
-    local zipf
-    zipf="$("$PY" -I - "$RUN_DIR" "$OUT_ROOT" "$STAMP" <<'PYZIP'
-import os, sys, zipfile
-run_dir, out_root, stamp = sys.argv[1:4]
-names = sorted(os.listdir(run_dir))
-
-def folder(name):
-    if " - Scan Errors" in name:
-        return "Scan Errors"
-    if "NIST 800-53 Security Evidence" in name:
-        return "Security Evidence"
-    return "Asset Inventory"
-
-# Zip name follows the inventory report: "<name> - AWS Asset Inventory - Dec 2026.xlsx"
-# -> "<name> - AWS Reports - Dec 2026.zip" (shortest inventory workbook name = the main report).
-reports = [n for n in names if n.endswith(".xlsx") and folder(n) == "Asset Inventory"]
-stem = min(reports, key=len)[:-5] if reports else "AWS Reports " + stamp
-stem = stem.replace("AWS Asset Inventory", "AWS Reports", 1)
-dest = os.path.join(out_root, stem + ".zip")
-n = 2
-while os.path.exists(dest):
-    dest = os.path.join(out_root, "%s (%d).zip" % (stem, n))
-    n += 1
-with zipfile.ZipFile(dest, "w", zipfile.ZIP_DEFLATED) as z:
-    for d, _, files in os.walk(run_dir):
-        for f in sorted(files):
-            full = os.path.join(d, f)
-            rel = os.path.relpath(full, run_dir)
-            top = rel.split(os.sep)[0]
-            z.write(full, os.path.join(folder(top), rel))
-print(dest)
-PYZIP
-)"
-    echo
-    echo "============================================================"
-    echo " Download:   $zipf"
-    echo
-    (cd / && "$PY" -I -c 'import sys, zipfile
-tops = {}
-for n in zipfile.ZipFile(sys.argv[1]).namelist():
-    parts = n.split("/")
-    tops.setdefault(parts[0], set()).add(parts[1])
-for t in ("Asset Inventory", "Security Evidence", "Scan Errors"):
-    for item in sorted(tops.get(t, ())):
-        print("   %-19s %s" % (t + "/", item))' "$zipf")
-    echo
-    echo " Audit log:  $OUT_ROOT/audit.log"
-    echo
-    echo " CloudShell: Actions -> Download file -> paste the full path"
-    echo " (the name contains spaces - copy everything after 'Download:')"
-    echo "============================================================"
-  fi
+# Print where the run's single download is (CloudCensus writes its path to RESULT_FILE).
+show_result() {
+  local zipf=""
+  [ -s "$RESULT_FILE" ] && zipf="$(cat "$RESULT_FILE")"
+  rm -f "$RESULT_FILE"
+  [ -n "$zipf" ] || return 0
+  echo
+  echo "============================================================"
+  echo " Download:   $zipf"
+  echo " Audit log:  $OUT_ROOT/audit.log"
+  echo
+  echo " CloudShell: Actions -> Download file -> paste the full path"
+  echo " (the name contains spaces - copy everything after 'Download:')"
+  echo "============================================================"
 }
 
 if [ "${1:-}" = "verify" ]; then verify_bundle 1; exit $?; fi
@@ -179,17 +133,20 @@ case "${1:-}" in
   list)    cc list; exit 0 ;;
   policy)  cc policy "${@:2}"; exit 0 ;;
   menu)
-    mkdir -p "$RUN_DIR"
-    CLOUDCENSUS_OUTPUT="$RUN_DIR" CLOUDCENSUS_AUDIT_LOG="$OUT_ROOT/audit.log" cc menu || rc=$?
-    package_results; exit "${rc:-0}" ;;
+    mkdir -p "$OUT_ROOT"
+    RESULT_FILE="$(mktemp "$OUT_ROOT/.result.XXXXXX")"
+    CLOUDCENSUS_OUTPUT="$OUT_ROOT" CLOUDCENSUS_AUDIT_LOG="$OUT_ROOT/audit.log" \
+      CLOUDCENSUS_RESULT_FILE="$RESULT_FILE" cc menu || rc=$?
+    show_result; exit "${rc:-0}" ;;
   *)
-    mkdir -p "$RUN_DIR"
+    mkdir -p "$OUT_ROOT"
+    RESULT_FILE="$(mktemp "$OUT_ROOT/.result.XXXXXX")"
     if [ "$#" -eq 0 ]; then
       set -- -f xlsx,csv            # default: everything, all enabled regions
     fi
     has_fmt=0; for a in "$@"; do case "$a" in -f|--format|--format=*) has_fmt=1;; esac; done
     [ "$has_fmt" -eq 1 ] || set -- "$@" -f xlsx,csv
     rc=0
-    cc scan -o "$RUN_DIR" --audit-log "$OUT_ROOT/audit.log" "$@" || rc=$?
-    package_results; exit "$rc" ;;
+    CLOUDCENSUS_RESULT_FILE="$RESULT_FILE" cc scan -o "$OUT_ROOT" --audit-log "$OUT_ROOT/audit.log" "$@" || rc=$?
+    show_result; exit "$rc" ;;
 esac
