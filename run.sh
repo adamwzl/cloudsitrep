@@ -108,67 +108,63 @@ sys.argv = ["cloudcensus"] + sys.argv[2:]
 sys.exit(main())'
 cc() { "$PY" -E -B -c "$LAUNCH" "$SEARCH" "$@"; }
 
-# Files that must NOT go into the asset-inventory zip; each is offered as its own download.
-SEPARATE_ERRORS=" - Scan Errors"
-SEPARATE_SECURITY="NIST 800-53 Security Evidence"
-
-# Copy a file from the run folder to the output root under a unique name; print the new path.
-publish_separate() {
-  local name="$1" dest n=2
-  dest="$OUT_ROOT/$name"
-  while [ -e "$dest" ]; do dest="$OUT_ROOT/${name%.*} ($n).${name##*.}"; n=$((n + 1)); done
-  cp "$RUN_DIR/$name" "$dest"
-  printf '%s' "$dest"
-}
-
+# Everything a run exports goes into ONE zip, sorted into folders so the security results stay
+# separate from the asset inventory (share or withhold each independently):
+#   Asset Inventory/    inventory workbook, Integrated Inventory Workbook, CSVs, JSON
+#   Security Evidence/  NIST 800-53 Security Evidence workbook
+#   Scan Errors/        only when something could not be read
 package_results() {
   if [ -d "$RUN_DIR" ] && [ -n "$(ls -A "$RUN_DIR" 2>/dev/null)" ]; then
-    # Asset inventory zip: inventory report + IIW + CSVs, named after the report, e.g.
-    # "<System name> - AWS Asset Inventory - Dec 2026.zip". Security evidence and scan errors are
-    # never inside it - each is its own file.
-    local best="" errfile="" secfile="" f stem
-    for f in "$RUN_DIR"/*.xlsx "$RUN_DIR"/*.json; do
-      [ -e "$f" ] || continue
-      f="$(basename "$f")"
-      case "$f" in
-        *"$SEPARATE_ERRORS"*) errfile="$f" ;;
-        *"$SEPARATE_SECURITY"*) secfile="$f" ;;
-        # the inventory report has the shortest name (the IIW adds a suffix)
-        *) if [ -z "$best" ] || [ "${#f}" -lt "${#best}" ]; then best="$f"; fi ;;
-      esac
-    done
-    stem="${best%.*}"
-    [ -n "$stem" ] || stem="AWS Asset Inventory $STAMP"
-    local zipf="$OUT_ROOT/$stem.zip" n=2
-    while [ -e "$zipf" ]; do zipf="$OUT_ROOT/$stem ($n).zip"; n=$((n + 1)); done
-    "$PY" -I - "$zipf" "$RUN_DIR" "$SEPARATE_ERRORS" "$SEPARATE_SECURITY" <<'PYZIP'
+    local zipf
+    zipf="$("$PY" -I - "$RUN_DIR" "$OUT_ROOT" "$STAMP" <<'PYZIP'
 import os, sys, zipfile
-dest, root, skip = sys.argv[1], sys.argv[2], sys.argv[3:]
+run_dir, out_root, stamp = sys.argv[1:4]
+names = sorted(os.listdir(run_dir))
+
+def folder(name):
+    if " - Scan Errors" in name:
+        return "Scan Errors"
+    if "NIST 800-53 Security Evidence" in name:
+        return "Security Evidence"
+    return "Asset Inventory"
+
+# Zip name follows the inventory report: "<name> - AWS Asset Inventory - Dec 2026.xlsx"
+# -> "<name> - AWS Reports - Dec 2026.zip" (shortest inventory workbook name = the main report).
+reports = [n for n in names if n.endswith(".xlsx") and folder(n) == "Asset Inventory"]
+stem = min(reports, key=len)[:-5] if reports else "AWS Reports " + stamp
+stem = stem.replace("AWS Asset Inventory", "AWS Reports", 1)
+dest = os.path.join(out_root, stem + ".zip")
+n = 2
+while os.path.exists(dest):
+    dest = os.path.join(out_root, "%s (%d).zip" % (stem, n))
+    n += 1
 with zipfile.ZipFile(dest, "w", zipfile.ZIP_DEFLATED) as z:
-    for d, _, files in os.walk(root):
+    for d, _, files in os.walk(run_dir):
         for f in sorted(files):
-            if any(s in f for s in skip):
-                continue
             full = os.path.join(d, f)
-            z.write(full, os.path.relpath(full, root))
+            rel = os.path.relpath(full, run_dir)
+            top = rel.split(os.sep)[0]
+            z.write(full, os.path.join(folder(top), rel))
+print(dest)
 PYZIP
-    local seccopy="" errcopy=""
-    [ -z "$secfile" ] || seccopy="$(publish_separate "$secfile")"
-    [ -z "$errfile" ] || errcopy="$(publish_separate "$errfile")"
+)"
     echo
     echo "============================================================"
-    echo " Asset inventory:    $zipf"
-    if [ -n "$seccopy" ]; then
-      echo " Security evidence:  $seccopy"
-    fi
-    if [ -n "$errcopy" ]; then
-      echo " Scan errors:        $errcopy"
-      echo "                     (some resources could not be read)"
-    fi
-    echo " Audit log:          $OUT_ROOT/audit.log"
+    echo " Download:   $zipf"
+    echo
+    (cd / && "$PY" -I -c 'import sys, zipfile
+tops = {}
+for n in zipfile.ZipFile(sys.argv[1]).namelist():
+    parts = n.split("/")
+    tops.setdefault(parts[0], set()).add(parts[1])
+for t in ("Asset Inventory", "Security Evidence", "Scan Errors"):
+    for item in sorted(tops.get(t, ())):
+        print("   %-19s %s" % (t + "/", item))' "$zipf")
+    echo
+    echo " Audit log:  $OUT_ROOT/audit.log"
     echo
     echo " CloudShell: Actions -> Download file -> paste the full path"
-    echo " (names contain spaces - copy everything after the label)"
+    echo " (the name contains spaces - copy everything after 'Download:')"
     echo "============================================================"
   fi
 }

@@ -30,21 +30,21 @@ Groups for `-s`: `core`, `iam`, `security`, `stack`. Formats for `-f`: `xlsx`, `
 
 ## 3. Download the results
 
-When the run finishes it prints something like:
+When the run finishes it prints one path, for example:
 
 ```
- Download this:  /home/cloudshell-user/cloudcensus-output/<System name> - AWS Asset Inventory - Dec 2026.zip
+ Download:   /home/cloudshell-user/cloudcensus-output/<System name> - AWS Reports - Dec 2026.zip
 ```
 
-Go to **Actions -> Download file**, paste that path, and download it. Up to three downloads are printed, each a separate file:
+Go to **Actions -> Download file**, paste that path (it contains spaces; copy everything after "Download:"), and download it. That one zip holds every export, in separate folders:
 
-| Line | File | Contains |
+| Folder | File(s) | Contains |
 |---|---|---|
-| **Asset inventory** | `<name> - AWS Asset Inventory - <Mon YYYY>.zip` | The inventory workbook (Summary, OS Summary, **Software Summary**, one sheet per resource type, including **Software Inventory**; click an instance's package count on the EC2 sheet to jump to its software), the **FedRAMP Integrated Inventory Workbook**, and a folder of CSVs |
-| **Security evidence** | `<name> - NIST 800-53 Security Evidence - <Mon YYYY>.xlsx` | Security findings mapped to NIST 800-53 controls, plus the security-configuration sheets: **Patch Compliance**, **Patch Details**, Security Group Rules, CloudTrail, AWS Config, GuardDuty, Security Hub, KMS keys. Never inside the inventory zip. |
-| **Scan errors** | `... - Scan Errors.xlsx` | Only if something could not be read |
+| `Asset Inventory/` | `<name> - AWS Asset Inventory - <Mon YYYY>.xlsx`, `... - Integrated Inventory Workbook.xlsx`, `... CSV/` | The inventory workbook (Summary, OS Summary, **Software Summary**, one sheet per resource type, including **Software Inventory**; click an instance's package count on the EC2 sheet to jump to its software), the **FedRAMP Integrated Inventory Workbook**, and a folder of CSVs |
+| `Security Evidence/` | `<name> - NIST 800-53 Security Evidence - <Mon YYYY>.xlsx` | Security findings mapped to NIST 800-53 controls, plus the security-configuration sheets: **Patch Compliance**, **Patch Details**, Security Group Rules, CloudTrail, AWS Config, GuardDuty, Security Hub, KMS keys |
+| `Scan Errors/` | `... - Scan Errors.xlsx` | Only present if something could not be read |
 
-Download each one the same way.
+The folders keep the security results apart from the inventory, so you can share the `Asset Inventory` folder without the security findings.
 
 ## Notes
 

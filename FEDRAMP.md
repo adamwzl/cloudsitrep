@@ -22,7 +22,7 @@ What makes that straightforward:
 |---|---|
 | `<name> - AWS Asset Inventory - <Mon YYYY>.xlsx` | CM-8 component inventory, **including installed software per instance** (Software Inventory / Software Summary, from SSM Inventory); supporting evidence for CA-7 continuous monitoring |
 | `... - Integrated Inventory Workbook.xlsx` | **SSP Appendix M (IIW)**, and the monthly ConMon inventory. Use `--iiw-template <path>` to fill your copy of the official FedRAMP template. |
-| `<name> - NIST 800-53 Security Evidence - <Mon YYYY>.xlsx` | Automated configuration evidence mapped to 22 Rev. 5 controls; findings can feed POA&M items. Also holds the security-configuration sheets (Patch Compliance, Patch Details, Security Group Rules, CloudTrail, AWS Config, GuardDuty, Security Hub, KMS). **Delivered separately from the inventory**, never inside the inventory zip. |
+| `<name> - NIST 800-53 Security Evidence - <Mon YYYY>.xlsx` | Automated configuration evidence mapped to 22 Rev. 5 controls; findings can feed POA&M items. Also holds the security-configuration sheets (Patch Compliance, Patch Details, Security Group Rules, CloudTrail, AWS Config, GuardDuty, Security Hub, KMS). Kept in its own `Security Evidence/` folder of the run's download, separate from the `Asset Inventory/` folder. |
 | `... - Scan Errors.xlsx` | Shows the inventory's completeness: anything that couldn't be read |
 | `audit.log` | AU-2/AU-3 record of the scan activity |
 
@@ -39,7 +39,7 @@ What makes that straightforward:
 
 ## Suggested SSP language (CM-8, adapt to your system)
 
-> The system component inventory is produced monthly, and on demand, by CloudCensus v0.3, a read-only inventory tool executed from AWS CloudShell within the <System> authorization boundary in AWS GovCloud (US). It enumerates EC2, EBS, VPC, ELB, RDS, S3, IAM, CloudTrail, AWS Config, GuardDuty, Security Hub, KMS, OpenSearch, EKS, Lambda, Route 53 and ACM resources in all in-scope regions using FIPS 140 validated endpoints, under an IAM role limited to read-only actions. Output is delivered as the FedRAMP Integrated Inventory Workbook (Appendix M). Tool integrity is verified against a SHA-256 manifest before each execution, and each run is recorded in an audit log and in AWS CloudTrail.
+> The system component inventory is produced monthly, and on demand, by CloudCensus v0.3.1, a read-only inventory tool executed from AWS CloudShell within the <System> authorization boundary in AWS GovCloud (US). It enumerates EC2, EBS, VPC, ELB, RDS, S3, IAM, CloudTrail, AWS Config, GuardDuty, Security Hub, KMS, OpenSearch, EKS, Lambda, Route 53 and ACM resources in all in-scope regions using FIPS 140 validated endpoints, under an IAM role limited to read-only actions. Output is delivered as the FedRAMP Integrated Inventory Workbook (Appendix M). Tool integrity is verified against a SHA-256 manifest before each execution, and each run is recorded in an audit log and in AWS CloudTrail.
 
 ## Your responsibilities (customer side)
 
