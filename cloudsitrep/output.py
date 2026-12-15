@@ -1,6 +1,8 @@
 """Write scan results as an Excel workbook, CSV files, or JSON."""
 from __future__ import annotations
 
+import os
+
 import csv
 import json
 import re
@@ -84,8 +86,13 @@ def report_title(res: ScanResult, account_name: str = "") -> str:
 
 def _status_text(res: ScanResult) -> str:
     from .runner import scan_status
+    from .runner import policy_blocked_regions
     st = scan_status(res)
-    return st if st == "Complete" else f"{st} - some data could not be read (see the Scan Errors workbook)"
+    text = st if st == "Complete" else f"{st} - some data could not be read (see the Scan Errors workbook)"
+    blocked = policy_blocked_regions(res)
+    if blocked:
+        text += f"; {len(blocked)} region(s) denied by organization policy (SCP), not scanned: {', '.join(blocked)}"
+    return text
 
 
 def caller_name(arn: str) -> str:
@@ -143,10 +150,11 @@ def _rewrite_app_props(path: Path) -> None:
 # Workbook sections: tabs are ordered and coloured by section so related sheets sit together.
 # (name, tab colour, report sheets that lead the section, collector keys in reading order)
 SECTIONS = [
-    ("Overview", "1F3864", ["Briefing", "Summary", "Operations Checks", "Changes"], []),
+    ("Overview", "1F3864", ["Briefing", "Summary", "Fix First", "Operations Checks", "Fix Commands", "Changes"], []),
     ("Systems Manager", "00A3A3", [], ["ssm_managed_nodes", "__SSM Not Managed"]),
     ("Patching", "7030A0", ["Patch Dashboard"],
-     ["patch_compliance", "__Missing Patches", "patch_details", "patch_baselines", "patch_schedules"]),
+     ["patch_compliance", "__Missing Patches", "__Patch Coverage", "patch_details", "patch_baselines",
+      "patch_schedules", "image_age"]),
     ("Compute", "2E75B6", ["OS Summary", "Software Summary"],
      ["ec2_instances", "software_inventory", "autoscaling_groups", "lambda_functions", "ecs_clusters",
       "ecr_repositories", "eks_clusters"]),
@@ -182,7 +190,9 @@ SECTION_NOTES = {
 SHEET_NOTES = {
     "Briefing": "One-page sitrep: bottom line, key figures against the last run, top actions, this guide.",
     "Summary": "Run details and resource counts per service, region and account.",
-    "Operations Checks": "Every finding with severity, the resource it applies to and the suggested action.",
+    "Fix First": "Instances to fix first, ranked: exploited CVEs x internet exposure x patch age, with why.",
+    "Fix Commands": "Ready-to-run AWS CLI fixes per check, batched per account and region (never run by CloudSitrep).",
+    "Operations Checks": "Every finding: severity, resource, suggested action, due date, fix command and finding ID.",
     "Changes": "What changed since the last sitrep: new and resolved findings, patch status changes.",
     "ssm_managed_nodes": "Servers registered with SSM, problems first: health, last check-in, agent version.",
     "SSM Not Managed": "EC2 instances SSM doesn't know about, with the likely cause and the fix.",
@@ -192,6 +202,8 @@ SHEET_NOTES = {
     "patch_details": "Each instance's patches, grouped per instance (+/- to expand).",
     "patch_baselines": "Patch baselines in use: approval rules, default per OS, patch groups.",
     "patch_schedules": "When patching runs: maintenance windows and State Manager associations.",
+    "image_age": "Patching at the source: age and deprecation of the AMI behind each Auto Scaling group and template.",
+    "Patch Coverage": "Per instance: which schedule patches it, next scan and install, reboot - and gaps.",
     "OS Summary": "Instance count per operating system and version.",
     "Software Summary": "Installed software across the fleet, with instance counts.",
     "ec2_instances": "Every EC2 instance: state, type, OS, IPs, profile, tags.",
@@ -498,6 +510,26 @@ def write_xlsx(res: ScanResult, path: Path, account_name: str = "", ops=None) ->
                 filter_all(sh)
             autosize(sh, mp, cols)
 
+    # Patch schedule coverage: what patches each instance, when, and the gaps
+    if "patch_schedules" in res.rows and "ec2_instances" in res.rows:
+        from .schedule import coverage_rows
+        cov = coverage_rows(res)
+        sh = wb.create_sheet("Patch Coverage")
+        cols = ["Coverage", "Gap", "InstanceId", "Name", "Account", "Region", "State", "PatchStatus",
+                "MissingCount", "NextInstall", "NextScan", "Reboots", "Schedules"]
+        start_table(sh, cols)
+        for r in cov:
+            sh.append([_cell(r[c]) for c in cols])
+        if not cov:
+            sh.append(("", "", "No EC2 instances in this scan"))
+        style_header(sh, len(cols))
+        if cov:
+            filter_all(sh)
+        autosize(sh, cov, cols)
+        _colour_column(sh, "Coverage", PatternFill, {"Not scheduled": "F8CBAD", "Scan only": "FFE699",
+                                                     "Schedule disabled": "F8CBAD", "Installs": "C6EFCE",
+                                                     "Unknown (schedule data unreadable)": "EDEDED"})
+
     # Systems Manager: EC2 instances SSM doesn't manage, with the likely cause and the fix
     if "ssm_managed_nodes" in res.rows:
         from .ssm import unmanaged_rows
@@ -593,9 +625,57 @@ def write_xlsx(res: ScanResult, path: Path, account_name: str = "", ops=None) ->
     if "ssm_managed_nodes" in sheet_for:
         _colour_column(wb[sheet_for["ssm_managed_nodes"]], "Health", PatternFill,
                        {"Offline - agent not checking in": "F8CBAD", "Agent out of date": "FFE699", "Healthy": "C6EFCE"})
+    if "image_age" in sheet_for:
+        _colour_column(wb[sheet_for["image_age"]], "Status", PatternFill,
+                       {"Deprecated": "F8CBAD", "Stale": "FFE699", "OK": "C6EFCE", "Unknown": "EDEDED"})
     if "SSM Not Managed" in wb.sheetnames:
         _colour_column(wb["SSM Not Managed"], "Status", PatternFill,
                        {"Not managed": "F8CBAD", "Unknown (SSM data unreadable)": "EDEDED"})
+    if ops is not None and "patch_compliance" in res.rows:
+        from .fixfirst import POINTS, fix_first_rows
+        ff = res.extras["fix_first"] = fix_first_rows(res)
+        sh = wb.create_sheet("Fix First")
+        cols = ["Rank", "Score", "InstanceId", "Name", "Account", "Region", "OS", "PatchStatus",
+                "KnownExploitedCVEs", "CriticalSecurityMissing", "OldestMissingDays", "Exposure", "Why"]
+        start_table(sh, cols)
+        for r in ff:
+            sh.append([_cell(r[c]) for c in cols])
+        from .fixfirst import unranked_note
+        if not ff:
+            sh.append(("", "", "Nothing to rank" if unranked_note(res) else "Nothing to patch on running instances"))
+        if unranked_note(res):
+            sh.append(("", "", unranked_note(res)))
+            sh.cell(row=sh.max_row, column=3).font = Font(bold=True, color="C00000")
+        style_header(sh, len(cols))
+        if ff:
+            filter_all(sh)
+        autosize(sh, ff, cols)
+        sh.append(())
+        sh.append(("", "", "Score: " + ", ".join(f"{k.replace('_', ' ')} +{v}" for k, v in POINTS.items())
+                   + ". Every point is listed in Why."))
+        sh.cell(row=sh.max_row, column=3).font = Font(italic=True, color="666666")
+    if ops is not None and ops[0]:
+        from .tickets import fix_command_rows
+        fixes = fix_command_rows(ops[0])
+        sh = wb.create_sheet("Fix Commands")
+        cols = ["Severity", "Due", "Check", "Account", "Region", "Resources", "Command", "ResourceIds", "FindingIds"]
+        start_table(sh, cols)
+        for r in fixes:
+            sh.append([_cell(r[c]) for c in cols])
+        if not fixes:
+            sh.append(("", "", "No finding has a one-line CLI fix"))
+        style_header(sh, len(cols))
+        if fixes:
+            filter_all(sh)
+        autosize(sh, fixes, cols)
+        sh.column_dimensions[get_column_letter(cols.index("Command") + 1)].width = 90
+        for row in sh.iter_rows(min_row=DATA_HEADER_ROW + 1, min_col=cols.index("Command") + 1,
+                                max_col=cols.index("Command") + 1):
+            row[0].alignment = Alignment(wrap_text=True, vertical="top")
+        sh.append(())
+        sh.append(("", "", "CloudSitrep never runs these. Review each command, run it with an operator role, "
+                           "then re-run the sitrep to confirm. Also saved as '... - Fix Commands.txt'."))
+        sh.cell(row=sh.max_row, column=3).font = Font(italic=True, color="666666")
     if ops is not None:
         write_briefing(wb.create_sheet("Briefing", 0), res, ops, account_name, Font, head_font, head_fill, link_font)
     if res.extras.get("changes") is not None:
@@ -697,6 +777,12 @@ def sheet_counts(res: ScanResult, sheet_for: dict) -> dict:
     if "ssm_managed_nodes" in sheet_for:
         from .ssm import unmanaged_rows
         counts["SSM Not Managed"] = len(unmanaged_rows(res))
+    if "patch_schedules" in res.rows and "ec2_instances" in res.rows:
+        from .schedule import coverage_rows
+        counts["Patch Coverage"] = len(coverage_rows(res))
+    if "patch_compliance" in res.rows:
+        from .fixfirst import fix_first_rows
+        counts["Fix First"] = len(fix_first_rows(res))
     return counts
 
 
@@ -723,6 +809,7 @@ FIGURE_SHEETS = {
     "Instances missing known-exploited fixes (CISA KEV)": ["Missing Patches", "Patch Compliance"],
     "Instances with overdue patches": ["Patch Compliance"],
     "Instances not managed by SSM": ["SSM Not Managed", "Patch Compliance"],
+    "Instances missing patches that no schedule installs": ["Patch Coverage"],
     "High findings": ["Operations Checks"], "Medium findings": ["Operations Checks"],
     "Low findings": ["Operations Checks"], "Patch compliance trend": ["Changes", "Patch Dashboard"],
 }
@@ -824,6 +911,8 @@ def add_navigation(wb, res: ScanResult, link_font) -> None:
                 if isinstance(v, str) and v.startswith("i-"):
                     rows.setdefault(v, r)
         for title, header in (("Patch Compliance", "InstanceId"), ("SSM Managed", "InstanceId"),
+                              ("Fix First", "InstanceId"),
+                              ("Patch Coverage", "InstanceId"),
                               ("SSM Not Managed", "InstanceId"), ("Operations Checks", "Resource")):
             if title not in names or not rows:
                 continue
@@ -986,7 +1075,9 @@ def write_errors_xlsx(res: ScanResult, path: Path, account_name: str = "") -> Pa
         ("Account", res.account + (f" ({account_name})" if account_name else "")),
         ("Date (UTC)", res.started.astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")),
         ("Errors", real),
-        ("Not enabled / not available", len(res.errors) - real),
+        ("Regions denied by organization policy (SCP)",
+         ", ".join(sorted({e["Region"] for e in res.errors if e["Severity"] == "policy"})) or "none"),
+        ("Not enabled / not available", sum(e["Severity"] == "info" for e in res.errors)),
     ):
         ws.append((label, value))
         ws.cell(row=ws.max_row, column=1).font = font(bold=True)
@@ -1031,6 +1122,12 @@ def write_csv(res: ScanResult, directory: Path, ops=None) -> Path:
     if "ssm_managed_nodes" in res.rows:
         from .ssm import managed_rows, unmanaged_rows
         extra.append(("SSM Not Managed", unmanaged_rows(res)))
+    if "patch_schedules" in res.rows and "ec2_instances" in res.rows:
+        from .schedule import coverage_rows
+        extra.append(("Patch Coverage", coverage_rows(res)))
+    if "patch_compliance" in res.rows:
+        from .fixfirst import fix_first_rows
+        extra.insert(0, ("Fix First", fix_first_rows(res)))
     for col in res.collectors:
         rows = res.rows.get(col.key, [])
         if col.key == "patch_compliance":
@@ -1092,6 +1189,13 @@ def write_json(res: ScanResult, path: Path, ops=None) -> Path:
         from .ssm import coverage, managed_rows, unmanaged_rows
         doc["ssm"] = {"managed": managed_rows(res), "not_managed": unmanaged_rows(res), "summary": coverage(res)}
         doc["resources"]["ssm_managed_nodes"] = doc["ssm"]["managed"]
+    if "patch_compliance" in res.rows:
+        from .fixfirst import fix_first_rows
+        doc["fix_first"] = fix_first_rows(res)
+    if "patch_schedules" in res.rows and "ec2_instances" in res.rows:
+        from .schedule import coverage_rows, coverage_summary
+        cov = coverage_rows(res)
+        doc["patch_coverage"] = {"instances": cov, "summary": coverage_summary(cov)}
     if ops is not None:
         from .opschecks import check_rows, finding_rows
         doc["operations_checks"] = {"findings": finding_rows(ops[0]), "checks": check_rows(ops[1])}
@@ -1190,9 +1294,11 @@ def write_patch_dashboard(sh, res: ScanResult, Font, head_font, head_fill, link_
 
     header("Key figures", "Value")
     pct = "n/a (nothing scanned)" if d["compliance_pct"] is None else f"{d['compliance_pct']}% of {d['scanned']} scanned"
-    for label, value in (("Compliance rate", pct), ("Critical patches missing", d["critical"]),
+    for label, value in (("Compliance rate (AWS definition: reboot-pending and rejected count as non-compliant)", pct),
+                         ("Critical patches missing", d["critical"]),
                          ("Security patches missing", d["security"]), ("All missing patches", d["missing"]),
                          ("Failed patch installs", d["failed"]), ("Instances needing a reboot", d["reboot"]),
+                         ("Instances with a rejected patch installed", d["rejected"]),
                          (f"Scans older than {SCAN_STALE_DAYS} days", d["stale"]),
                          ("SSM agent offline", d["agent_offline"]),
                          ("Missing patches that fix known-exploited CVEs (CISA KEV)", d["kev_patches"]),
@@ -1264,8 +1370,10 @@ def write_all(res: ScanResult, out_dir: Path, formats: list[str], account_name: 
     if "patch_compliance" in res.rows:
         from .patching import status_rows
         status = status_rows(res)
-    res.extras["changes"] = history.changes(res, ops[0], status, summary)
+    res.extras["changes"] = history.changes(res, ops[0], status, summary, checks=ops[1])
     res.extras["trend"] = history.trend(res)
+    from .tickets import enrich_findings
+    enrich_findings(res, ops[0])       # finding IDs, first seen, due dates, fix commands
     inv = split_inventory(res)
     written = []
     for fmt in formats:
@@ -1277,10 +1385,36 @@ def write_all(res: ScanResult, out_dir: Path, formats: list[str], account_name: 
             written.append(write_json(inv, _unique(out_dir / f"{base}.json"), ops))
         else:
             raise ValueError(f"unknown format {fmt!r}; choose from {', '.join(FORMATS)}")
+    if ops[0]:
+        from .tickets import fix_command_rows, write_fix_commands_txt, write_ticket_csvs
+        fixes = fix_command_rows(ops[0])
+        if fixes:
+            written.append(write_fix_commands_txt(fixes, _unique(out_dir / f"{base} - Fix Commands.txt"),
+                                                  report_title(res, account_name) + " - Fix Commands"))
+        tdir = _unique(out_dir / f"{base} Tickets")
+        write_ticket_csvs(res, ops[0], tdir, base)
+        written.append(tdir)
     if res.errors:  # kept out of the report itself; written as its own workbook
         written.append(write_errors_xlsx(res, _unique(out_dir / f"{base} - Scan Errors.xlsx"), account_name))
     history.save(res, ops[0], status, summary)   # only after the reports were written
+    for p in written:
+        owner_only(p)
     return written
+
+
+def owner_only(path: Path) -> None:
+    """Reports describe the environment: owner read/write only (folders 700, files 600), however
+    CloudSitrep was started (zip, run.sh, pip install, --no-zip)."""
+    path = Path(path)
+    try:
+        if path.is_dir():
+            os.chmod(path, 0o700)
+            for f in path.rglob("*"):
+                os.chmod(f, 0o700 if f.is_dir() else 0o600)
+        elif path.exists():
+            os.chmod(path, 0o600)
+    except OSError:
+        pass   # e.g. a filesystem without POSIX permissions
 
 
 def sitrep_summary(res: ScanResult, ops) -> dict:
@@ -1297,6 +1431,9 @@ def sitrep_summary(res: ScanResult, ops) -> dict:
         out.update({"in_scope": d["in_scope"], "compliance_pct": d["compliance_pct"], "critical": d["critical"],
                     "kev_instances": d["kev_instances"], "overdue_instances": d["overdue_instances"],
                     "not_managed": dict(d["status"])["Not managed (no SSM agent)"]})
+    if "patch_schedules" in res.rows and "ec2_instances" in res.rows:
+        from .schedule import coverage_rows, coverage_summary
+        out["unscheduled_gap"] = coverage_summary(coverage_rows(res))["gap"]
     return out
 
 
@@ -1304,7 +1441,9 @@ BRIEFING_ROWS = (
     ("status", "Scan status"), ("accounts", "Accounts"), ("in_scope", "Instances in patch scope"),
     ("compliance_pct", "Patch compliance (% of scanned)"), ("critical", "Critical patches missing"),
     ("kev_instances", "Instances missing known-exploited fixes (CISA KEV)"),
-    ("overdue_instances", "Instances with overdue patches"), ("not_managed", "Instances not managed by SSM"),
+    ("overdue_instances", "Instances with overdue patches"),
+    ("unscheduled_gap", "Instances missing patches that no schedule installs"),
+    ("not_managed", "Instances not managed by SSM"),
     ("high", "High findings"), ("medium", "Medium findings"), ("low", "Low findings"))
 
 
@@ -1353,6 +1492,37 @@ def write_briefing(sh, res: ScanResult, ops, account_name, Font, head_font, head
         for c in range(1, len(cols) + 1):
             cell = sh.cell(row=sh.max_row, column=c)
             cell.font, cell.fill = head_font, head_fill
+
+    # Fix these first: the instances to patch first, and why (exploited CVEs x exposure x age)
+    ff = res.extras.get("fix_first")
+    if ff is None:
+        from .fixfirst import fix_first_rows
+        ff = fix_first_rows(res)
+    from .fixfirst import unranked_note
+    if not ff and unranked_note(res):
+        sh.append(("FIX FIRST: " + unranked_note(res),))
+        sh.cell(row=sh.max_row, column=1).font = Font(bold=True, color="C00000")
+        sh.append(())
+    if ff:
+        header(f"Fix these {min(5, len(ff))} first", "Score", "Account", "Why")
+        for r in ff[:5]:
+            sh.append((f"{r['Rank']}. {r['Name'] or r['InstanceId']} ({r['InstanceId']})", r["Score"],
+                       r["Account"], r["Why"]))
+            a = sh.cell(row=sh.max_row, column=1)
+            if "Fix First" in sh.parent.sheetnames:
+                internal_link(a, "Fix First", r["Rank"] + DATA_HEADER_ROW)
+                a.font = link_font
+            for c in (1, 2, 3):
+                sh.cell(row=sh.max_row, column=c).alignment = left
+            sh.cell(row=sh.max_row, column=4).alignment = wrap
+        if unranked_note(res):
+            sh.append(("Also: " + unranked_note(res),))
+            sh.cell(row=sh.max_row, column=1).font = Font(italic=True, color="C00000")
+        sh.append(("", f"All {len(ff)} ranked ->" if len(ff) > 5 else "Ranking ->"))
+        if "Fix First" in sh.parent.sheetnames:
+            internal_link(sh.cell(row=sh.max_row, column=2), "Fix First")
+            sh.cell(row=sh.max_row, column=2).font = link_font
+        sh.append(())
 
     have_prev = bool(prev)
     header("Key figure", "Now", "Last sitrep" if have_prev else "", "Change" if have_prev else "")
@@ -1406,7 +1576,9 @@ def write_briefing(sh, res: ScanResult, ops, account_name, Font, head_font, head
     else:
         new_high = sum(f.severity == "High" for f in chg["new"])
         sh.append((f"Previous sitrep {chg['previous_taken'][:10]}: {len(chg['new'])} new findings ({new_high} High), "
-                   f"{len(chg['resolved'])} resolved, {len(chg['status'])} instance(s) changed patch status.",))
+                   f"{len(chg['resolved'])} resolved, {len(chg['status'])} instance(s) changed patch status"
+                   + (f"; {len(chg['not_rechecked'])} not re-checked (data unreadable this run)"
+                      if chg.get("not_rechecked") else "") + ".",))
         sh.append(("", "Details ->"))
         internal_link(sh.cell(row=sh.max_row, column=2), "Changes")
         sh.cell(row=sh.max_row, column=2).font = link_font
@@ -1454,6 +1626,17 @@ def write_changes(sh, res: ScanResult, Font, head_font, head_fill) -> None:
     table("Resolved findings", ("Severity", "Check", "Resource", "Name", "Account", "Region", "Was"),
           [(f["severity"], f["check"], f["resource"], f.get("name", ""), f.get("account", ""), f["region"],
             f.get("detail", "")) for f in chg["resolved"]])
+    if chg.get("not_rechecked"):
+        table("Not re-checked this run - data unreadable, carried forward (not resolved)",
+              ("Severity", "Check", "Resource", "Name", "Account", "Region", "Last seen"),
+              [(f["severity"], f["check"], f["resource"], f.get("name", ""), f.get("account", ""), f["region"],
+                f.get("detail", "")) for f in chg["not_rechecked"]])
+    carried = (res.extras.get("history") or {}).get("carried_patches")
+    if carried:
+        sh.append(())
+        sh.append((f"{carried} missing patch(es) on instances whose patch data couldn't be read this run keep "
+                   "their first-seen dates, so patch aging does not restart.",))
+        sh.cell(row=sh.max_row, column=1).font = Font(italic=True, color="666666")
     table("Patch status changes", ("InstanceId", "Name", "Account", "Region", "Was", "Now"),
           [(r["InstanceId"], r["Name"], r["Account"], r["Region"], r["Was"], r["Now"]) for r in chg["status"]])
     for letter, width in zip("ABCDEFG", (12, 46, 24, 22, 14, 15, 60)):

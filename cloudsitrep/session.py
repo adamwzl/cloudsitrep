@@ -77,8 +77,8 @@ class AwsContext:
         except ClientError as exc:
             # A commercial default region with GovCloud keys (or vice versa) fails here;
             # retry against the other partition before giving up.
-            if region.startswith("us-gov-"):
-                raise
+            if region.startswith("us-gov-") or exc.response.get("Error", {}).get("Code") != "InvalidClientTokenId":
+                raise   # only a wrong-partition key is worth retrying (not ExpiredToken, AccessDenied, ...)
             try:
                 return self._sts_client("us-gov-west-1", True).get_caller_identity()
             except (ClientError, BotoCoreError):

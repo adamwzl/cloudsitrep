@@ -41,6 +41,13 @@ class OpsFinding:
     region: str
     detail: str
     action: str
+    # stamped by tickets.enrich_findings
+    finding_id: str = ""
+    first_seen: str = ""
+    due: str = ""
+    due_basis: str = ""
+    overdue: bool = False
+    fix: str = ""
 
 
 @dataclass
@@ -50,6 +57,7 @@ class CheckResult:
     checked: int = 0
     findings: int = 0
     not_checked: str = ""   # reason, when the source data is missing or failed somewhere
+    sources: tuple = ()     # collectors the check reads (history uses them to tell "fixed" from "unread")
 
 
 def _failed(res: ScanResult, key: str) -> set[tuple[str, str]]:
@@ -78,7 +86,7 @@ def run_ops_checks(res: ScanResult) -> tuple[list[OpsFinding], list[CheckResult]
     summary: dict[str, CheckResult] = {}
 
     def check(name: str, category: str, sources: tuple[str, ...]) -> CheckResult:
-        cr = summary.setdefault(name, CheckResult(name, category))
+        cr = summary.setdefault(name, CheckResult(name, category, sources=tuple(sources)))
         missing = sources if not any(_ran(res, s) for s in sources) else ()
         failed = sorted({r for s in sources for r in _failed_regions(res, s)})
         if missing:
@@ -162,6 +170,9 @@ def run_ops_checks(res: ScanResult) -> tuple[list[OpsFinding], list[CheckResult]
     names = {(r.get("Account") or res.account, r["InstanceId"]): r for r in pstat}
 
     cr = check("Missing patch fixes a known-exploited CVE (CISA KEV)", "Patching", ("patch_details",))
+    kev_err = next((e for e in res.errors if e.get("Collector") == "kev"), None)
+    if kev_err:
+        cr.not_checked = "CISA KEV catalog unreadable - " + str(kev_err.get("Message", ""))[:120]
     for (acct, iid), items in sorted(by_inst.items(), key=str):
         cr.checked += 1
         kev = sorted({c for d in items for c in str(d.get("KnownExploited", "")).split(", ") if c})
@@ -210,6 +221,76 @@ def run_ops_checks(res: ScanResult) -> tuple[list[OpsFinding], list[CheckResult]
             add(cr, "Medium", "EC2 Instance", r["InstanceId"], r["Name"], r["Region"],
                 f"{r['PendingReboot']} patches not active until reboot (RebootOption {r['RebootOption'] or '?'})",
                 "Schedule a reboot.", acct=r.get("Account"))
+
+    cr = check("Rejected patch installed", "Patching", src)
+    for r in pstat:
+        cr.checked += 1
+        if isinstance(r.get("RejectedInstalled"), int) and r["RejectedInstalled"]:
+            add(cr, "High", "EC2 Instance", r["InstanceId"], r["Name"], r["Region"],
+                f"{r['RejectedInstalled']} patches your baseline rejects are installed",
+                "Remove the rejected packages or update the baseline's rejected list if they are now approved.",
+                acct=r.get("Account"))
+
+    cr = check("Non-compliant patches not counted as missing", "Patching", src)
+    for r in pstat:
+        cr.checked += 1
+        other = sum(r[k] for k in ("SecurityMissing", "CriticalMissing", "OtherNonCompliant")
+                    if isinstance(r.get(k), int))
+        if other and not (isinstance(r["MissingCount"], int) and r["MissingCount"]):
+            add(cr, "Medium", "EC2 Instance", r["InstanceId"], r["Name"], r["Region"],
+                f"{other} patches reported non-compliant ({r.get('Why') or 'see Patch Compliance'})",
+                "Patch Manager reports these as non-compliant (for example available security updates). "
+                "Run AWS-RunPatchBaseline Install, or adjust the baseline.", acct=r.get("Account"))
+
+    if "patch_schedules" in R and "ec2_instances" in R and "patch_compliance" in R:
+        from .schedule import coverage_rows
+        cov = coverage_rows(res)
+        cr = check("Missing patches and no schedule installs them", "Patching",
+                   ("patch_schedules", "patch_compliance", "ec2_instances"))
+        for r in cov:
+            if r["State"] != "running":
+                continue
+            cr.checked += 1
+            if r["Gap"]:
+                add(cr, "High", "EC2 Instance", r["InstanceId"], r["Name"], r["Region"],
+                    f"{r['MissingCount']} missing; coverage: {r['Coverage']}"
+                    + (f" ({r['Schedules']})" if r["Schedules"] else ""),
+                    "Target the instance with a patching maintenance window or patch policy whose Operation is "
+                    "Install (by tag or patch group), or run AWS-RunPatchBaseline Install once now.",
+                    acct=r.get("Account"))
+        cr = check("Instance has no patching schedule", "Patching", ("patch_schedules", "ec2_instances"))
+        for r in cov:
+            if r["State"] != "running":
+                continue
+            cr.checked += 1
+            if r["Coverage"] in ("Not scheduled", "Schedule disabled") and not r["Gap"]:
+                add(cr, "Medium", "EC2 Instance", r["InstanceId"], r["Name"], r["Region"],
+                    f"coverage: {r['Coverage']}; no maintenance window or association patches it",
+                    "Add it to a patching schedule so patches that appear later are scanned and installed.",
+                    acct=r.get("Account"))
+
+    cr = check("Auto Scaling launches from a stale or deprecated image", "Patching", ("image_age",))
+    for r in R.get("image_age", []):
+        if r.get("Source") not in ("Auto Scaling group", "Launch template"):
+            continue
+        cr.checked += 1
+        if r.get("Status") in ("Deprecated", "Stale"):
+            asg_row = r["Source"] == "Auto Scaling group"
+            add(cr, "High" if r["Status"] == "Deprecated" and asg_row else "Medium", r["Source"], r["Name"],
+                r.get("Template", ""), r.get("Region"),
+                f"{r['ImageId']} ({r.get('ImageName') or 'no name'}): {r.get('Note')}",
+                "Build or pick a current patched AMI, publish a new launch template version, and run an instance "
+                "refresh so replacements don't come back unpatched.", acct=r.get("Account"))
+    cr = check("Running instances on a deprecated image", "Patching", ("image_age",))
+    for r in R.get("image_age", []):
+        if r.get("Source") != "Running instances":
+            continue
+        cr.checked += 1
+        if r.get("Status") == "Deprecated":
+            add(cr, "Low", "AMI", r["ImageId"], r.get("ImageName", ""), r.get("Region"),
+                f"{r.get('Instances')} instance(s) ({r['Name']}) run an image AWS deprecated on "
+                f"{str(r.get('DeprecationTime'))[:10]}", "Plan replacements from a supported image; you can't "
+                "relaunch these from the same AMI forever.", acct=r.get("Account"))
 
     cr = check("SSM agent out of date", "Patching", ("patch_compliance",))
     for p in R.get("patch_compliance", []):
@@ -587,12 +668,14 @@ NOT_COVERED = (
 
 
 FINDING_COLUMNS = ("Severity", "Category", "Check", "Resource type", "Resource", "Name", "Account", "Region",
-                   "Detail", "Suggested action")
+                   "Detail", "Suggested action", "Due", "Fix command", "Finding ID", "First seen")
 
 
 def finding_rows(findings: list[OpsFinding]) -> list[dict]:
     return [dict(zip(FINDING_COLUMNS, (f.severity, f.category, f.check, f.resource_type, f.resource, f.name,
-                                       f.account, f.region, f.detail, f.action))) for f in findings]
+                                       f.account, f.region, f.detail, f.action,
+                                       (f.due + " (overdue)") if f.overdue else f.due, f.fix, f.finding_id,
+                                       f.first_seen))) for f in findings]
 
 
 def check_rows(results: list[CheckResult]) -> list[dict]:

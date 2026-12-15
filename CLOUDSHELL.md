@@ -23,7 +23,7 @@ It works in both commercial and **GovCloud** CloudShell, and needs nothing insta
 ./run.sh -n "PROD-GOV"                     # friendly account name on the report
 ./run.sh --org                             # every account in the Organization (see README: Several accounts)
 ./run.sh --organization "Acme Corp"       # commercial reports marked ACME CORP CONFIDENTIAL
-./run.sh --cui-designation "Controlled by: ACME IT | POC: ops@example.mil"
+./run.sh --marking CUI --cui-designation "Controlled by: ACME IT | POC: ops@example.mil"
 ./run.sh -s ec2_instances,security_group_rules -f xlsx,json
 ./run.sh verify                            # check the bundle against SHA256SUMS
 ./run.sh list                              # every collector you can pass to -s
@@ -50,7 +50,7 @@ Go to **Actions -> Download file**, paste that path (it contains spaces; copy ev
 ## Notes
 
 - **Integrity:** every run first checks all bundle files against `SHA256SUMS` and stops (exit 5) if anything was altered. That catches accidents. To catch tampering, compare the zip's SHA-256 and the manifest digest from `./run.sh verify` with the values in the GitHub Release notes or your own record.
-- **Marking:** reports are marked CUI in GovCloud and COMPANY CONFIDENTIAL in commercial (`<your organization> CONFIDENTIAL` with `--organization`, also asked in the menu). Handle the download accordingly.
+- **Marking:** reports are marked COMPANY CONFIDENTIAL (`<your organization> CONFIDENTIAL` with `--organization`) in commercial and GovCloud. If the information is CUI, say so: `--marking CUI`, or yes to the menu's CUI question. Handle the download accordingly.
 - **History:** `~/cloudsitrep-output/.cloudsitrep-history` keeps the last sitrep so the next one can show what changed and how long patches have been missing. Don't delete it between runs.
 - **Exit codes:** 0 complete, 3 partial (see Scan Errors), 4 failed, 2 usage error, 5 integrity check failed.
 - **Audit log:** each run appends a JSON record to `~/cloudsitrep-output/audit.log` (who, when, account, regions, FIPS mode, endpoints, output hashes). It's a local convenience. CloudTrail is the authoritative record.

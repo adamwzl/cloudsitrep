@@ -382,3 +382,121 @@ def cloudwatch_alarms(ctx):
                 })
     return rows
 
+
+
+# ---- patching at the source: machine image age ---------------------------------------------------
+
+AMI_MAX_DAYS = int(__import__("os").environ.get("CLOUDSITREP_AMI_MAX_DAYS", "90"))
+
+
+@collector("image_age", "Image Age", "patching", "ec2",
+           actions=["autoscaling:DescribeAutoScalingGroups", "autoscaling:DescribeLaunchConfigurations",
+                    "ec2:DescribeLaunchTemplates", "ec2:DescribeLaunchTemplateVersions", "ec2:DescribeImages",
+                    "ec2:DescribeInstances"])
+def image_age(ctx):
+    """How old the machine image (AMI) behind each Auto Scaling group, launch template, launch
+    configuration and running instance is, and whether AWS has deprecated it. Auto Scaling replaces
+    patched instances from that image, so a stale image brings them back unpatched.
+
+    Launch template versions include user data; only the ImageId is read and nothing else is kept."""
+    ec2, asg = ctx.client("ec2"), ctx.client("autoscaling")
+    sources = []          # (type, name, version, image ref, instances, asg name)
+
+    def lt_image(lt_id=None, lt_name=None, version="$Default"):
+        kw = {"LaunchTemplateId": lt_id} if lt_id else {"LaunchTemplateName": lt_name}
+        got = ctx.try_call(f"ec2:DescribeLaunchTemplateVersions {lt_id or lt_name}",
+                           ec2.describe_launch_template_versions, Versions=[str(version)], **kw, default=None)
+        if not got or not got.get("LaunchTemplateVersions"):
+            return None, None
+        v = got["LaunchTemplateVersions"][0]
+        return (v.get("LaunchTemplateData") or {}).get("ImageId", ""), v.get("VersionNumber")
+
+    lc_image = {}
+    for lc in ctx.try_call("autoscaling:DescribeLaunchConfigurations", lambda: list(
+            paginate(asg, "describe_launch_configurations", "LaunchConfigurations")), default=[]):
+        lc_image[lc["LaunchConfigurationName"]] = lc.get("ImageId", "")
+    used_templates = set()
+    for g in paginate(asg, "describe_auto_scaling_groups", "AutoScalingGroups"):
+        lt = g.get("LaunchTemplate") or (g.get("MixedInstancesPolicy") or {}).get(
+            "LaunchTemplate", {}).get("LaunchTemplateSpecification") or {}
+        n = len(g.get("Instances", []))
+        if lt:
+            ver = lt.get("Version") or "$Default"
+            image, num = lt_image(lt.get("LaunchTemplateId"), lt.get("LaunchTemplateName"), ver)
+            used_templates.add(lt.get("LaunchTemplateId") or lt.get("LaunchTemplateName"))
+            sources.append(("Auto Scaling group", g["AutoScalingGroupName"],
+                            f"{lt.get('LaunchTemplateName') or lt.get('LaunchTemplateId')} {ver}"
+                            + (f" (v{num})" if num and str(num) != str(ver) else ""), image, n))
+        elif g.get("LaunchConfigurationName"):
+            sources.append(("Auto Scaling group", g["AutoScalingGroupName"],
+                            f"launch configuration {g['LaunchConfigurationName']}",
+                            lc_image.get(g["LaunchConfigurationName"]), n))
+    for t in ctx.try_call("ec2:DescribeLaunchTemplates", lambda: list(
+            paginate(ec2, "describe_launch_templates", "LaunchTemplates")), default=[]):
+        if t["LaunchTemplateId"] in used_templates or t["LaunchTemplateName"] in used_templates:
+            continue        # already shown through its Auto Scaling group
+        image, num = lt_image(t["LaunchTemplateId"], version="$Default")
+        sources.append(("Launch template", t["LaunchTemplateName"], f"$Default (v{num})" if num else "$Default",
+                        image, ""))
+    running: dict[str, list[str]] = {}
+    for r in paginate(ec2, "describe_instances", "Reservations",
+                      Filters=[{"Name": "instance-state-name", "Values": ["pending", "running", "stopped"]}]):
+        for i in r.get("Instances", []):
+            running.setdefault(i.get("ImageId", ""), []).append(name_tag(i.get("Tags")) or i["InstanceId"])
+    for image, names in running.items():
+        sources.append(("Running instances", ", ".join(sorted(names)[:5]) + (" ..." if len(names) > 5 else ""),
+                        "", image, len(names)))
+
+    ids = sorted({s[3] for s in sources if s[3] and str(s[3]).startswith("ami-")})
+    images = {}
+    gone = ("InvalidAMIID.NotFound", "InvalidAMIID.Unavailable", "InvalidAMIID.Malformed")
+
+    def describe(batch):
+        try:
+            return ec2.describe_images(ImageIds=batch, IncludeDeprecated=True).get("Images", [])
+        except ClientError as exc:
+            if error_code(exc) in gone and len(batch) > 1:
+                out = []        # one deregistered image fails the batch: ask one at a time
+                for i in batch:
+                    out += describe([i])
+                return out
+            if error_code(exc) in gone:
+                return []       # deregistered or not shared: the row says so; not a scan error
+            ctx.note(error_code(exc), f"ec2:DescribeImages: {exc}")
+            return []
+    for n in range(0, len(ids), 100):
+        for img in describe(ids[n:n + 100]):
+            images[img["ImageId"]] = img
+    rows = []
+    for typ, name, ver, image, n in sources:
+        img = images.get(image or "", {})
+        created = img.get("CreationDate", "")
+        age = days_since(created) if created else None
+        dep = img.get("DeprecationTime", "")
+        deprecated = bool(dep) and str(dep)[:19] <= _now_iso()
+        if str(image or "").startswith("resolve:ssm:"):
+            status, note = "Dynamic", "resolved at launch from an SSM parameter (for example the latest AWS AMI)"
+        elif not image:
+            status, note = "Unknown", "image ID not readable"
+        elif not img:
+            status, note = "Unknown", "image not found: deregistered, or shared from another account and not visible"
+        elif deprecated:
+            status, note = "Deprecated", f"AWS deprecated it on {str(dep)[:10]}"
+        elif age is not None and age > AMI_MAX_DAYS:
+            status, note = "Stale", f"older than {AMI_MAX_DAYS} days: new instances start {age} days behind on patches"
+        else:
+            status, note = "OK", ""
+        rows.append({"Status": status, "Source": typ, "Name": name, "Template": ver, "ImageId": image or "",
+                     "ImageName": img.get("Name", ""), "ImageOwner": img.get("OwnerId", ""),
+                     "Created": created, "AgeDays": age if age is not None else "",
+                     "DeprecationTime": dep, "Instances": n, "Note": note})
+    order = {"Deprecated": 0, "Stale": 1, "Unknown": 2, "Dynamic": 3, "OK": 4}
+    kind = {"Auto Scaling group": 0, "Launch template": 1, "Running instances": 2}
+    rows.sort(key=lambda r: (order.get(r["Status"], 9), kind.get(r["Source"], 9),
+                             -(r["AgeDays"] if isinstance(r["AgeDays"], int) else 0)))
+    return rows
+
+
+def _now_iso() -> str:
+    from datetime import datetime, timezone
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S")

@@ -13,6 +13,7 @@ from cloudsitrep.runner import run_scan
 from cloudsitrep.session import AwsContext
 
 REGION = "us-east-1"
+MW_TASK_PARAMS: dict = {}     # window ID -> TaskInvocationParameters (moto doesn't return them)
 
 
 @pytest.fixture(autouse=True)
@@ -33,6 +34,12 @@ def ssm_gap_in_moto(monkeypatch):
             return {"Associations": []}
         if operation == "DescribePatchGroups" and botocore_stubber.enabled:      # not in moto
             return {"Mappings": []}
+        if operation == "GetMaintenanceWindowTask" and botocore_stubber.enabled:  # not in moto: echo the task
+            tasks = real(self, "DescribeMaintenanceWindowTasks", {"WindowId": params["WindowId"]})["Tasks"]
+            task = next(t for t in tasks if t["WindowTaskId"] == params["WindowTaskId"])
+            return {"WindowId": params["WindowId"], "WindowTaskId": params["WindowTaskId"],
+                    "TaskInvocationParameters": MW_TASK_PARAMS.get(params["WindowId"], {}),
+                    "Targets": task.get("Targets", [])}
         return real(self, operation, params)
     monkeypatch.setattr(BaseClient, "_make_api_call", call)
 
@@ -122,7 +129,7 @@ def test_cli_scan_subset(tmp_path, capsys, monkeypatch):
     with zipfile.ZipFile(zpath) as z:
         z.extract(xlsx[0], tmp_path / "x")
     wb = load_workbook(tmp_path / "x" / xlsx[0])
-    assert wb.sheetnames[:5] == ["Briefing", "Summary", "Operations Checks", "Changes", "Patch Dashboard"]
+    assert wb.sheetnames[:5] == ["Briefing", "Summary", "Fix First", "Operations Checks", "Fix Commands"]
     assert {"IAM Users", "Security Group Rules", "Patch Compliance", "Patch Details"} <= set(wb.sheetnames)
     # tabs grouped by section: patching sheets together, then compute, network, ..., identity
     names = wb.sheetnames
@@ -318,10 +325,11 @@ def test_region_shortcut_govcloud(monkeypatch):
 @mock_aws
 def test_menu_us_regions(tmp_path, monkeypatch, capsys):
     # profile, groups=1 (core), no per-type pick, regions choice 1 (US), format 1 (xlsx), outdir, name
-    # then organization, FIPS=n
+    # then organization, CUI? (n), FIPS=n
     monkeypatch.delenv("CLOUDSITREP_FIPS", raising=False)
     monkeypatch.delenv("CLOUDSITREP_ORGANIZATION", raising=False)
-    answers = iter(["", "1", "n", "1", "1", str(tmp_path), "TestSystem", "Acme Corp", "n"])
+    monkeypatch.delenv("CLOUDSITREP_MARKING", raising=False)
+    answers = iter(["", "1", "n", "1", "1", str(tmp_path), "TestSystem", "Acme Corp", "n", "n"])
     monkeypatch.setattr("builtins.input", lambda *_: next(answers))
     import cloudsitrep.cli as cli
     seen = {}
@@ -350,7 +358,7 @@ def test_formula_injection_neutralised(tmp_path):
         ec2.create_vpc(CidrBlock="10.9.0.0/16",
                        TagSpecifications=[{"ResourceType": "vpc", "Tags": [{"Key": "Name", "Value": val}]}])
     res = run_scan(AwsContext(), select(["vpcs"]), [REGION], quiet=True)
-    xlsx, csvdir = write_all(res, tmp_path, ["xlsx", "csv"], "=EVIL()")
+    xlsx, csvdir, *_ = write_all(res, tmp_path, ["xlsx", "csv"], "=EVIL()")
     with zipfile.ZipFile(xlsx) as z:
         for name in z.namelist():
             if name.startswith("xl/worksheets/"):
@@ -529,10 +537,10 @@ def test_software_and_patch_outputs(tmp_path):
                      started=dt.datetime.now(dt.timezone.utc), finished=dt.datetime.now(dt.timezone.utc),
                      rows={"ec2_instances": ec2, "software_inventory": sw, "patch_compliance": pc},
                      collectors=sel(["ec2_instances", "software_inventory", "patch_compliance"]))
-    inv_x, inv_csv = write_all(res, tmp_path, ["xlsx", "csv"], "TestSystem")
+    inv_x, inv_csv, *_ = write_all(res, tmp_path, ["xlsx", "csv"], "TestSystem")
 
     inv = load_workbook(inv_x)
-    assert inv.sheetnames[:4] == ["Briefing", "Summary", "Operations Checks", "Patch Dashboard"]
+    assert inv.sheetnames[:5] == ["Briefing", "Summary", "Fix First", "Operations Checks", "Fix Commands"]
     assert {"Software Summary", "Software Inventory", "Patch Compliance"} <= set(inv.sheetnames)
     summ = [[c.value for c in r] for r in inv["Software Summary"].iter_rows()]
     openssl = next(r for r in summ if r[0] == "openssl")
@@ -556,7 +564,8 @@ def test_software_and_patch_outputs(tmp_path):
                       ("i-ddd", "Not managed (no SSM agent)")]
     dash = {r[0]: r[1] for r in inv["Patch Dashboard"].iter_rows(values_only=True) if r and r[0]}
     assert dash["Compliant"] == 1 and dash["Non-compliant"] == 1 and dash["Not managed (no SSM agent)"] == 1
-    assert dash["Compliance rate"] == "50% of 2 scanned" and dash["Critical patches missing"] == 2
+    rate = next(v for k, v in dash.items() if str(k).startswith("Compliance rate"))
+    assert rate == "50% of 2 scanned" and dash["Critical patches missing"] == 2
     assert (inv_csv / "Software Summary.csv").exists() and (inv_csv / "Patch Compliance.csv").exists()
 
     findings, _ = run_ops_checks(res)
@@ -1035,16 +1044,21 @@ def test_old_cloudcensus_settings_still_apply(monkeypatch):
     assert fips_setting(None) is False
 
 
-def test_marking_defaults_by_partition(monkeypatch):
+def test_marking_neutral_default_cui_opt_in(monkeypatch):
     from cloudsitrep.marking import MarkingRequired, handling_note, resolve
     monkeypatch.delenv("CLOUDSITREP_MARKING", raising=False)
     monkeypatch.delenv("CLOUDSITREP_ORGANIZATION", raising=False)
     assert resolve("aws", organization="Acme Corp\n") == "ACME CORP CONFIDENTIAL"
-    assert resolve("aws-us-gov", organization="Acme Corp") == "CUI"            # CUI is never renamed
+    # the partition never decides CUI: GovCloud gets the same neutral banner as commercial
+    assert resolve("aws-us-gov", organization="Acme Corp") == "ACME CORP CONFIDENTIAL"
+    assert resolve("aws-us-gov") == "COMPANY CONFIDENTIAL"
+    assert resolve("aws-us-gov", "cui", organization="Acme Corp") == "CUI"   # opt-in; never renamed
+    assert resolve("aws", "CUI") == "CUI"                                     # a federal system in commercial
     assert resolve("aws", "proprietary", organization="Acme") == "PROPRIETARY"  # --marking still wins
     assert handling_note("ACME CORP CONFIDENTIAL").startswith("Internal use only")
-    assert resolve("aws-us-gov") == "CUI"
     assert resolve("aws") == "COMPANY CONFIDENTIAL"           # never the bare classification word
+    from cloudsitrep.marking import cui_hint
+    assert "--marking CUI" in cui_hint("aws-us-gov", "COMPANY CONFIDENTIAL") and not cui_hint("aws-us-gov", "CUI")
     assert resolve("aws", "proprietary") == "PROPRIETARY" and resolve("aws-us-gov", "none") == ""
     with pytest.raises(MarkingRequired):
         resolve("aws-iso")                                     # classified partitions: operator must say
@@ -1060,7 +1074,7 @@ def test_marked_report_everywhere(tmp_path):
                      started=dt.datetime.now(dt.timezone.utc), finished=dt.datetime.now(dt.timezone.utc),
                      rows={"vpcs": [{"Account": "123456789012", "Region": "us-gov-west-1", "VpcId": "vpc-1"}]},
                      collectors=sel(["vpcs"]), marking="CUI", designation="Controlled by: ACME IT | POC: ops@example.mil")
-    xlsx, csv_dir, js = write_all(res, tmp_path, ["xlsx", "csv", "json"], "PROD-GOV")
+    xlsx, csv_dir, js, *_ = write_all(res, tmp_path, ["xlsx", "csv", "json"], "PROD-GOV")
     wb = load_workbook(xlsx)
     for name in ("Briefing", "Summary", "Operations Checks"):
         assert wb[name]["A1"].value == "CUI"
@@ -1324,3 +1338,373 @@ def test_briefing_workbook_guide_and_back_links(tmp_path):
         assert a.value in [c.value for c in ops_ws[row]]
     # guide shows each sheet's size
     assert listed["EC2 Instances"][1].value == "1 row" and listed["VPCs"][1].value == "empty"
+
+
+def test_patch_compliance_matches_aws_states():
+    """AWS calls INSTALLED_PENDING_REBOOT, INSTALLED_REJECTED and security non-compliant NON_COMPLIANT
+    (patch-manager-compliance-states). The 12.15 review's harness case must not read 100%."""
+    import datetime as dt
+    from cloudsitrep.opschecks import run_ops_checks
+    from cloudsitrep.patching import dashboard, status_rows
+    from cloudsitrep.registry import select as sel
+    from cloudsitrep.runner import ScanResult
+    base = {"Region": REGION, "PatchStatus": "Compliant", "MissingCount": 0, "FailedCount": 0,
+            "InstalledPendingReboot": 0, "InstalledRejected": 0, "CriticalMissing": 0, "SecurityMissing": 0,
+            "OtherNonCompliant": 0, "LastOperationEnd": dt.datetime.now(dt.timezone.utc)}
+    pc = [dict(base, InstanceId="i-reboot", InstalledPendingReboot=2),
+          dict(base, InstanceId="i-ok"),
+          dict(base, InstanceId="i-rejected", InstalledRejected=1),
+          dict(base, InstanceId="i-secavail", SecurityMissing=3)]
+    ec2 = [{"Account": "123456789012", "Region": REGION, "InstanceId": p["InstanceId"], "Name": p["InstanceId"],
+            "State": "running"} for p in pc]
+    now = dt.datetime.now(dt.timezone.utc)
+    res = ScanResult("123456789012", "aws", "arn:aws:iam::123456789012:user/x", [REGION], started=now, finished=now,
+                     rows={"ec2_instances": ec2, "patch_compliance": pc},
+                     collectors=sel(["ec2_instances", "patch_compliance"]))
+    st = {r["InstanceId"]: r for r in status_rows(res)}
+    assert st["i-reboot"]["PatchStatus"] == "Reboot pending"
+    assert st["i-ok"]["PatchStatus"] == "Compliant"
+    assert st["i-rejected"]["PatchStatus"] == "Non-compliant" and "rejected" in st["i-rejected"]["Why"]
+    assert st["i-secavail"]["PatchStatus"] == "Non-compliant" and "security" in st["i-secavail"]["Why"]
+    assert dashboard(res)["compliance_pct"] == 25          # 1 of 4, not 100
+    got = {(f.check, f.resource) for f in run_ops_checks(res)[0]}
+    assert ("Rejected patch installed", "i-rejected") in got
+    assert ("Non-compliant patches not counted as missing", "i-secavail") in got
+
+
+@mock_aws
+def test_menu_cui_opt_in(tmp_path, monkeypatch):
+    """Saying yes to the menu's CUI question marks the report CUI, in any partition."""
+    for v in ("CLOUDSITREP_FIPS", "CLOUDSITREP_ORGANIZATION", "CLOUDSITREP_MARKING"):
+        monkeypatch.delenv(v, raising=False)
+    answers = iter(["", "1", "n", "1", "1", str(tmp_path), "TestSystem", "Acme Corp", "y", "n"])
+    monkeypatch.setattr("builtins.input", lambda *_: next(answers))
+    import cloudsitrep.cli as cli
+    real = cli.run_scan
+    monkeypatch.setattr(cli, "run_scan", lambda aws, cols, regions, **kw: real(aws, cols[:1], regions[:1], **kw))
+    assert main([]) == 0
+    import zipfile
+    with zipfile.ZipFile(next(tmp_path.glob("*.zip"))) as z:
+        z.extractall(tmp_path / "x")
+    wb = load_workbook(next((tmp_path / "x").rglob("*Sitrep*.xlsx")))
+    assert wb["Summary"]["A1"].value == "CUI"
+    assert "Controlled by: ACME CORP" in " ".join(str(c.value) for r in wb["Summary"].iter_rows(max_row=3)
+                                                 for c in r if c.value)
+
+
+def test_partial_run_does_not_resolve_findings_or_reset_aging(tmp_path):
+    """12.15 review 2.3: a region that can't be read must not close findings or restart patch aging."""
+    from cloudsitrep.history import apply_history, changes
+    from cloudsitrep.opschecks import run_ops_checks
+    from cloudsitrep.output import write_all
+    from cloudsitrep.patching import status_rows
+    hist = tmp_path / "hist"
+    first = _ops_res()
+    apply_history(first, hist)
+    write_all(first, tmp_path / "a", ["xlsx"], "T")
+    before = {(f.check, f.resource) for f in run_ops_checks(first)[0]}
+    assert ("Missing critical or security patches", "i-1") in before
+
+    # 20 days later the region is throttled: Patch Manager data can't be read at all
+    partial = _ops_res(day_offset=20)
+    partial.rows["patch_compliance"], partial.rows["patch_details"] = [], []
+    partial.errors = [{"Account": "123456789012", "Collector": k, "Region": REGION, "Severity": "error",
+                       "Code": "ThrottlingException", "Message": "Rate exceeded"}
+                      for k in ("patch_compliance", "patch_details")]
+    apply_history(partial, hist)
+    findings, checks = run_ops_checks(partial)
+    chg = changes(partial, findings, status_rows(partial), {}, checks=checks)
+    assert not [f for f in chg["resolved"] if f["resource"] == "i-1" and f["category"] == "Patching"]
+    assert ("Missing critical or security patches", "i-1") in {(f["check"], f["resource"]) for f in chg["not_rechecked"]}
+    assert not [s for s in chg["status"] if s["InstanceId"] == "i-1"]       # Unknown is not a status change
+    wb = load_workbook(write_all(partial, tmp_path / "b", ["xlsx"], "T")[0])
+    text = " ".join(str(c.value) for r in wb["Changes"].iter_rows() for c in r if c.value)
+    assert "Not re-checked this run" in text
+    assert "not re-checked" in " ".join(str(c.value) for r in wb["Briefing"].iter_rows() for c in r if c.value)
+
+    # next full run, 40 days after the first: the patch is 40 days old, not 20, and nothing is "new"
+    third = _ops_res(day_offset=40)
+    apply_history(third, hist)
+    assert third.rows["patch_details"][0]["DaysMissing"] == 40
+    findings, checks = run_ops_checks(third)
+    chg = changes(third, findings, status_rows(third), {}, checks=checks)
+    assert not [f for f in chg["new"] if f.resource == "i-1" and f.check == "Missing critical or security patches"]
+
+
+def test_review_small_items(tmp_path, monkeypatch):
+    """12.15 review 2.4: AuthFailure is an error, a bad KEV file is loud, SCP-blocked regions are separate."""
+    import datetime as dt
+    from cloudsitrep import kev
+    from cloudsitrep.opschecks import run_ops_checks
+    from cloudsitrep.patching import enrich
+    from cloudsitrep.registry import select as sel
+    from cloudsitrep.runner import NOT_AVAILABLE, ScanResult, mark_policy_blocked, scan_status
+    assert "AuthFailure" not in NOT_AVAILABLE
+    # a mistyped CLOUDSITREP_KEV_FILE is a scan error, and the KEV check says it wasn't checked
+    monkeypatch.setenv("CLOUDSITREP_KEV_FILE", str(tmp_path / "nope.csv"))
+    kev.catalog.cache_clear()
+    try:
+        res = _ops_res()
+        enrich(res)
+        assert any(e["Collector"] == "kev" and e["Severity"] == "error" for e in res.errors)
+        assert scan_status(res) == "Partial"
+        checks = {c.check: c for c in run_ops_checks(res)[1]}
+        assert "KEV catalog unreadable" in checks["Missing patch fixes a known-exploited CVE (CISA KEV)"].not_checked
+    finally:
+        monkeypatch.delenv("CLOUDSITREP_KEV_FILE")
+        kev.catalog.cache_clear()
+    # every regional collector denied by an SCP in eu-west-3 -> policy-blocked, scan stays Complete
+    now = dt.datetime.now(dt.timezone.utc)
+    cols = sel(["vpcs", "ec2_instances"])
+    res = ScanResult("123456789012", "aws", "arn", [REGION, "eu-west-3"], started=now, finished=now,
+                     rows={"vpcs": [{"Account": "123456789012", "Region": REGION, "VpcId": "vpc-1"}],
+                           "ec2_instances": []}, collectors=cols)
+    msg = ("User is not authorized to perform: ec2:DescribeVpcs with an explicit deny in a service control policy")
+    res.errors = [{"Account": "123456789012", "Collector": c.key, "Region": "eu-west-3", "Severity": "error",
+                   "Code": "UnauthorizedOperation", "Message": msg} for c in cols]
+    assert mark_policy_blocked(res) == ["eu-west-3"] and scan_status(res) == "Complete"
+    # one denied call in a region that otherwise works is still a real gap
+    res.errors = [{"Account": "123456789012", "Collector": "vpcs", "Region": REGION, "Severity": "error",
+                   "Code": "AccessDenied", "Message": msg}]
+    assert mark_policy_blocked(res) == [] and scan_status(res) == "Partial"
+
+
+@mock_aws
+def test_outputs_owner_only_without_zip(tmp_path):
+    """12.15 review: pip install + --no-zip must also write owner-only files."""
+    import stat
+    os.umask(0o022)
+    rc = main(["scan", "-r", REGION, "-s", "vpcs", "-o", str(tmp_path), "-q", "--no-zip", "-f", "xlsx,csv,json"])
+    assert rc in (0, 3)
+    files = [p for p in tmp_path.rglob("*") if p.is_file()]
+    assert files
+    for p in files:
+        assert stat.S_IMODE(p.stat().st_mode) & 0o077 == 0, p
+
+
+def test_schedule_next_run_expressions():
+    import datetime as dt
+    from cloudsitrep.schedule import next_run
+    t = dt.datetime(2026, 12, 15, 16, 0, tzinfo=dt.timezone.utc)          # a Tuesday
+    assert next_run("cron(0 2 ? * SUN *)", t) == dt.datetime(2026, 12, 20, 2, 0, tzinfo=dt.timezone.utc)
+    assert next_run("cron(30 23 ? * TUE#2 *)", t) is None                 # unsupported -> unknown, not wrong
+    assert next_run("cron(0 4 15 * ? *)", t) == dt.datetime(2027, 1, 15, 4, 0, tzinfo=dt.timezone.utc)
+    assert next_run("rate(1 day)", t, last=t - dt.timedelta(hours=3)) == t + dt.timedelta(hours=21)
+    assert next_run("rate(30 days)", t) == t + dt.timedelta(days=30)
+    assert next_run("cron(0 6 * * ? *)", t) == dt.datetime(2026, 12, 16, 6, 0, tzinfo=dt.timezone.utc)
+
+
+def test_patch_schedule_coverage_and_gaps():
+    import datetime as dt
+    from cloudsitrep.opschecks import run_ops_checks
+    from cloudsitrep.registry import select as sel
+    from cloudsitrep.runner import ScanResult
+    from cloudsitrep.schedule import coverage_rows
+    now = dt.datetime(2026, 12, 15, 16, 0, tzinfo=dt.timezone.utc)
+    A = "123456789012"
+
+    def inst(iid, **tags):
+        return {"Account": A, "Region": REGION, "InstanceId": iid, "Name": iid, "State": "running", "_tags": tags}
+    ec2 = [inst("i-web", PatchGroup="web"), inst("i-db", Env="prod"), inst("i-lost"), inst("i-scanonly", Env="dev")]
+    pc = [{"Account": A, "Region": REGION, "InstanceId": i["InstanceId"], "PatchStatus": "Non-compliant",
+           "MissingCount": 4, "FailedCount": 0, "LastOperationEnd": now} for i in ec2]
+    scheds = [
+        {"Account": A, "Region": REGION, "Type": "Maintenance window", "Name": "Sunday patching", "Enabled": True,
+         "Schedule": "cron(0 2 ? * SUN *)", "NextRun": "2026-12-20T02:00Z", "Timezone": "UTC", "Patching": True, "Id": "mw-1",
+         "_runs": [{"targets": [[{"Key": "tag:PatchGroup", "Values": ["web"]}],
+                                [{"Key": "InstanceIds", "Values": ["i-db"]}]],
+                    "operation": "Install", "reboot": "RebootIfNeeded", "readable": True}]},
+        {"Account": A, "Region": REGION, "Type": "State Manager association", "Name": "daily-scan", "Enabled": True,
+         "Schedule": "rate(1 day)", "Patching": True, "Id": "assoc-1",
+         "_runs": [{"targets": [[{"Key": "tag:Env", "Values": ["dev", "prod"]}]], "operation": "Scan",
+                    "reboot": "NoReboot", "readable": True, "last": now - dt.timedelta(hours=2)}]},
+    ]
+    res = ScanResult(A, "aws", "arn", [REGION], started=now, finished=now,
+                     rows={"ec2_instances": ec2, "patch_compliance": pc, "patch_schedules": scheds},
+                     collectors=sel(["ec2_instances", "patch_compliance", "patch_schedules"]))
+    cov = {r["InstanceId"]: r for r in coverage_rows(res)}
+    assert cov["i-web"]["Coverage"] == "Installs" and cov["i-web"]["NextInstall"] == "2026-12-20 02:00 UTC"
+    assert cov["i-web"]["Reboots"] == "Yes (if needed)"
+    assert cov["i-db"]["Coverage"] == "Installs" and cov["i-db"]["NextScan"] == "2026-12-16 14:00 UTC"
+    assert cov["i-scanonly"]["Coverage"] == "Scan only" and cov["i-scanonly"]["Gap"]
+    assert cov["i-lost"]["Coverage"] == "Not scheduled" and cov["i-lost"]["Gap"]
+    assert [r["InstanceId"] for r in coverage_rows(res)][:2] == ["i-scanonly", "i-lost"] or \
+        {r["InstanceId"] for r in coverage_rows(res)[:2]} == {"i-scanonly", "i-lost"}
+    got = {(f.check, f.resource) for f in run_ops_checks(res)[0]}
+    assert ("Missing patches and no schedule installs them", "i-lost") in got
+    assert ("Missing patches and no schedule installs them", "i-scanonly") in got
+    assert ("Missing patches and no schedule installs them", "i-web") not in got
+    # schedule data unreadable in the region: Unknown, never "Not scheduled"
+    res.errors = [{"Account": A, "Collector": "patch_schedules", "Region": REGION, "Severity": "error",
+                   "Code": "AccessDeniedException", "Message": "denied"}]
+    assert coverage_rows(res)[0]["Coverage"] in ("Installs", "Unknown (schedule data unreadable)")
+    assert {r["InstanceId"]: r for r in coverage_rows(res)}["i-lost"]["Coverage"].startswith("Unknown")
+
+
+def test_fix_first_ranks_exploited_and_exposed(tmp_path):
+    import datetime as dt
+    from cloudsitrep.fixfirst import fix_first_rows
+    from cloudsitrep.kev import catalog
+    from cloudsitrep.output import write_all
+    from cloudsitrep.registry import select as sel
+    from cloudsitrep.runner import ScanResult
+    A, now = "123456789012", dt.datetime(2026, 12, 15, tzinfo=dt.timezone.utc)
+    kev_cve = sorted(catalog())[0]
+
+    def inst(iid, **kw):
+        return {"Account": A, "Region": REGION, "InstanceId": iid, "Name": iid, "State": "running",
+                "SecurityGroups": "", "IMDSv2Required": True, **kw}
+    ec2 = [inst("i-internal-kev"), inst("i-exposed-kev", PublicIp="3.3.3.3", SecurityGroups="sg-open",
+                                        IMDSv2Required=False),
+           inst("i-exposed-clean", PublicIp="4.4.4.4"), inst("i-minor")]
+    pc = [{"Account": A, "Region": REGION, "InstanceId": i, "PatchStatus": "Non-compliant", "MissingCount": m,
+           "FailedCount": 0, "CriticalMissing": c, "SecurityMissing": 0, "LastOperationEnd": now}
+          for i, m, c in (("i-internal-kev", 1, 1), ("i-exposed-kev", 1, 1), ("i-exposed-clean", 0, 0),
+                          ("i-minor", 2, 0))]
+    pd = [{"Account": A, "Region": REGION, "InstanceId": i, "State": "Missing", "Title": "openssl", "KBId": "openssl",
+           "Severity": "Critical", "CVEs": kev_cve} for i in ("i-internal-kev", "i-exposed-kev")]
+    sg = [{"Account": A, "Region": REGION, "GroupId": "sg-open", "Direction": "Inbound", "Ports": "22",
+           "Source": "0.0.0.0/0", "OpenToWorld": True}]
+    res = ScanResult(A, "aws", "arn", [REGION], started=now, finished=now,
+                     rows={"ec2_instances": ec2, "patch_compliance": pc, "patch_details": pd,
+                           "security_group_rules": sg},
+                     collectors=sel(["ec2_instances", "patch_compliance", "patch_details", "security_group_rules"]))
+    from cloudsitrep.patching import enrich
+    enrich(res)
+    ff = fix_first_rows(res)
+    assert [r["InstanceId"] for r in ff] == ["i-exposed-kev", "i-internal-kev", "i-minor"]   # clean + exposed: not a patch job
+    top = ff[0]["Why"]
+    assert kev_cve in top and "public IP 3.3.3.3" in top and "open to the internet on 22" in top and "IMDSv1" in top
+    wb = load_workbook(write_all(res, tmp_path, ["xlsx"], "T")[0])
+    br = [r for r in wb["Briefing"].iter_rows()]
+    head = next(i for i, r in enumerate(br) if str(r[0].value).startswith("Fix these"))
+    first = br[head + 1][0]
+    assert first.value.startswith("1. i-exposed-kev") and first.hyperlink.location == "'Fix First'!A3"
+    assert head < next(i for i, r in enumerate(br) if r[0].value == "Key figure")   # the Briefing opens with it
+
+
+@mock_aws
+def test_image_age_at_the_source(tmp_path):
+    """Auto Scaling groups and launch templates are traced to their AMI's age and deprecation."""
+    import datetime as dt
+    from cloudsitrep.collectors.operations import image_age
+    from cloudsitrep.session import AwsContext, RegionContext
+    ec2 = boto3.client("ec2", region_name=REGION)
+    base = ec2.describe_images(Owners=["amazon"])["Images"][0]["ImageId"]
+    inst = ec2.run_instances(ImageId=base, MinCount=1, MaxCount=1)["Instances"][0]
+    mine = ec2.create_image(InstanceId=inst["InstanceId"], Name="golden-2025")["ImageId"]
+    past = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=1)).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+    try:
+        ec2.enable_image_deprecation(ImageId=mine, DeprecateAt=past)
+    except Exception:   # noqa: BLE001 - older moto: fake it below
+        pass
+    ec2.create_launch_template(LaunchTemplateName="web-lt", LaunchTemplateData={"ImageId": mine,
+                                                                               "UserData": "c2VjcmV0"})
+    ec2.create_launch_template(LaunchTemplateName="spare-lt", LaunchTemplateData={"ImageId": "ami-00000000deadbeef0"})
+    subnet = ec2.describe_subnets()["Subnets"][0]["SubnetId"]
+    boto3.client("autoscaling", region_name=REGION).create_auto_scaling_group(
+        AutoScalingGroupName="web-asg", LaunchTemplate={"LaunchTemplateName": "web-lt", "Version": "$Latest"},
+        MinSize=0, MaxSize=1, DesiredCapacity=0, VPCZoneIdentifier=subnet)
+    ctx = RegionContext(AwsContext(None), REGION)
+    rows = image_age(ctx)
+    by = {(r["Source"], r["Name"]): r for r in rows}
+    asg = by[("Auto Scaling group", "web-asg")]
+    assert asg["ImageId"] == mine and asg["Template"].startswith("web-lt $Latest")
+    assert asg["Status"] in ("Deprecated", "OK")
+    assert by[("Launch template", "spare-lt")]["Status"] == "Unknown"      # deregistered/not visible, not an error
+    assert not [p for p in ctx.problems if "DescribeImages" in p["Message"]]
+    assert not any("c2VjcmV0" in str(v) for r in rows for v in r.values())   # user data never kept
+    assert any(r["Source"] == "Running instances" and r["ImageId"] == base for r in rows)
+
+
+def test_image_age_findings():
+    import datetime as dt
+    from cloudsitrep.opschecks import run_ops_checks
+    from cloudsitrep.registry import select as sel
+    from cloudsitrep.runner import ScanResult
+    now = dt.datetime.now(dt.timezone.utc)
+    rows = [{"Account": "1", "Region": REGION, "Status": "Deprecated", "Source": "Auto Scaling group", "Name": "web-asg",
+             "Template": "web-lt $Latest", "ImageId": "ami-1", "ImageName": "golden", "Note": "deprecated",
+             "Instances": 3},
+            {"Account": "1", "Region": REGION, "Status": "Stale", "Source": "Launch template", "Name": "batch-lt",
+             "Template": "$Default", "ImageId": "ami-2", "ImageName": "old", "Note": "old", "Instances": ""},
+            {"Account": "1", "Region": REGION, "Status": "OK", "Source": "Auto Scaling group", "Name": "ok-asg",
+             "Template": "x", "ImageId": "ami-3", "Note": "", "Instances": 1}]
+    res = ScanResult("1", "aws", "arn", [REGION], started=now, finished=now, rows={"image_age": rows},
+                     collectors=sel(["image_age"]))
+    got = {(f.check, f.resource, f.severity) for f in run_ops_checks(res)[0]}
+    assert ("Auto Scaling launches from a stale or deprecated image", "web-asg", "High") in got
+    assert ("Auto Scaling launches from a stale or deprecated image", "batch-lt", "Medium") in got
+    assert not [g for g in got if g[1] == "ok-asg"]
+
+
+def test_finding_ids_due_dates_fix_commands_and_tickets(tmp_path):
+    import csv as _csv
+    from cloudsitrep.history import apply_history
+    from cloudsitrep.kev import catalog
+    from cloudsitrep.opschecks import run_ops_checks
+    from cloudsitrep.output import write_all
+    from cloudsitrep.tickets import finding_id
+    kev_cve = sorted(catalog())[0]
+    cisa_due = catalog()[kev_cve]["dueDate"]
+    hist = tmp_path / "hist"
+    first = _ops_res(kev_cve=kev_cve)
+    apply_history(first, hist)
+    out = write_all(first, tmp_path / "a", ["xlsx"], "T")
+    names = [p.name for p in out]
+    assert any(n.endswith("Fix Commands.txt") for n in names) and any(n.endswith("Tickets") for n in names)
+    wb = load_workbook(out[0])
+    ops_ws = wb["Operations Checks"]
+    hr, _ = next((c.row, c.column) for r in ops_ws.iter_rows(max_row=12) for c in r if c.value == "Finding ID")
+    hdr = [c.value for c in ops_ws[hr]]
+    rows = [dict(zip(hdr, [c.value for c in r])) for r in ops_ws.iter_rows(min_row=hr + 1) if r[0].value]
+    kev_row = next(r for r in rows if r["Check"] == "Missing patch fixes a known-exploited CVE (CISA KEV)")
+    assert kev_row["Finding ID"] == finding_id("123456789012", kev_row["Check"], "i-1", REGION)
+    assert kev_row["Due"].startswith(cisa_due)                               # CISA's own due date
+    assert "AWS-RunPatchBaseline" in kev_row["Fix command"] and "Values=i-1" in kev_row["Fix command"]
+    assert "Operation=Install" in kev_row["Fix command"]
+    fc = wb["Fix Commands"]
+    assert any("AWS-RunPatchBaseline" in str(c.value) for r in fc.iter_rows() for c in r)
+    txt = next(p for p in out if p.name.endswith("Fix Commands.txt")).read_text()
+    assert "does NOT run them" in txt and "send-command" in txt
+    # the same finding keeps its ID and first-seen date on the next run; tickets are keyed on it
+    second = _ops_res(day_offset=40, kev_cve=kev_cve)
+    apply_history(second, hist)
+    out2 = write_all(second, tmp_path / "b", ["xlsx"], "T")
+    f2 = next(f for f in run_ops_checks(second)[0] if f.check == kev_row["Check"])
+    from cloudsitrep.tickets import enrich_findings
+    enrich_findings(second, [f2])
+    assert f2.finding_id == kev_row["Finding ID"] and f2.first_seen == kev_row["First seen"]
+    tdir = next(p for p in out2 if p.name.endswith("Tickets"))
+    snow = list(_csv.DictReader(open(next(tdir.glob("*ServiceNow*.csv")), encoding="utf-8")))
+    assert kev_row["Finding ID"] in {r["correlation_id"] for r in snow}
+    jira = list(_csv.reader(open(next(tdir.glob("*Jira*.csv")), encoding="utf-8")))
+    assert any(kev_row["Finding ID"] in r for r in jira[1:])
+    assert all(not str(v).startswith("=") for r in snow for v in r.values())
+
+
+
+@mock_aws
+def test_patch_schedules_collector_resolves_targets():
+    from cloudsitrep.collectors.software import patch_schedules
+    from cloudsitrep.schedule import matches
+    from cloudsitrep.session import AwsContext, RegionContext
+    ssm = boto3.client("ssm", region_name=REGION)
+    w = ssm.create_maintenance_window(Name="sun", Schedule="cron(0 2 ? * SUN *)", Duration=3, Cutoff=1,
+                                      AllowUnassociatedTargets=False)["WindowId"]
+    t = ssm.register_target_with_maintenance_window(WindowId=w, ResourceType="INSTANCE",
+                                                    Targets=[{"Key": "tag:PatchGroup", "Values": ["web"]}])["WindowTargetId"]
+    params = {"RunCommand": {"Parameters": {"Operation": ["Install"], "RebootOption": ["NoReboot"]}}}
+    MW_TASK_PARAMS[w] = params
+    ssm.register_task_with_maintenance_window(
+        WindowId=w, Targets=[{"Key": "WindowTargetIds", "Values": [t]}], TaskArn="AWS-RunPatchBaseline",
+        TaskType="RUN_COMMAND", TaskInvocationParameters=params, MaxConcurrency="1", MaxErrors="1")
+    ctx = RegionContext(AwsContext(None), REGION)
+    rows = patch_schedules(ctx)
+    row = next(r for r in rows if r["Id"] == w)
+    assert row["Patching"] and row["Operation"] == "Install" and row["RebootOption"] == "NoReboot"
+    run = row["_runs"][0]
+    assert run["operation"] == "Install" and run["reboot"] == "NoReboot"
+    web = {"InstanceId": "i-1", "_tags": {"PatchGroup": "web"}}
+    other = {"InstanceId": "i-2", "_tags": {}}
+    assert any(matches(ts, web) for ts in run["targets"]) and not any(matches(ts, other) for ts in run["targets"])

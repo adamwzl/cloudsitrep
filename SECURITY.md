@@ -1,14 +1,16 @@
 # CloudSitrep security review
 
-Reviewed 2026-12-15 for v0.7.0 (CloudSitrep code, `run.sh`, and every bundled third-party package).
+Reviewed 2026-12-15 for v0.8.0 (CloudSitrep code, `run.sh`, the release pipeline, and every bundled third-party package).
 
 ## What CloudSitrep can and cannot do
 
-- **Read-only in AWS.** The IAM policy (`policies/cloudsitrep-readonly.json`, generated from the collectors' declared actions) has 80 actions (multi-account scans add `sts:AssumeRole` on the one role name and `organizations:ListAccounts` for the caller only; see `policies/cloudsitrep-hub.json`). All are `Describe*`, `List*` or `Get*`, apart from `iam:GenerateCredentialReport` (asks IAM to build its standard credentials report and changes no configuration; it's in AWS's own `SecurityAudit` policy) and `apigateway:GET`. `apigateway:GET` is limited to the `/restapis` and `/apis` list resources, because on `*` it could read API key values. There are no create, put, update, delete, attach, tag, start, stop or invoke calls (checked by scanning the source code), so a role with this policy can't change anything.
-- **No secrets collected.** It doesn't read Lambda environment variables, EC2 user data, SSM parameter values, access key secrets or API keys. For Secrets Manager it calls only `ListSecrets`, which returns names, rotation settings and last-access dates, never `GetSecretValue`. A test checks that the policy contains no `GetSecretValue`, `GetParameter` or `Decrypt`. It doesn't print or store credentials.
+- **Read-only in AWS.** The IAM policy (`policies/cloudsitrep-readonly.json`, generated from the collectors' declared actions) has 84 actions (multi-account scans add `sts:AssumeRole` on the one role name and `organizations:ListAccounts` for the caller only; see `policies/cloudsitrep-hub.json`). All are `Describe*`, `List*` or `Get*`, apart from `iam:GenerateCredentialReport` (asks IAM to build its standard credentials report and changes no configuration; it's in AWS's own `SecurityAudit` policy) and `apigateway:GET`. `apigateway:GET` is limited to the `/restapis` and `/apis` list resources, because on `*` it could read API key values. There are no create, put, update, delete, attach, tag, start, stop or invoke calls (checked by scanning the source code), so a role with this policy can't change anything.
+- **No secrets collected.** It doesn't keep Lambda environment variables, EC2 user data, SSM parameter values, access key secrets or API keys. One permission can *return* user data: `ec2:DescribeLaunchTemplateVersions` (needed for Image Age). CloudSitrep reads only the `ImageId` from each version and discards the rest; a test checks that user data never reaches a report. If your launch templates hold secrets in user data, that's worth fixing on its own. For Secrets Manager it calls only `ListSecrets`, which returns names, rotation settings and last-access dates, never `GetSecretValue`. A test checks that the policy contains no `GetSecretValue`, `GetParameter` or `Decrypt`. It doesn't print or store credentials.
 - **No outbound traffic except AWS APIs**, over TLS with certificate verification on (boto3's default; it's never turned off).
 - **No shell execution, `eval`, `exec` or pickle**, and no downloads or installs at runtime.
-- **Writes only** to the output folder (`~/cloudsitrep-output` by default). Files are created readable only by you (`umask 077`, so mode 600/700).
+- **Writes only** to the output folder (`~/cloudsitrep-output` by default). Every scan runs with `umask 077` and sets each output owner-only (files 600, folders 700), including `pip install` + `--no-zip` runs.
+- **Shows fixes, never runs them.** Fix commands (`aws ssm send-command`, `aws ec2 modify-instance-metadata-options`, ...) are text in the report for an operator to review. CloudSitrep has no code path that executes them, and its read-only role couldn't.
+- **Signed, pinned releases.** Release bundles are signed with Sigstore in GitHub Actions. Every third-party action in the CI and release workflows is pinned by commit SHA (Dependabot proposes updates), so a moved tag can't change what runs with `id-token: write`.
 
 ## Findings and fixes
 
@@ -21,6 +23,10 @@ Reviewed 2026-12-15 for v0.7.0 (CloudSitrep code, `run.sh`, and every bundled th
 | 5 | Low | `PYTHONWARNINGS=ignore` hid all warnings, including security ones. | Only boto3's Python-3.9 deprecation notice is suppressed now. |
 | 6 | **Medium** | **FIPS gaps in GovCloud.** A hard-coded exception list sent OpenSearch and Security Hub to standard endpoints even though FIPS endpoints exist (`es-fips`, `securityhub-fips`), and an unreachable FIPS endpoint fell back to a non-FIPS one. | The exception list and fallback are removed; the AWS SDK's endpoint rules choose the FIPS endpoint for every service. A test resolves the real hostnames, and every endpoint contacted is written to the audit log. |
 | 7 | Info | shellcheck style warnings in `run.sh` (`ls \| grep`, unquoted variable). | Fixed; shellcheck is clean. |
+| 12.15-1 | High | Patch compliance counted "reboot pending", "rejected installed" and security non-compliant instances as compliant, inflating the compliance %. | Status follows AWS's patch compliance states: `INSTALLED_PENDING_REBOOT`, `INSTALLED_REJECTED` and critical/security/other non-compliant counts are non-compliant, with the reason in a Why column. |
+| 12.15-2 | Medium | Markings were chosen by partition (GovCloud = CUI). | Neutral COMPANY CONFIDENTIAL by default everywhere; CUI is the operator's explicit choice. |
+| 12.15-3 | Medium | After a partial run, unread findings showed as resolved and patch aging restarted. | Findings and first-seen dates for an account/region/collector that errored are carried forward as "not re-checked". |
+| 12.15-4 | Low | `AuthFailure` treated as "not available"; a bad KEV file silently flagged nothing; STS retried any error against GovCloud; actions pinned by tag; owner-only output only via zip/`run.sh`; SCP-denied regions made every run Partial. | All fixed: AuthFailure is an error; KEV failures are scan errors; STS retries only `InvalidClientTokenId`; actions pinned by SHA; owner-only everywhere; whole regions denied by SCP are listed separately and don't change the status (still treated as unread). |
 
 ## Limits of the built-in safeguards
 

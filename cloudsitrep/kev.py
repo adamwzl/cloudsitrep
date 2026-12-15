@@ -17,14 +17,30 @@ DATA = Path(__file__).parent / "data"
 _CVE = re.compile(r"CVE-\d{4}-\d{4,}", re.I)
 
 
+class KevUnavailable(RuntimeError):
+    """The KEV file couldn't be read: known-exploited flags would silently be empty."""
+
+
 @lru_cache(maxsize=1)
 def catalog() -> dict[str, dict]:
     src = os.environ.get("CLOUDSITREP_KEV_FILE") or str(DATA / "kev.csv")
     try:
         with open(src, newline="", encoding="utf-8") as fh:
-            return {r["cveID"].upper(): r for r in csv.DictReader(fh) if r.get("cveID")}
-    except OSError:
-        return {}
+            rows = {r["cveID"].upper(): r for r in csv.DictReader(fh) if r.get("cveID")}
+    except (OSError, KeyError, csv.Error) as exc:
+        raise KevUnavailable(f"CISA KEV catalog {src} could not be read ({exc}); known-exploited "
+                             "patches can't be flagged") from exc
+    if not rows:
+        raise KevUnavailable(f"CISA KEV catalog {src} has no cveID rows; known-exploited patches can't be flagged")
+    return rows
+
+
+def due_date(cve_id: str) -> str:
+    """CISA's remediation due date for a KEV entry ('' when not listed)."""
+    try:
+        return catalog().get(cve_id.upper(), {}).get("dueDate", "")
+    except KevUnavailable:
+        return ""
 
 
 def as_of() -> str:

@@ -17,8 +17,41 @@ from .util import error_code
 # Error codes meaning "not enabled / not available here" rather than a real failure.
 NOT_AVAILABLE = {
     "UnrecognizedClientException", "InvalidAction", "OptInRequired", "SubscriptionRequiredException",
-    "UnsupportedOperation", "UnknownOperationException", "AuthFailure",
+    "UnsupportedOperation", "UnknownOperationException",
 }
+# AuthFailure is NOT "not available": regions come from describe_regions(AllRegions=False), so an
+# AuthFailure in an enabled region is a real credentials problem and makes the scan Partial.
+
+_DENY_CODES = {"AccessDenied", "AccessDeniedException", "UnauthorizedOperation", "UnauthorizedAccess"}
+
+
+def _scp_denied(e: dict) -> bool:
+    return e.get("Code") in _DENY_CODES and "service control polic" in str(e.get("Message", "")).lower()
+
+
+def mark_policy_blocked(result: "ScanResult") -> list[str]:
+    """Regions where EVERY regional task was denied by a service control policy (and nothing was
+    read) are blocked by the organization on purpose. Their errors become Severity "policy": still
+    unread (checks and history treat them as not checked), but they don't make the scan Partial, so
+    the status stays meaningful in organizations whose SCPs deny most regions."""
+    by_region: dict[tuple, list[dict]] = {}
+    for e in result.errors:
+        if e.get("Region") not in ("global", "") and e.get("Severity") == "error":
+            by_region.setdefault((e.get("Account"), e["Region"]), []).append(e)
+    regional = [c for c in result.collectors if not c.is_global]
+    blocked = []
+    for (acct, region), errs in by_region.items():
+        got_rows = any(r.get("Region") == region and str(r.get("Account")) == str(acct)
+                       for rows in result.rows.values() for r in rows)
+        if not got_rows and len({e["Collector"] for e in errs}) >= len(regional) and all(map(_scp_denied, errs)):
+            for e in errs:
+                e["Severity"] = "policy"
+            blocked.append(region)
+    return sorted(set(blocked))
+
+
+def policy_blocked_regions(result: "ScanResult") -> list[str]:
+    return sorted({e["Region"] for e in result.errors if e.get("Severity") == "policy"})
 
 
 @dataclass
@@ -140,6 +173,9 @@ def run_scan(aws: AwsContext, collectors: list[Collector], regions: list[str],
             rows = unique
         result.rows[key] = sorted(rows, key=lambda r: (str(r.get("Region", "")),))
     result.finished = datetime.now(timezone.utc)
+    blocked = mark_policy_blocked(result)
+    if blocked:
+        log(f"  {len(blocked)} region(s) denied by organization policy (SCP), listed separately: {', '.join(blocked)}")
     n_err = sum(e["Severity"] == "error" for e in result.errors)
     n_part = sum(e["Severity"] == "partial" for e in result.errors)
     log(f"Done in {time.monotonic() - t0:.1f}s: {sum(map(len, result.rows.values()))} resources - "

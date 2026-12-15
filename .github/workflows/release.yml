@@ -20,8 +20,8 @@ jobs:
   bundle:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-python@v6
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09  # v5.1.0
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1  # v6.3.0
         with:
           python-version: "3.12"
       - run: pip install -e ".[dev]" pip-audit
@@ -35,7 +35,7 @@ jobs:
           pip-audit --no-deps --disable-pip -r dist/requirements-bundled-py39.txt -f json \
             -o dist/vulnerability-report-py39.json || true   # 1.26.x residual risk is documented in SECURITY.md
       - name: Sign (Sigstore keyless)
-        uses: sigstore/gh-action-sigstore-python@v3.0.0
+        uses: sigstore/gh-action-sigstore-python@f514d46b907ebcd5bedc05145c03b69c1edd8b46  # v3.0.0
         with:
           inputs: dist/cloudsitrep-cloudshell.zip dist/sbom.cdx.json dist/DIGESTS.txt
       - name: Upload release assets

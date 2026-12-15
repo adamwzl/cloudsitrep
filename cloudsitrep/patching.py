@@ -1,5 +1,11 @@
 """Patch Manager views built from the scan: per-instance status, fleet dashboard, missing patches.
 
+Compliance follows AWS's patch compliance states: an instance is compliant only when nothing is
+missing or failed, no rejected patch is installed, no installed patch waits for a reboot, and no
+critical, security or other patch is reported non-compliant
+(docs.aws.amazon.com/systems-manager/latest/userguide/patch-manager-compliance-states.html).
+"Reboot pending" is shown as its own status but counts as non-compliant.
+
 Nothing here calls AWS. Every EC2 instance appears in the per-instance view, so instances that
 Patch Manager can't see (no SSM agent) are counted instead of silently missing from the numbers.
 """
@@ -18,13 +24,44 @@ PATCH_SLA_DAYS = int(os.environ.get("CLOUDSITREP_PATCH_SLA_DAYS", "30"))
 
 STATUSES = ("Non-compliant", "Reboot pending", "Compliant", "Never scanned", "Not managed (no SSM agent)",
             "Unknown (patch data unreadable)")
+# statuses AWS reports as NON_COMPLIANT
+NON_COMPLIANT = ("Non-compliant", "Reboot pending")
+
+
+def _n(v) -> int:
+    return v if isinstance(v, int) else 0
+
+
+def noncompliance_reasons(p: dict) -> list[str]:
+    """Why AWS would call this instance non-compliant, in plain words (empty = compliant)."""
+    out = []
+    for key, word in (("MissingCount", "missing"), ("FailedCount", "failed to install"),
+                      ("InstalledRejected", "rejected patch installed"),
+                      ("CriticalMissing", "critical non-compliant"), ("SecurityMissing", "security non-compliant"),
+                      ("OtherNonCompliant", "other non-compliant")):
+        if _n(p.get(key)):
+            out.append(f"{p[key]} {word}")
+    if _n(p.get("InstalledPendingReboot")):
+        out.append(f"{p['InstalledPendingReboot']} installed, reboot pending")
+    return out
 
 _SEV_ORDER = {"critical": 0, "important": 1, "high": 2, "medium": 3, "moderate": 4, "low": 5}
 
 
 def enrich(res: ScanResult) -> None:
     """Mark patch rows that fix a CISA known-exploited vulnerability (idempotent)."""
-    from .kev import known_exploited, ransomware
+    from .kev import KevUnavailable, catalog, known_exploited, ransomware
+    if res.rows.get("patch_details"):
+        try:
+            catalog()
+        except KevUnavailable as exc:
+            if not any(e.get("Collector") == "kev" for e in res.errors):
+                res.errors.append({"Account": res.account, "Collector": "kev", "Region": "global",
+                                   "Severity": "error", "Code": "KevUnavailable", "Message": str(exc)[:500]})
+            for r in res.rows.get("patch_details", []):
+                r.setdefault("KnownExploited", "")
+                r.setdefault("Ransomware", "")
+            return
     for r in res.rows.get("patch_details", []):
         if "KnownExploited" in r:
             continue
@@ -65,15 +102,15 @@ def status_rows(res: ScanResult) -> list[dict]:
     for iid in list(ec2) + [k for k in pc if k not in ec2]:
         i, p = ec2.get(iid, {}), pc.get(iid)
         region = i.get("Region") or (p or {}).get("Region", "")
+        reasons: list[str] = []
         if p:
-            missing, failed = p.get("MissingCount") or 0, p.get("FailedCount") or 0
-            pending = p.get("InstalledPendingReboot") or 0
+            reasons = noncompliance_reasons(p)
             if p.get("PatchStatus") == "Never scanned":
                 status = "Never scanned"
-            elif missing or failed:
+            elif reasons and not (len(reasons) == 1 and _n(p.get("InstalledPendingReboot"))):
                 status = "Non-compliant"
-            elif pending:
-                status = "Reboot pending"
+            elif reasons:
+                status = "Reboot pending"      # only a reboot is outstanding; AWS still says NON_COMPLIANT
             else:
                 status = "Compliant"
         elif (i.get("Account", res.account), region) in unreadable or "patch_compliance" not in R:
@@ -91,10 +128,13 @@ def status_rows(res: ScanResult) -> list[dict]:
             "State": i.get("State", "managed (non-EC2)"),
             "OS": i.get("OS") or p.get("Platform", ""),
             "PatchStatus": status,
+            "Why": "; ".join(reasons),
             "CriticalMissing": p.get("CriticalMissing", ""),
             "SecurityMissing": p.get("SecurityMissing", ""),
             "MissingCount": p.get("MissingCount", ""),
             "FailedCount": p.get("FailedCount", ""),
+            "RejectedInstalled": p.get("InstalledRejected", ""),
+            "OtherNonCompliant": p.get("OtherNonCompliant", ""),
             "KnownExploitedMissing": kev_missing.get(iid, 0) if detail_counts.get(iid) else "",
             "OldestMissingDays": oldest.get(iid, ""),
             "PendingReboot": p.get("InstalledPendingReboot", ""),
@@ -161,23 +201,24 @@ def dashboard(res: ScanResult) -> dict:
             k = r[field] or "(unknown)"
             table[k][r["PatchStatus"]] += 1
             crit[k] += num(r["CriticalMissing"])
-        return [{"Group": k, "Instances": sum(c.values()), "Compliant": c["Compliant"] + c["Reboot pending"],
-                 "Non-compliant": c["Non-compliant"], "Never scanned": c["Never scanned"],
+        return [{"Group": k, "Instances": sum(c.values()), "Compliant": c["Compliant"],
+                 "Non-compliant": c["Non-compliant"] + c["Reboot pending"], "Never scanned": c["Never scanned"],
                  "Not managed": c["Not managed (no SSM agent)"], "Critical missing": crit[k],
-                 "Compliance %": round(100 * (c["Compliant"] + c["Reboot pending"]) /
+                 "Compliance %": round(100 * c["Compliant"] /
                                        max(1, c["Compliant"] + c["Reboot pending"] + c["Non-compliant"]))}
                 for k, c in sorted(table.items(), key=lambda kv: (-sum(kv[1].values()), kv[0]))]
 
     return {
         "in_scope": len(in_scope),
         "status": [(s, counts.get(s, 0)) for s in STATUSES],
-        "compliance_pct": round(100 * (counts["Compliant"] + counts["Reboot pending"]) / scanned) if scanned else None,
+        "compliance_pct": round(100 * counts["Compliant"] / scanned) if scanned else None,   # AWS's definition
         "scanned": scanned,
         "critical": sum(num(r["CriticalMissing"]) for r in in_scope),
         "security": sum(num(r["SecurityMissing"]) for r in in_scope),
         "missing": sum(num(r["MissingCount"]) for r in in_scope),
         "failed": sum(num(r["FailedCount"]) for r in in_scope),
         "reboot": sum(1 for r in in_scope if num(r["PendingReboot"])),
+        "rejected": sum(1 for r in in_scope if num(r["RejectedInstalled"])),
         "stale": sum(1 for r in in_scope if r["ScanCurrent"] is False),
         "agent_offline": sum(1 for r in in_scope if r["SSMAgent"] in ("ConnectionLost", "Inactive")),
         "kev_patches": sum(1 for p in missing_patch_rows(res) if p["KnownExploited"]),

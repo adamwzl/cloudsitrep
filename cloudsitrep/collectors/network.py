@@ -132,6 +132,7 @@ def _elbv2_rows(ctx):
         tgs = ctx.try_call(f"DescribeTargetGroups {lb['LoadBalancerName']}", _target_groups, elbv2, arn,
                            default=None)
         healthy = total = None
+        targets: set[str] = set()
         if tgs is not None:
             healthy = total = 0
             for tg in tgs:
@@ -141,6 +142,8 @@ def _elbv2_rows(ctx):
                     healthy = total = None
                     break
                 for d in th.get("TargetHealthDescriptions", []):
+                    if str((d.get("Target") or {}).get("Id", "")).startswith("i-"):
+                        targets.add(d["Target"]["Id"])
                     total += 1
                     healthy += (d.get("TargetHealth") or {}).get("State") == "healthy"
         unread = "<not readable>"
@@ -161,6 +164,7 @@ def _elbv2_rows(ctx):
             "SecurityGroups": join(lb.get("SecurityGroups", [])),
             "CreatedTime": lb.get("CreatedTime"),
             "_arn": arn,
+            "_instances": sorted(targets),
         })
     return rows
 
@@ -185,6 +189,7 @@ def _classic_rows(ctx):
             "HealthyTargets": f"{len(lb.get('Instances', []))} registered",
             "SecurityGroups": join(lb.get("SecurityGroups", [])),
             "CreatedTime": lb.get("CreatedTime"),
+            "_instances": sorted(i.get("InstanceId", "") for i in lb.get("Instances", []) if i.get("InstanceId")),
         })
     return rows
 

@@ -9,7 +9,7 @@ A read-only AWS **situation report** (sitrep) with **Patch Manager status front 
 - **What needs doing?** An Operations Checks sheet: unpatched or unmanaged instances, end-of-support OSes, missing backups, alarms firing, expiring certificates, open security groups, idle resources costing money.
 - **What do we have?** One sheet per resource type: EC2 with OS and installed software, EBS, VPCs, security groups, load balancers, RDS, S3, IAM, NAT/endpoints/TGW, Auto Scaling, containers, databases, queues, backups, alarms and more.
 
-It works the same in both partitions: GovCloud is detected automatically and uses FIPS endpoints by default (`--fips` turns them on in commercial too), and reports are marked **CUI** in GovCloud and **COMPANY CONFIDENTIAL** in commercial. One run can cover a single account or a whole AWS Organization. Nothing is ever changed: every call is Describe/List/Get.
+It works the same in both partitions: GovCloud is detected automatically and uses FIPS endpoints by default (`--fips` turns them on in commercial too), and reports carry a neutral **COMPANY CONFIDENTIAL** handling banner in both; **CUI** is your explicit choice (`--marking CUI`, or yes to the menu's CUI question), because whether information is CUI depends on what it is, not on the partition. One run can cover a single account or a whole AWS Organization. Nothing is ever changed: every call is Describe/List/Get.
 
 **Running it in AWS CloudShell?** Build the self-contained bundle with `python3 tools/make_bundle.py dist/`, upload `dist/cloudsitrep-cloudshell.zip` and follow [CLOUDSHELL.md](CLOUDSHELL.md). Release history is in [CHANGELOG.md](CHANGELOG.md).
 
@@ -58,8 +58,8 @@ Each scan ends with a banner showing the **full path** of the download and, in C
 | `--fips / --no-fips` | FIPS endpoints on/off. Default `CLOUDSITREP_FIPS=auto`: on in GovCloud, off in commercial. There's never a fallback to a non-FIPS endpoint |
 | `--accounts IDS`, `--org` | Also scan other accounts (comma-separated IDs), or every active account in the Organization, by assuming `--role-name` in each. One combined report; every row and finding has an Account column |
 | `--role-name NAME` | Read-only role assumed in each account (default `CloudSitrepReadOnly`) |
-| `--marking TEXT` | Handling banner on every report. Default `CUI` in GovCloud, `COMPANY CONFIDENTIAL` in commercial; required in other partitions (for example aws-iso). `none` turns it off |
-| `--organization NAME` | Company or organization name for the banner: commercial reports are marked `NAME CONFIDENTIAL` (default `COMPANY CONFIDENTIAL`). On GovCloud the banner stays `CUI` and the name becomes the "Controlled by" line, unless `--cui-designation` is given. Also `CLOUDSITREP_ORGANIZATION`, and asked in the menu |
+| `--marking TEXT` | Handling banner on every report. Default `COMPANY CONFIDENTIAL` in commercial and GovCloud; required in other partitions (for example aws-iso). `CUI` when the information is CUI (your organization's decision). `none` turns it off |
+| `--organization NAME` | Company or organization name for the banner: reports are marked `NAME CONFIDENTIAL` (default `COMPANY CONFIDENTIAL`). With `--marking CUI` the banner stays `CUI` and the name becomes the "Controlled by" line, unless `--cui-designation` is given. Also `CLOUDSITREP_ORGANIZATION`, and asked in the menu |
 | `--cui-designation TEXT` | CUI designation indicator under the banner, e.g. `"Controlled by: ACME IT \| CUI Category: CRIT \| POC: ops@example.mil"` |
 | `--history DIR`, `--no-history` | Where the sitrep history is kept (default `<output>/.cloudsitrep-history`), or turn it off |
 | `--no-zip` | Leave the files separate instead of one zip |
@@ -82,12 +82,16 @@ Sheets, in order. Tabs are grouped by section and coloured by it (Excel can't fo
 | Sheet | What it shows |
 |---|---|
 | **Briefing** | One printable page: bottom line, key figures against the last sitrep with the change, compliance trend, top 10 actions, what changed. Key figures and top actions are links to the sheet (or finding) behind them. Below it, the **workbook guide**: the tab-colour legend, and each section as a +/- group of links to its sheets with a line on what each shows and its size |
-| **Summary** | Account(s), regions, scan status, patch compliance headline, resource counts with links |
-| **Operations Checks** | Every finding with severity, resource, detail and suggested action, highest severity first (patching leads), then a status line per check |
+| **Summary** | Account(s), regions, scan status (and regions denied by organization SCPs, listed separately), patch compliance headline, resource counts with links |
+| **Fix First** | The instances to fix first, ranked by a published score: missing fixes for exploited CVEs (CISA KEV), critical/security patches and how long they've been missing, a public IP, an internet-facing load balancer, security groups open to the internet, IMDSv1. Every point is spelled out in **Why**. The Briefing opens with the top 5 |
+| **Operations Checks** | Every finding with severity, resource, detail, suggested action, **due date**, **fix command** and a stable **finding ID**, highest severity first (patching leads), then a status line per check |
+| **Fix Commands** | The AWS CLI command that fixes each check, batched per account and region (for example one `AWS-RunPatchBaseline` Install for exactly the affected instances). Also saved as `... - Fix Commands.txt`. CloudSitrep never runs them |
 | **Patch Dashboard** | Fleet patch status, key figures, breakdown by OS, region and patch group, most widespread missing patches |
 | **Patch Compliance** | One row per instance, worst first |
 | **Missing Patches** | Every missing or failed patch across the fleet, known-exploited first: severity, KEV CVEs and ransomware use, classification, KB, CVEs, oldest days missing, how many and which instances |
-| **Changes** | New findings, resolved findings and patch status changes since the last sitrep |
+| **Patch Coverage** | Per instance: which maintenance window or association patches it, the next install and scan, whether it reboots, and the gap: **missing patches that no schedule will install** |
+| **Image Age** | Patching at the source: the AMI behind each Auto Scaling group, launch template and set of running instances, its age and whether AWS deprecated it |
+| **Changes** | New findings, resolved findings, findings **not re-checked** (their data couldn't be read this run, so they're carried forward, never shown as resolved) and patch status changes since the last sitrep |
 | OS Summary, Software Summary | Instances per OS (with end-of-support flags); installed software across the fleet |
 | **SSM Managed / SSM Not Managed** | Every server registered with Systems Manager (problem nodes first), and every EC2 instance that isn't, with the likely cause and the fix |
 | One sheet per resource type | Grouped by section with a tab colour each: Systems Manager, Patching, Compute, Network, Storage & backup, Databases & messaging, Identity & secrets, Monitoring |
@@ -100,9 +104,9 @@ CloudSitrep reads Patch Manager's own results. It never runs a scan or installs 
 
 | PatchStatus | Meaning |
 |---|---|
-| Non-compliant | Missing or failed patches against its baseline |
-| Reboot pending | Patched, but some patches aren't active until a reboot |
-| Compliant | Nothing missing at the last scan |
+| Non-compliant | Missing or failed patches, a rejected patch installed, or patches Patch Manager reports non-compliant (critical, security or other) - the **Why** column says which |
+| Reboot pending | Patched, but some patches aren't active until a reboot. AWS counts this as non-compliant, and so does the compliance % |
+| Compliant | Nothing missing, failed, rejected or pending reboot at the last scan |
 | Never scanned | Has the SSM agent but Patch Manager has never scanned it |
 | Not managed (no SSM agent) | Patch Manager can't see it at all |
 | Unknown (patch data unreadable) | The patch data couldn't be read in that region (see Scan Errors); never counted as compliant or unmanaged |
@@ -111,13 +115,20 @@ Columns: critical, security, total missing and failed counts; patches pending re
 
 **Patch Baselines** shows your own baselines, the default baseline per OS and any AWS baseline mapped to a patch group, with their approval rules (for example `CLASSIFICATION=Security -> approve after 7 days`) and patch groups.
 
-**Patch Schedules** shows what actually runs patching: maintenance windows with an `AWS-RunPatchBaseline` task (schedule, next run, targets, Scan or Install) and State Manager associations or Quick Setup patch policies running a patching document.
+**Patch Schedules** shows what actually runs patching: maintenance windows with an `AWS-RunPatchBaseline` task (schedule, next run, targets, Scan or Install, reboot option) and State Manager associations or Quick Setup patch policies running a patching document.
+
+**Patch Coverage** resolves every schedule's targets (instance IDs, tags, tag keys, resource groups, `*`) to the instances they match, then shows per instance: Installs / Scan only / Not scheduled / Schedule disabled / Unknown (schedule data unreadable), the next install and scan (the window's own next execution time; association `cron()`/`rate()` expressions are worked out), and whether it reboots. An instance that is missing patches while nothing will install them is a High finding.
+
+**Image Age** follows patching back to the source: Auto Scaling replaces instances from its launch template's AMI, so an image older than 90 days (`CLOUDSITREP_AMI_MAX_DAYS`) or deprecated by AWS brings replacements back unpatched. Only the image ID is read from launch template versions.
 
 **Patch setup gaps** are raised in Operations Checks under *Patching*:
 
 | Check | Severity |
 |---|---|
 | Missing patch fixes a known-exploited CVE (CISA KEV) | High |
+| Missing patches and no schedule installs them | High |
+| Rejected patch installed | High |
+| Auto Scaling launches from a deprecated image | High (Medium when stale, or a launch template) |
 | Critical or security patch missing over 30 days | High |
 | Running instance with no SSM agent | High |
 | Never scanned by Patch Manager | High |
@@ -125,19 +136,60 @@ Columns: critical, security, total missing and failed counts; patches pending re
 | Failed patch installs | High |
 | Region with managed instances but no enabled patch schedule | High |
 | Missing other patches | Medium |
+| Non-compliant patches not counted as missing (for example available security updates) | Medium |
+| Instance has no patching schedule | Medium |
 | Patch scan older than 7 days | Medium |
 | Patched but reboot pending | Medium |
 | SSM agent offline | Medium |
 | Patching maintenance window disabled or without targets | Medium |
 | SSM agent out of date | Low |
+| Running instances on a deprecated image | Low |
 
 What must be enabled in AWS: the **SSM agent** registered on each instance (an instance profile with `AmazonSSMManagedInstanceCore`, or Default Host Management Configuration), and **Patch Manager scans** (a Quick Setup patch policy, or a maintenance window or association running `AWS-RunPatchBaseline`). Installed-software lists also need **SSM Inventory** turned on.
+
+## From report to action: finding IDs, due dates, fix commands and tickets
+
+Every finding gets a **finding ID** (`CS-` + a hash of account, check, resource and region), so the same problem keeps the same ID from run to run, and a **first-seen** date from the history. Its **due date** is CISA's own `dueDate` for a missing fix to a known-exploited CVE (from the bundled KEV catalog), otherwise first seen + 30 / 90 / 180 days for High / Medium / Low (`CLOUDSITREP_DUE_DAYS="High=15,Medium=60,Low=120"`). Overdue findings say so.
+
+Where a one-line fix exists, the finding carries the **fix command**, and the **Fix Commands** sheet and `... - Fix Commands.txt` batch them per account and region, for example:
+
+```
+aws ssm send-command --document-name AWS-RunPatchBaseline --parameters Operation=Install,RebootOption=RebootIfNeeded --targets Key=InstanceIds,Values=i-0abc,i-0def --region us-gov-west-1
+```
+
+CloudSitrep never runs them, and its role can't: review each command and run it with an operator role.
+
+The **Tickets** folder holds two import files keyed on the finding ID:
+
+- `... - Tickets (ServiceNow).csv`: `correlation_id` is the finding ID. Import through a transform map that coalesces on `correlation_id` and a re-import updates the existing record instead of creating a new one.
+- `... - Tickets (Jira).csv`: the finding ID is a label on each issue. Jira's CSV import creates issues, so after the first import use the label (an Automation rule or a `labels = CS-...` search) to update rather than re-import.
+
+Findings resolved since the last sitrep are exported as Resolved. Findings whose data couldn't be read this run are left out, so a throttled or denied region never closes a ticket.
+
+## Fix-first score
+
+| Signal | Points |
+|---|---|
+| Missing fix for a known-exploited CVE (+5 per extra KEV CVE, up to +15) | 40 |
+| ... and CISA records ransomware use | 10 |
+| Critical or security patch missing | 15 |
+| Critical/security/KEV patch missing longer than the SLA (30 days) | 15 |
+| Other patches missing or failed | 5 |
+| Patch state unknown (no SSM agent, or never scanned) | 10 |
+| Public IP address | 15 |
+| Target of an internet-facing load balancer | 10 |
+| Security group open to the internet on SSH, RDP or WinRM (any other port: 10) | 20 |
+| IMDSv1 allowed | 5 |
+
+Only running instances with something to patch (or whose patch state is unknown) are ranked; exposure on its own is a Security finding.
 
 ## Known-exploited vulnerabilities and patch aging
 
 Missing patches are matched against CISA's **Known Exploited Vulnerabilities** catalog, bundled as a dated file (`cloudsitrep/data/kev.csv`, catalog version shown on the Briefing). A missing patch that fixes a known-exploited CVE goes to the top of Missing Patches, is counted per instance on Patch Compliance (`KnownExploitedMissing`), and raises a High finding first in Operations Checks, noting ransomware use where CISA records it. Refresh the data with `tools/update_kev.py` (it reads a KEV JSON file you download), or point `CLOUDSITREP_KEV_FILE` at your own copy.
 
-Patch Manager doesn't record when a patch went missing, so CloudSitrep keeps its own **history**: each missing patch gets a first-seen date, and `DaysMissing` counts from the first sitrep that saw it (the first run shows 0). A critical, security or known-exploited patch missing for more than 30 days (`CLOUDSITREP_PATCH_SLA_DAYS`) raises an overdue finding.
+Patch Manager doesn't record when a patch went missing, so CloudSitrep keeps its own **history**: each missing patch gets a first-seen date, and `DaysMissing` counts from the first sitrep that saw it (the first run shows 0). A critical, security or known-exploited patch missing for more than 30 days (`CLOUDSITREP_PATCH_SLA_DAYS`) raises an overdue finding. Where patch data couldn't be read on a run (throttled, denied, timed out), first-seen dates are carried forward, so aging never restarts.
+
+If the KEV file can't be read (for example a mistyped `CLOUDSITREP_KEV_FILE`), the run says so as a scan error and the KEV check is marked not checked; it never silently flags nothing.
 
 ## History and changes since the last sitrep
 
@@ -154,10 +206,12 @@ An account whose role can't be assumed is listed in Scan Errors and the rest are
 
 ## Report markings
 
+Whether a report is CUI is the information owner's decision, based on what it contains. The partition doesn't decide it: GovCloud also hosts non-government workloads, and a federal system in commercial us-east-1 can produce CUI. Marking non-CUI as CUI is itself a marking error, so CUI is never applied automatically.
+
 | Partition | Default marking |
 |---|---|
-| AWS GovCloud (US) | `CUI`, with an optional designation indicator from `--cui-designation` (or `Controlled by: <organization>` from `--organization`) |
-| AWS commercial | `COMPANY CONFIDENTIAL`, or `ACME CORP CONFIDENTIAL` with `--organization "Acme Corp"` (the bare word CONFIDENTIAL is avoided because it's a U.S. classification level) |
+| AWS commercial and GovCloud (US) | `COMPANY CONFIDENTIAL`, or `ACME CORP CONFIDENTIAL` with `--organization "Acme Corp"` (the bare word CONFIDENTIAL is avoided because it's a U.S. classification level). GovCloud runs print a reminder to use `--marking CUI` if the information is CUI |
+| CUI (any partition, your choice) | `--marking CUI` (or yes to the menu's CUI question), with an optional designation indicator from `--cui-designation` (or `Controlled by: <organization>` from `--organization`) |
 | Other partitions (aws-iso, aws-iso-b, ...) | None: `--marking` is required, because only you know the correct classification banner |
 
 The marking appears as a banner at the top of the Briefing, Summary, Operations Checks, Patch Dashboard, Changes and Scan Errors sheets, in the print header and footer of every sheet, in the file properties, as `marking` in the JSON, and as a `_<MARKING> - READ FIRST.txt` file in the CSV folder.

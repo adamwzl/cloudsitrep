@@ -99,14 +99,21 @@ def patch_compliance(ctx):
         missing = s.get("MissingCount", 0) or 0
         failed = s.get("FailedCount", 0) or 0
         pending = s.get("InstalledPendingRebootCount", 0) or 0
+        rejected = s.get("InstalledRejectedCount", 0) or 0
+        crit = s.get("CriticalNonCompliantCount", 0) or 0
+        sec = s.get("SecurityNonCompliantCount", 0) or 0
+        other = s.get("OtherNonCompliantCount", 0) or 0
         row.update({
-            "PatchStatus": "Non-compliant" if (missing or failed) else "Compliant",
-            "CriticalMissing": s.get("CriticalNonCompliantCount", 0) or 0,
-            "SecurityMissing": s.get("SecurityNonCompliantCount", 0) or 0,
+            # AWS's own states: rejected-installed and pending-reboot are NON_COMPLIANT too
+            "PatchStatus": "Non-compliant" if (missing or failed or pending or rejected or crit or sec or other)
+            else "Compliant",
+            "CriticalMissing": crit,
+            "SecurityMissing": sec,
+            "OtherNonCompliant": other,
             "MissingCount": missing,
             "FailedCount": failed,
             "InstalledPendingReboot": pending,
-            "InstalledRejected": s.get("InstalledRejectedCount", 0) or 0,
+            "InstalledRejected": rejected,
             "InstalledCount": s.get("InstalledCount", 0) or 0,
             "AvailableSecurityUpdates": s.get("AvailableSecurityUpdateCount", ""),
             "LastOperation": s.get("Operation", ""),
@@ -178,12 +185,38 @@ def _targets(targets) -> str:
 @collector("patch_schedules", "Patch Schedules", "patching", "ssm",
            actions=["ssm:DescribeMaintenanceWindows", "ssm:DescribeMaintenanceWindowTasks",
                     "ssm:DescribeMaintenanceWindowTargets", "ssm:GetMaintenanceWindowTask",
-                    "ssm:ListAssociations", "ssm:DescribeAssociation"])
+                    "ssm:ListAssociations", "ssm:DescribeAssociation",
+                    "resource-groups:ListGroupResources"])
 def patch_schedules(ctx):
     """What runs Patch Manager: maintenance windows with a patching task, and State Manager
-    associations (including Quick Setup patch policies) that run a patching document."""
+    associations (including Quick Setup patch policies) that run a patching document.
+
+    Internal "_runs" keeps, per patching task, the machine-readable targets, operation and reboot
+    option, so the report can work out which instances each schedule actually patches."""
     ssm = ctx.client("ssm")
     rows = []
+    groups: dict[str, list[str] | None] = {}
+
+    def group_members(name: str):
+        """Instance IDs in a resource group (None when it can't be read)."""
+        if name not in groups:
+            rg = ctx.client("resource-groups")
+            got = ctx.try_call(f"resource-groups:ListGroupResources {name}", lambda: [
+                r.get("Identifier", {}).get("ResourceArn", "") for r in
+                paginate(rg, "list_group_resources", "Resources", Group=name)], default=None)
+            groups[name] = None if got is None else [a.split("/")[-1] for a in got if ":instance/" in a]
+        return groups[name]
+
+    def machine(targets):
+        out = []
+        for t in targets or []:
+            key, vals = t.get("Key", ""), list(t.get("Values", []))
+            if key == "resource-groups:Name":
+                out.append({"Key": "InstanceIds", "Values": group_members(vals[0]) if vals else []}
+                           if group_members(vals[0] if vals else "") is not None else {"Key": key, "Values": vals})
+            else:
+                out.append({"Key": key, "Values": vals})
+        return out
     for w in paginate(ssm, "describe_maintenance_windows", "WindowIdentities"):
         wid = w["WindowId"]
         tasks = ctx.try_call(f"ssm:DescribeMaintenanceWindowTasks {wid}", lambda: list(
@@ -191,13 +224,28 @@ def patch_schedules(ctx):
         targets = ctx.try_call(f"ssm:DescribeMaintenanceWindowTargets {wid}", lambda: list(
             paginate(ssm, "describe_maintenance_window_targets", "Targets", WindowId=wid)), default=None)
         patch_tasks = [t for t in tasks or [] if _is_patch_doc(str(t.get("TaskArn", "")))]
-        ops = []
+        by_target_id = {t.get("WindowTargetId"): t.get("Targets") for t in targets or []}
+        ops, runs = [], []
         for t in patch_tasks:
             full = ctx.try_call(f"ssm:GetMaintenanceWindowTask {wid}", ssm.get_maintenance_window_task,
                                 WindowId=wid, WindowTaskId=t["WindowTaskId"], default={})
             params = (((full.get("TaskInvocationParameters") or {}).get("RunCommand") or {}).get("Parameters")
                       or {})
             ops += params.get("Operation", [])
+            # a task targets window-target IDs (each its own OR'd target set) or instances directly
+            sets = []
+            for tt in t.get("Targets") or []:
+                if tt.get("Key") == "WindowTargetIds":
+                    sets += [machine(by_target_id.get(x)) if x in by_target_id else None for x in tt.get("Values", [])]
+            if not sets:
+                direct = [tt for tt in t.get("Targets") or [] if tt.get("Key") != "WindowTargetIds"]
+                sets = [machine(direct)] if direct else ([machine(v) for v in by_target_id.values()]
+                                                         if targets is not None else [None])
+            runs.append({"targets": sets,
+                         # task parameters unreadable -> the operation is unknown, not the Scan default
+                         "operation": (params.get("Operation") or ["Scan" if full else "Unknown"])[0],
+                         "reboot": (params.get("RebootOption") or ["RebootIfNeeded" if full else ""])[0],
+                         "readable": bool(full) and targets is not None})
         rows.append({
             "Type": "Maintenance window",
             "Name": w.get("Name"),
@@ -207,13 +255,15 @@ def patch_schedules(ctx):
             "DurationHours": w.get("Duration"),
             "NextRun": w.get("NextExecutionTime", ""),
             "Patching": bool(patch_tasks),
-            "Operation": ", ".join(sorted(set(ops))),
+            "Operation": ", ".join(sorted(set(ops))) or ("Scan (default)" if patch_tasks else ""),
+            "RebootOption": ", ".join(sorted({r["reboot"] for r in runs})),
             "Document": ", ".join(sorted({str(t.get("TaskArn")) for t in tasks or []})) if tasks is not None
             else "<not readable>",
             "Targets": "<not readable>" if targets is None else
             " | ".join(_targets(t.get("Targets")) for t in targets) or "(none)",
             "LastStatus": "",
             "Id": wid,
+            "_runs": runs,
         })
     assocs = ctx.try_call("ssm:ListAssociations", lambda: list(paginate(ssm, "list_associations", "Associations")),
                           default=[])
@@ -224,6 +274,11 @@ def patch_schedules(ctx):
         detail = ctx.try_call(f"ssm:DescribeAssociation {a.get('AssociationId')}", ssm.describe_association,
                               AssociationId=a["AssociationId"], default={}).get("AssociationDescription", {})
         overview = a.get("Overview") or {}
+        params = detail.get("Parameters") or {}
+        runs = [{"targets": [machine(a.get("Targets"))],
+                 "operation": (params.get("Operation") or ["Scan"])[0],
+                 "reboot": (params.get("RebootOption") or ["RebootIfNeeded"])[0],
+                 "readable": bool(detail), "last": a.get("LastExecutionDate")}]
         rows.append({
             "Type": "State Manager association",
             "Name": a.get("AssociationName") or doc,
@@ -238,6 +293,8 @@ def patch_schedules(ctx):
             "Targets": _targets(a.get("Targets")),
             "LastStatus": f"{overview.get('Status', '')} {a.get('LastExecutionDate', '')}".strip(),
             "Id": a.get("AssociationId"),
+            "RebootOption": runs[0]["reboot"],
+            "_runs": runs,
         })
     return rows
 

@@ -4,6 +4,38 @@ All notable changes to CloudSitrep (named CloudCensus before 0.6.0). Dates are U
 
 Builds delivered between 0.1.0 and 0.2.0 still reported version 0.1.0; they are grouped here as 0.1.1.
 
+## [0.8.0] - 2026-12-15
+
+From "what do we have?" to "what needs doing next?": this release acts on the 12.15 review.
+
+### Added
+- **Fix First** sheet, and the Briefing now opens with **"Fix these 5 first"**: instances ranked by a published score that joins missing fixes for exploited CVEs (CISA KEV), critical/security patches and their age, a public IP, an internet-facing load balancer, security groups open to the internet and IMDSv1. Every point is spelled out in a Why column.
+- **Patch Coverage** sheet: every schedule's targets (instance IDs, tags, tag keys, resource groups, `*`) resolved to instances, with the next install and scan, whether it reboots, and the gap: missing patches that no schedule will install (High finding). Association `cron()`/`rate()` schedules are worked out.
+- **Image Age** collector and sheet (patching at the source): the AMI behind each Auto Scaling group, launch template and set of running instances, its age (stale after 90 days, `CLOUDSITREP_AMI_MAX_DAYS`) and AWS deprecation, with findings for groups that would launch unpatched replacements.
+- **Finding IDs, first-seen and due dates** on every finding: stable IDs across runs; due dates from CISA's KEV `dueDate` for exploited CVEs, otherwise 30/90/180 days by severity (`CLOUDSITREP_DUE_DAYS`); overdue flagged.
+- **Fix commands, shown but never run**: the AWS CLI command per finding, batched per account and region on a **Fix Commands** sheet and `... - Fix Commands.txt` (for example `AWS-RunPatchBaseline` Install for exactly the affected instances).
+- **Ticket export**: Jira and ServiceNow CSVs keyed on the finding ID (ServiceNow `correlation_id` for coalescing updates; Jira label). Resolved findings are exported as Resolved; unread ones are left alone.
+- New checks: rejected patch installed; non-compliant patches not counted as missing; missing patches and no schedule installs them; instance has no patching schedule; Auto Scaling launches from a stale or deprecated image; running instances on a deprecated image.
+- Regions where every call was denied by an organization SCP are listed separately (Summary, Scan Errors) and no longer make every run Partial; their data is still treated as unread.
+- Dependabot keeps the SHA-pinned GitHub Actions current.
+
+### Changed
+- **Patch compliance follows AWS's patch compliance states**: reboot-pending, rejected-installed and critical/security/other non-compliant instances count as non-compliant; the compliance % is compliant / scanned, and a Why column says what made an instance non-compliant.
+- **Markings: neutral by default, CUI by choice.** Commercial and GovCloud reports are marked COMPANY CONFIDENTIAL (or `<ORGANIZATION> CONFIDENTIAL`); CUI only with `--marking CUI` or yes to the menu's new CUI question. GovCloud runs print a reminder.
+- New permissions (all read-only): `ec2:DescribeLaunchTemplates`, `ec2:DescribeLaunchTemplateVersions` (only the image ID is kept), `autoscaling:DescribeLaunchConfigurations`, `resource-groups:ListGroupResources`. 84 actions in total.
+- Operations Checks gains Due, Fix command, Finding ID and First seen columns.
+
+### Fixed
+- **History no longer treats unread data as fixed**: where a source collector errored for an account and region, previous findings are carried forward as "not re-checked" (Changes sheet, Briefing) instead of "resolved", and missing-patch first-seen dates are kept, so aging never restarts. An unreadable patch status is not a status change.
+- `AuthFailure` in an enabled region is now an error (it was treated as "not available").
+- A missing or unreadable KEV file is a scan error and marks the KEV check not checked (it silently flagged nothing).
+- STS only retries against GovCloud on `InvalidClientTokenId`.
+- Output files are owner-only however CloudSitrep is started (`pip install` + `--no-zip` used default permissions).
+
+### Security
+- GitHub Actions in CI and the signing release workflow are pinned by commit SHA.
+- SECURITY.md re-reviewed for 0.8.0; the ASD STIG self-assessment's output-handling claim now holds for every run mode.
+
 ## [0.7.4] - 2026-12-15
 
 ### Added

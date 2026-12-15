@@ -66,11 +66,12 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--role-name", default=os.environ.get("CLOUDSITREP_ROLE_NAME", "CloudSitrepReadOnly"),
                    help="read-only role to assume in each account (default CloudSitrepReadOnly)")
     s.add_argument("--marking", default=None,
-                   help="handling banner on every report. Default: CUI in GovCloud, COMPANY CONFIDENTIAL in "
-                        "commercial; required in other partitions. 'none' turns it off")
+                   help="handling banner on every report. Default: COMPANY CONFIDENTIAL (or <ORGANIZATION> "
+                        "CONFIDENTIAL) in commercial and GovCloud; required in other partitions. Use 'CUI' when "
+                        "the information is CUI - that is your call, not the partition's. 'none' turns it off")
     s.add_argument("--organization", default=os.environ.get("CLOUDSITREP_ORGANIZATION", ""),
-                   help='company or organization name for the banner: "ACME CORP CONFIDENTIAL" on commercial '
-                        'accounts; on GovCloud it becomes the CUI "Controlled by" line unless --cui-designation is set')
+                   help='company or organization name for the banner: "ACME CORP CONFIDENTIAL"; with '
+                        '--marking CUI it becomes the "Controlled by" line unless --cui-designation is set')
     s.add_argument("--cui-designation", default=os.environ.get("CLOUDSITREP_CUI_DESIGNATION", ""),
                    help='CUI designation indicator printed under the banner, e.g. '
                         '"Controlled by: ACME IT | CUI Category: CTI | POC: ops@example.mil"')
@@ -210,7 +211,7 @@ def target_accounts(aws, accounts: list[str] | None, org: bool) -> list[str]:
     return sorted(set(accounts or []))
 
 
-def do_scan(profile, regions, services, formats, output, account_name="", workers=8, fips=None,
+def _do_scan(profile, regions, services, formats, output, account_name="", workers=8, fips=None,
             quiet=False, audit_log=None, zip_output=True, boundary=None, accounts=None, org=False,
             role_name="CloudSitrepReadOnly", marking=None, designation="", history=None, use_history=True,
             organization="") -> int:
@@ -275,6 +276,9 @@ def do_scan(profile, regions, services, formats, output, account_name="", worker
 
     if not quiet:
         print(f"Report marking: {mark or '(none)'}", file=sys.stderr)
+        from .marking import cui_hint
+        if cui_hint(aws.partition, mark):
+            print(f"  note: {cui_hint(aws.partition, mark)}", file=sys.stderr)
     from .runner import merge_results
     results, access_errors, contexts = [], [], []
     for acct in wanted:
@@ -345,6 +349,16 @@ def do_scan(profile, regions, services, formats, output, account_name="", worker
         print_download_banner(zpath if zip_output else None, [] if zip_output else paths, audit_log)
     return EXIT_CODES[status]
 
+
+
+def do_scan(*args, **kwargs) -> int:
+    """Run a scan with a private umask, so every file written (reports, CSV folder, zip, history,
+    audit log) is owner-only even without the zip or run.sh."""
+    old = os.umask(0o077)
+    try:
+        return _do_scan(*args, **kwargs)
+    finally:
+        os.umask(old)
 
 def in_cloudshell() -> bool:
     return os.environ.get("AWS_EXECUTION_ENV", "").startswith("CloudShell")

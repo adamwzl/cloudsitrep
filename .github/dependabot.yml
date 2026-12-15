@@ -1,0 +1,8 @@
+# Keeps the SHA-pinned GitHub Actions current: Dependabot proposes the new commit SHA (with the
+# version in the comment) as a pull request to review.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
