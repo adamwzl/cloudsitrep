@@ -4,6 +4,12 @@ All notable changes to CloudSitrep (named CloudCensus before 0.6.0). Dates are U
 
 Builds delivered between 0.1.0 and 0.2.0 still reported version 0.1.0; they are grouped here as 0.1.1.
 
+## [0.8.1] - 2026-12-15
+
+### Changed
+- **ServiceNow import is now map-and-go.** The ServiceNow CSV's columns are Incident field names, so **Auto Map Matching Fields** maps them in one click. Priority is set through `impact` and `urgency`, due dates are in ServiceNow's date-time format, fixed findings carry `state` 6 with a resolution code and close notes, and `correlation_display` reads CloudSitrep. Optional `CLOUDSITREP_SNOW_ASSIGNMENT_GROUP`, `CLOUDSITREP_SNOW_CALLER`, `CLOUDSITREP_SNOW_CATEGORY` and `CLOUDSITREP_SNOW_CLOSE_CODE`.
+- The Tickets folder also holds a ready-to-paste **onBefore transform script** (never opens a ticket for an already-fixed finding, leaves closed tickets alone, reopens a resolved one if the finding returns, keeps the analyst's state, assignment and priority) and a step-by-step **how to import** for that exact file.
+
 ## [0.8.0] - 2026-12-15
 
 From "what do we have?" to "what needs doing next?": this release acts on the 12.15 review.

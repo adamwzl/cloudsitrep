@@ -177,7 +177,46 @@ def write_fix_commands_txt(rows: list[dict], path: Path, title: str) -> Path:
 # ---- ticket export ------------------------------------------------------------------------------
 
 _JIRA_PRIORITY = {"High": "High", "Medium": "Medium", "Low": "Low"}
-_SNOW_PRIORITY = {"High": "2", "Medium": "3", "Low": "4"}   # 2 High, 3 Moderate, 4 Low
+# ServiceNow computes Incident priority from impact x urgency. With the default priority matrix:
+# impact 2 + urgency 1 -> 2 High, 2 + 2 -> 3 Moderate, 2 + 3 -> 4 Low.
+_SNOW_IMPACT_URGENCY = {"High": ("2", "1"), "Medium": ("2", "2"), "Low": ("2", "3")}
+
+# Columns named exactly like Incident fields, so "Auto Map Matching Fields" maps them with no typing.
+SNOW_COLUMNS = ["correlation_id", "correlation_display", "short_description", "description", "impact", "urgency",
+                "due_date", "category", "assignment_group", "caller_id", "state", "close_code", "close_notes",
+                "cloudsitrep_status", "cloudsitrep_severity", "cloudsitrep_check", "cloudsitrep_resource",
+                "cloudsitrep_account", "cloudsitrep_region"]
+
+SNOW_TRANSFORM_SCRIPT = """// CloudSitrep -> Incident transform: onBefore script
+// (System Import Sets > Transform Maps > your map > Transform Scripts > New > When: onBefore)
+(function runTransformScript(source, map, log, target /*undefined onStart*/ ) {
+    var status = String(source.u_cloudsitrep_status);
+    if (status == 'Resolved' && action == 'insert') {
+        ignore = true;          // fixed before a ticket ever existed: don't open one just to close it
+        return;
+    }
+    if (status == 'Resolved' && (target.state == 6 || target.state == 7)) {
+        ignore = true;          // already resolved or closed: leave it alone
+        return;
+    }
+    if (status == 'Open' && action == 'update') {
+        // keep the analyst's assignment, caller, category and priority: blank those source cells
+        // ("Copy empty fields" is off, so blank cells don't overwrite); description and due date refresh
+        source.u_impact = '';
+        source.u_urgency = '';
+        source.u_assignment_group = '';
+        source.u_caller_id = '';
+        source.u_category = '';
+        if (target.state == 6) {
+            source.u_state = '2';   // came back after being resolved: reopen as In Progress
+        }
+    }
+})(source, map, log, target);
+"""
+
+
+def _snow_env(name: str, default: str = "") -> str:
+    return os.environ.get(f"CLOUDSITREP_SNOW_{name}", default).strip()
 
 
 def _description(f, plain: bool = True) -> str:
@@ -213,20 +252,105 @@ def write_ticket_csvs(res: ScanResult, findings, folder: Path, base: str) -> lis
             w.writerow([_safe(f"[{f.severity}] {f.check}: {f.name or f.resource}")[:250], "Task",
                         _JIRA_PRIORITY.get(f.severity, "Medium"), "", "cloudsitrep", f.finding_id,
                         "Resolved", _safe(f"Resolved: no longer found by CloudSitrep on {res.started.date()}.")])
-    snow = folder / f"{base} - Tickets (ServiceNow).csv"
-    with open(snow, "w", newline="", encoding="utf-8") as fh:
-        w = csv.writer(fh)
-        w.writerow(["correlation_id", "short_description", "priority", "due_date", "state", "category",
-                    "cmdb_ci", "description"])
+    snow = write_servicenow(res, findings, resolved, folder, base)
+    return [jira, *snow]
+
+
+def write_servicenow(res: ScanResult, findings, resolved, folder: Path, base: str) -> list[Path]:
+    """Incident import file whose columns are Incident field names, plus the transform script and a
+    step-by-step how-to. Optional settings (environment):
+      CLOUDSITREP_SNOW_ASSIGNMENT_GROUP  assignment group name for new incidents
+      CLOUDSITREP_SNOW_CALLER            caller (user ID or name), e.g. a CloudSitrep service account
+      CLOUDSITREP_SNOW_CATEGORY          incident category value (must exist in your instance)
+      CLOUDSITREP_SNOW_CLOSE_CODE        resolution code for fixed findings (default "Solution provided")
+    """
+    group, caller = _snow_env("ASSIGNMENT_GROUP"), _snow_env("CALLER")
+    category, close_code = _snow_env("CATEGORY"), _snow_env("CLOSE_CODE", "Solution provided")
+    path = folder / f"{base} - Tickets (ServiceNow).csv"
+    taken = res.started.date().isoformat()
+    with open(path, "w", newline="", encoding="utf-8") as fh:
+        w = csv.DictWriter(fh, fieldnames=SNOW_COLUMNS)
+        w.writeheader()
         for f in findings:
-            w.writerow([f.finding_id, _safe(f"[{f.severity}] {f.check}: {f.name or f.resource}")[:160],
-                        _SNOW_PRIORITY.get(f.severity, "3"), f.due, "New", f.category, _safe(str(f.resource)),
-                        _safe(_description(f))])
+            impact, urgency = _SNOW_IMPACT_URGENCY.get(f.severity, ("2", "2"))
+            w.writerow({
+                "correlation_id": f.finding_id, "correlation_display": "CloudSitrep",
+                "short_description": _safe(f"[{f.severity}] {f.check}: {f.name or f.resource}")[:160],
+                "description": _safe(_description(f)), "impact": impact, "urgency": urgency,
+                "due_date": f"{f.due} 23:59:59" if f.due else "", "category": category,
+                "assignment_group": group, "caller_id": caller,
+                "state": "",                        # blank: new incidents start New, open ones keep their state
+                "close_code": "", "close_notes": "",
+                "cloudsitrep_status": "Open", "cloudsitrep_severity": f.severity, "cloudsitrep_check": f.check,
+                "cloudsitrep_resource": _safe(str(f.resource)), "cloudsitrep_account": f.account,
+                "cloudsitrep_region": f.region})
         for f in resolved:
-            w.writerow([f.finding_id, _safe(f"[{f.severity}] {f.check}: {f.name or f.resource}")[:160],
-                        _SNOW_PRIORITY.get(f.severity, "3"), "", "Resolved", f.category, _safe(str(f.resource)),
-                        _safe(f"Resolved: no longer found by CloudSitrep on {res.started.date()}.")])
-    return [jira, snow]
+            w.writerow({
+                "correlation_id": f.finding_id, "correlation_display": "CloudSitrep",
+                "short_description": _safe(f"[{f.severity}] {f.check}: {f.name or f.resource}")[:160],
+                "state": "6", "close_code": close_code,
+                "close_notes": f"No longer found by CloudSitrep on {taken}.",
+                "cloudsitrep_status": "Resolved", "cloudsitrep_severity": f.severity, "cloudsitrep_check": f.check,
+                "cloudsitrep_resource": _safe(str(f.resource)), "cloudsitrep_account": f.account,
+                "cloudsitrep_region": f.region})
+    script = folder / "ServiceNow - transform script (onBefore).js"
+    script.write_text(SNOW_TRANSFORM_SCRIPT, encoding="utf-8")
+    howto = folder / "ServiceNow - how to import.txt"
+    howto.write_text(SNOW_HOWTO.format(csv=path.name, group=group or "(not set)", caller=caller or "(not set)",
+                                       category=category or "(not set)", close=close_code), encoding="utf-8")
+    return [path, script, howto]
+
+
+SNOW_HOWTO = """Importing CloudSitrep findings into ServiceNow as Incidents
+==============================================================
+
+File: {csv}
+One row per finding. correlation_id is the CloudSitrep finding ID, which stays the same from run
+to run, so re-importing updates the same incident instead of creating a new one.
+Settings used for this file: assignment group {group}; caller {caller}; category {category};
+resolution code {close} (change them with CLOUDSITREP_SNOW_* - see the CloudSitrep README).
+
+FIRST TIME (about 10 minutes, admin or import_admin role)
+1. System Import Sets > Load Data. Create table, label "CloudSitrep Findings".
+   Source: File. Upload {csv}. Submit.
+2. Click "Create transform map". Target table: Incident [incident]. Save.
+3. Click "Auto Map Matching Fields". Every column named like an Incident field maps itself
+   (correlation_id, short_description, description, impact, urgency, due_date, category,
+   assignment_group, caller_id, state, close_code, close_notes, correlation_display).
+   The cloudsitrep_* columns stay unmapped (they are for the script and for searching the import set).
+4. Open the correlation_id field map and tick Coalesce. Save.
+   Leave "Copy empty fields" UNticked, so a blank cell never wipes a value in an existing incident.
+5. Transform Scripts > New. When: onBefore. Paste the contents of
+   "ServiceNow - transform script (onBefore).js". Save. The script:
+     - does not open an incident for a finding that was already fixed,
+     - leaves resolved or closed incidents alone,
+     - on open incidents only refreshes the description and due date, keeping the analyst's state,
+       assignment, caller, category and priority,
+     - reopens a resolved incident (In Progress) if the finding comes back.
+6. Back on the import set, click Transform.
+
+EVERY SITREP AFTER THAT (1 minute)
+1. System Import Sets > Load Data > Existing table: CloudSitrep Findings. Upload the new {csv}.
+2. Transform with the CloudSitrep map.
+Result: still-present findings update their incident, new findings open one, fixed findings resolve
+theirs (state 6 with the resolution code above). Findings CloudSitrep couldn't read on that run
+aren't in the file, so their incidents stay as they are.
+
+NOTES
+- Priority is set through impact and urgency: High -> 2-High, Medium -> 3-Moderate, Low -> 4-Low
+  with the default priority matrix.
+- due_date is "YYYY-MM-DD 23:59:59". If your instance shows it a few hours off, set the field
+  map's Date format to yyyy-MM-dd HH:mm:ss and the import time zone to UTC.
+- If ServiceNow rejects the resolution code, set CLOUDSITREP_SNOW_CLOSE_CODE to one of the
+  Resolution code values in your instance and re-run the sitrep.
+- A finding that comes back after its incident was Closed (state 7) updates the closed record but
+  doesn't reopen it (closed incidents are final in most instances). Search the import set for
+  cloudsitrep_status = Open rows whose incident is Closed, or open a new incident for it.
+- To automate: a Data Source (File, CSV) on the CloudSitrep Findings table plus a Scheduled Data
+  Import using this transform map.
+- First import can be large (one incident per finding). To pilot, delete the Medium and Low rows
+  from the CSV before loading it.
+"""
 
 
 def _safe(text: str) -> str:

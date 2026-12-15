@@ -1678,6 +1678,14 @@ def test_finding_ids_due_dates_fix_commands_and_tickets(tmp_path):
     tdir = next(p for p in out2 if p.name.endswith("Tickets"))
     snow = list(_csv.DictReader(open(next(tdir.glob("*ServiceNow*.csv")), encoding="utf-8")))
     assert kev_row["Finding ID"] in {r["correlation_id"] for r in snow}
+    # ServiceNow: columns are Incident field names, so Auto Map Matching Fields maps them
+    from cloudsitrep.tickets import SNOW_COLUMNS
+    assert list(snow[0]) == SNOW_COLUMNS
+    row = next(r for r in snow if r["correlation_id"] == kev_row["Finding ID"])
+    assert (row["impact"], row["urgency"]) == ("2", "1") and row["state"] == "" and row["cloudsitrep_status"] == "Open"
+    assert row["due_date"] == kev_row["Due"].split(" ")[0] + " 23:59:59"
+    assert (tdir / "ServiceNow - transform script (onBefore).js").read_text().count("ignore = true") == 2
+    assert "Auto Map Matching Fields" in (tdir / "ServiceNow - how to import.txt").read_text()
     jira = list(_csv.reader(open(next(tdir.glob("*Jira*.csv")), encoding="utf-8")))
     assert any(kev_row["Finding ID"] in r for r in jira[1:])
     assert all(not str(v).startswith("=") for r in snow for v in r.values())
@@ -1708,3 +1716,28 @@ def test_patch_schedules_collector_resolves_targets():
     web = {"InstanceId": "i-1", "_tags": {"PatchGroup": "web"}}
     other = {"InstanceId": "i-2", "_tags": {}}
     assert any(matches(ts, web) for ts in run["targets"]) and not any(matches(ts, other) for ts in run["targets"])
+
+
+
+def test_servicenow_settings_and_resolved_rows(tmp_path, monkeypatch):
+    import csv as _csv
+    from cloudsitrep.history import apply_history
+    from cloudsitrep.output import write_all
+    monkeypatch.setenv("CLOUDSITREP_SNOW_ASSIGNMENT_GROUP", "Cloud Ops")
+    monkeypatch.setenv("CLOUDSITREP_SNOW_CLOSE_CODE", "Resolved by change")
+    hist = tmp_path / "hist"
+    first = _ops_res()
+    apply_history(first, hist)
+    write_all(first, tmp_path / "a", ["xlsx"], "T")
+    fixed = _ops_res(day_offset=5)
+    fixed.rows["patch_details"] = []
+    for p in fixed.rows["patch_compliance"]:
+        p.update(MissingCount=0, CriticalMissing=0, SecurityMissing=0, PatchStatus="Compliant")
+    apply_history(fixed, hist)
+    out = write_all(fixed, tmp_path / "b", ["xlsx"], "T")
+    tdir = next(p for p in out if p.name.endswith("Tickets"))
+    rows = list(_csv.DictReader(open(next(tdir.glob("*ServiceNow*.csv")), encoding="utf-8")))
+    done = [r for r in rows if r["cloudsitrep_status"] == "Resolved"]
+    assert done and all(r["state"] == "6" and r["close_code"] == "Resolved by change" and r["close_notes"]
+                        for r in done)
+    assert all(r["assignment_group"] == "Cloud Ops" for r in rows if r["cloudsitrep_status"] == "Open")
