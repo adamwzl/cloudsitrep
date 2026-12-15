@@ -1,10 +1,10 @@
 # Changelog
 
-All notable changes to CloudCensus. Dates are UTC. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
+All notable changes to CloudCensus. Dates are US Eastern. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 Builds delivered between 0.1.0 and 0.2.0 still reported version 0.1.0; they are grouped here as 0.1.1.
 
-## [0.3.1] - 2026-12-15
+## [0.3.1] - 2026-12-14
 
 ### Changed
 - CloudShell: every export of a run is packaged into one download, `<name> - AWS Reports - <Mon YYYY>.zip`, with separate folders: `Asset Inventory/` (inventory workbook, IIW, CSVs, JSON), `Security Evidence/` (NIST 800-53 workbook) and `Scan Errors/` (only when something could not be read).
