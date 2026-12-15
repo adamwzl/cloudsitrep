@@ -444,12 +444,16 @@ def _stubbed_ctx(responses):
     from botocore.stub import Stubber
     sess = botocore.session.get_session()
     clients = {}
+    stubbers = _stubbed_ctx.stubbers = []
     for svc, calls in responses.items():
         c = sess.create_client(svc, region_name=REGION, aws_access_key_id="t", aws_secret_access_key="t")
         st = Stubber(c)
-        for op, resp in calls:
-            st.add_response(op, resp)
+        for call in calls:
+            op, resp = call[0], call[1]
+            expected = call[2] if len(call) > 2 else None
+            st.add_response(op, resp, expected) if expected is not None else st.add_response(op, resp)
         st.activate()
+        stubbers.append(st)
         clients[svc] = c
 
     class Ctx:
@@ -472,16 +476,20 @@ def _software_and_patch_rows():
     import datetime as dt
     from cloudcensus.collectors.software import patch_compliance, software_inventory
     app = lambda n, v, p="Red Hat, Inc.": {"Name": n, "Version": v, "Publisher": p, "Architecture": "x86_64"}
+    entries = lambda iid, items, token=None: {
+        "TypeName": "AWS:Application", "InstanceId": iid, "SchemaVersion": "1.1",
+        "CaptureTime": "2026-12-10T00:00:00Z", "Entries": items, **({"NextToken": token} if token else {})}
+    req = lambda iid, token=None: {"InstanceId": iid, "TypeName": "AWS:Application", "MaxResults": 50,
+                                   **({"NextToken": token} if token else {})}
     sw_ctx = _stubbed_ctx({
-        "ssm": [("get_inventory", {"Entities": [
-            {"Id": "i-aaa", "Data": {"AWS:Application": {"TypeName": "AWS:Application", "SchemaVersion": "1.1",
-                                                          "CaptureTime": "2026-12-10T00:00:00Z",
-                                                          "Content": [app("openssl", "3.0.7"), app("nginx", "1.24.0")]}}},
-            {"Id": "i-bbb", "Data": {"AWS:Application": {"TypeName": "AWS:Application", "SchemaVersion": "1.1",
-                                                          "CaptureTime": "2026-12-10T00:00:00Z",
-                                                          "Content": [app("openssl", "3.0.7"),
-                                                                      app("=HYPERLINK(1)", "1")]}}},
-            {"Id": "i-ccc", "Data": {}}]})],
+        "ssm": [("describe_instance_information", {"InstanceInformationList": [
+                    {"InstanceId": "i-aaa"}, {"InstanceId": "i-bbb"}, {"InstanceId": "i-ccc"}]}, None),
+                # i-aaa spans two pages: the second must be requested with the NextToken
+                ("list_inventory_entries", entries("i-aaa", [app("openssl", "3.0.7")], "page2"), req("i-aaa")),
+                ("list_inventory_entries", entries("i-aaa", [app("nginx", "1.24.0")]), req("i-aaa", "page2")),
+                ("list_inventory_entries", entries("i-bbb", [app("openssl", "3.0.7"), app("=HYPERLINK(1)", "1")]),
+                 req("i-bbb")),
+                ("list_inventory_entries", entries("i-ccc", []), req("i-ccc"))],
         "ec2": [EC2_NAMES]})
     now = dt.datetime.now(dt.timezone.utc)
     pc_ctx = _stubbed_ctx({
@@ -496,12 +504,15 @@ def _software_and_patch_rows():
                      "CriticalNonCompliantCount": 2, "SecurityNonCompliantCount": 1, "InstalledCount": 80}]})],
         "ec2": [EC2_NAMES]})
     tag = lambda rows: [{"Account": "123456789012", "Region": REGION, **r} for r in rows]
-    return tag(software_inventory(sw_ctx)), tag(patch_compliance(pc_ctx))
+    sw = tag(software_inventory(sw_ctx))
+    pc = tag(patch_compliance(pc_ctx))
+    return sw, pc
 
 
 def test_software_and_patch_collectors():
     sw, pc = _software_and_patch_rows()
     assert len(sw) == 4 and {r["InstanceName"] for r in sw} == {"web1", "db1"}
+    assert {r["Software"] for r in sw if r["InstanceId"] == "i-aaa"} == {"openssl", "nginx"}  # both pages
     assert {(r["Software"], r["Version"]) for r in sw} >= {("openssl", "3.0.7"), ("nginx", "1.24.0")}
     by = {r["InstanceId"]: r for r in pc}
     assert by["i-aaa"]["PatchStatus"] == "Compliant"
@@ -636,3 +647,23 @@ def test_patch_details_and_links(tmp_path):
         block = {pd.cell(row=x, column=dhdr.index("InstanceId") + 1).value for x in range(target, target + n)}
         assert block == {iid}
         assert pd.cell(row=target, column=dhdr.index("InstanceId") + 1).hyperlink.location == f"'Patch Compliance'!A{r}"
+
+
+def test_paginate_follows_nexttoken_without_sdk_paginator():
+    from cloudcensus.util import paginate
+
+    class C:
+        calls = []
+
+        def can_paginate(self, op):
+            return False
+
+        def list_things(self, **kw):
+            self.calls.append(kw.get("NextToken"))
+            pages = {None: ({"Items": [1, 2], "NextToken": "a"}), "a": {"Items": [3], "NextToken": "b"},
+                     "b": {"Items": [4]}}
+            return pages[kw.get("NextToken")]
+
+    c = C()
+    assert list(paginate(c, "list_things", "Items", Foo=1)) == [1, 2, 3, 4]
+    assert c.calls == [None, "a", "b"]

@@ -4,6 +4,12 @@ All notable changes to CloudCensus. Dates are US Eastern. The format follows [Ke
 
 Builds delivered between 0.1.0 and 0.2.0 still reported version 0.1.0; they are grouped here as 0.1.1.
 
+## [0.3.2] - 2026-12-14
+
+### Fixed
+- Software Inventory failed with `InvalidResultAttributeException`: `ssm:GetInventory` only accepts `AWS:InstanceInformation` as a result attribute. Installed applications are now read per managed instance with `ssm:ListInventoryEntries` (type `AWS:Application`). The IAM policy swaps `ssm:GetInventory` for `ssm:ListInventoryEntries` (still 56 actions).
+- Calls without an SDK paginator now follow `NextToken`, so results are never cut to the first page (`ListInventoryEntries` returns at most 50 entries per call).
+
 ## [0.3.1] - 2026-12-14
 
 ### Changed

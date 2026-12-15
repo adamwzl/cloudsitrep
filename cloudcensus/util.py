@@ -12,8 +12,17 @@ def paginate(client, operation: str, result_key: str, **kwargs) -> Iterator[Any]
     if client.can_paginate(operation):
         for page in client.get_paginator(operation).paginate(**kwargs):
             yield from page.get(result_key, [])
-    else:
-        yield from getattr(client, operation)(**kwargs).get(result_key, [])
+        return
+    # No SDK paginator for this call: follow NextToken by hand, so results are never
+    # silently cut to the first page (e.g. ssm:ListInventoryEntries returns 50 at most).
+    call = getattr(client, operation)
+    token = None
+    for _ in range(100000):  # hard stop against a service that never ends the token chain
+        resp = call(**kwargs, **({"NextToken": token} if token else {}))
+        yield from resp.get(result_key, [])
+        token = resp.get("NextToken")
+        if not token:
+            return
 
 
 def tag_dict(tags: Iterable[dict] | dict | None) -> dict[str, str]:

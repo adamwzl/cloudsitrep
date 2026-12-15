@@ -19,35 +19,43 @@ def _instance_names(ctx) -> dict:
 
 
 @collector("software_inventory", "Software Inventory", "core", "ssm",
-           actions=["ssm:GetInventory", "ec2:DescribeInstances"])
+           actions=["ssm:DescribeInstanceInformation", "ssm:ListInventoryEntries", "ec2:DescribeInstances"])
 def software_inventory(ctx):
+    """Installed applications per managed instance (SSM Inventory type AWS:Application).
+
+    Uses ListInventoryEntries per instance: GetInventory's ResultAttributes only accepts
+    AWS:InstanceInformation, so it cannot return applications."""
     ssm = ctx.client("ssm")
-    names = None
+    managed = [i["InstanceId"] for i in paginate(ssm, "describe_instance_information", "InstanceInformationList")
+               if i.get("InstanceId", "").startswith(("i-", "mi-"))]
+    if not managed:
+        return []
+    names = _instance_names(ctx)
     rows = []
-    entities = paginate(ssm, "get_inventory", "Entities",
-                        ResultAttributes=[{"TypeName": "AWS:Application"}])
-    for ent in entities:
-        iid = ent.get("Id", "")
-        app = (ent.get("Data") or {}).get("AWS:Application") or {}
-        content = app.get("Content") or []
-        if not content:
-            continue
-        if names is None:
-            names = _instance_names(ctx)
-        for a in content:
-            rows.append({
-                "InstanceId": iid,
-                "InstanceName": names.get(iid, ""),
-                "Software": a.get("Name", ""),
-                "Version": a.get("Version", ""),
-                "Release": a.get("Release", ""),
-                "Publisher": a.get("Publisher", ""),
-                "Architecture": a.get("Architecture", ""),
-                "Type": a.get("ApplicationType", ""),
-                "InstalledTime": a.get("InstalledTime", ""),
-                "PackageId": a.get("PackageId", ""),
-                "InventoryCaptured": app.get("CaptureTime", ""),
-            })
+    for iid in managed:
+        captured = ""
+        token = None
+        while True:
+            resp = ssm.list_inventory_entries(InstanceId=iid, TypeName="AWS:Application", MaxResults=50,
+                                              **({"NextToken": token} if token else {}))
+            captured = resp.get("CaptureTime", captured)
+            for a in resp.get("Entries", []):
+                rows.append({
+                    "InstanceId": iid,
+                    "InstanceName": names.get(iid, ""),
+                    "Software": a.get("Name", ""),
+                    "Version": a.get("Version", ""),
+                    "Release": a.get("Release", ""),
+                    "Publisher": a.get("Publisher", ""),
+                    "Architecture": a.get("Architecture", ""),
+                    "Type": a.get("ApplicationType", ""),
+                    "InstalledTime": a.get("InstalledTime", ""),
+                    "PackageId": a.get("PackageId", ""),
+                    "InventoryCaptured": captured,
+                })
+            token = resp.get("NextToken")
+            if not token:
+                break
     return rows
 
 

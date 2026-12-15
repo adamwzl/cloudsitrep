@@ -59,7 +59,7 @@
         "ssm:DescribeInstanceInformation",
         "ssm:DescribeInstancePatchStates",
         "ssm:DescribeInstancePatches",
-        "ssm:GetInventory",
+        "ssm:ListInventoryEntries",
         "sts:GetCallerIdentity"
       ],
       "Resource": "*"
