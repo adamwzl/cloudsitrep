@@ -3,6 +3,15 @@ from ..registry import collector
 from ..util import join, name_tag, paginate, tag_dict, tags_str
 
 
+def _stopped_since(i) -> str:
+    """'User initiated (2024-01-31 10:00:00 GMT)' -> '2024-01-31' for stopped instances."""
+    import re
+    if (i.get("State") or {}).get("Name") != "stopped":
+        return ""
+    m = re.search(r"\((\d{4}-\d{2}-\d{2})", i.get("StateTransitionReason") or "")
+    return m.group(1) if m else ""
+
+
 @collector("ec2_instances", "EC2 Instances", "core", "ec2",
            actions=["ec2:DescribeInstances", "ec2:DescribeImages", "ssm:DescribeInstanceInformation"])
 def ec2_instances(ctx):
@@ -43,6 +52,7 @@ def ec2_instances(ctx):
             "SecurityGroups": join(g["GroupId"] for g in i.get("SecurityGroups", [])),
             "RootVolumes": join(b["Ebs"]["VolumeId"] for b in i.get("BlockDeviceMappings", []) if "Ebs" in b),
             "LaunchTime": i.get("LaunchTime"),
+            "StoppedSince": _stopped_since(i),
             "Tags": tags_str(i.get("Tags")),
             "_tags": tag_dict(i.get("Tags")),
         })

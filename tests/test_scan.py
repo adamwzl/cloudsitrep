@@ -27,6 +27,8 @@ def ssm_gap_in_moto(monkeypatch):
     def call(self, operation, params):
         if operation == "DescribeInstanceInformation" and botocore_stubber.enabled:
             return {"InstanceInformationList": []}
+        if operation == "ListProtectedResources" and botocore_stubber.enabled:   # also not in moto
+            return {"Results": []}
         return real(self, operation, params)
     monkeypatch.setattr(BaseClient, "_make_api_call", call)
 
@@ -968,3 +970,92 @@ def test_fips_setting(monkeypatch):
     monkeypatch.setenv("CLOUDCENSUS_FIPS", "maybe")
     with pytest.raises(ValueError):
         fips_setting(None)
+
+
+@mock_aws
+def test_ops_collectors_and_operations_checks(tmp_path):
+    from cloudcensus.opschecks import run_ops_checks
+    ec2 = boto3.client("ec2", region_name=REGION)
+    ec2.create_volume(AvailabilityZone=f"{REGION}a", Size=20, VolumeType="gp2")      # unattached + gp2
+    ec2.allocate_address(Domain="vpc")                                                # idle EIP
+    vpc = ec2.create_vpc(CidrBlock="10.9.0.0/16")["Vpc"]["VpcId"]
+    sub = ec2.create_subnet(VpcId=vpc, CidrBlock="10.9.1.0/24")["Subnet"]["SubnetId"]
+    eip = ec2.allocate_address(Domain="vpc")["AllocationId"]
+    ec2.create_nat_gateway(SubnetId=sub, AllocationId=eip)
+    boto3.client("dynamodb", region_name=REGION).create_table(
+        TableName="orders", KeySchema=[{"AttributeName": "id", "KeyType": "HASH"}],
+        AttributeDefinitions=[{"AttributeName": "id", "AttributeType": "S"}], BillingMode="PAY_PER_REQUEST")
+    boto3.client("sqs", region_name=REGION).create_queue(QueueName="jobs")
+    boto3.client("secretsmanager", region_name=REGION).create_secret(Name="db/app", SecretString="never-read")
+    boto3.client("ecr", region_name=REGION).create_repository(repositoryName="web")
+    boto3.client("sns", region_name=REGION).create_topic(Name="alerts")
+    boto3.client("ecs", region_name=REGION).create_cluster(clusterName="apps")
+    boto3.client("efs", region_name=REGION).create_file_system(CreationToken="share")
+    cw = boto3.client("cloudwatch", region_name=REGION)
+    cw.put_metric_alarm(AlarmName="cpu-high", MetricName="CPUUtilization", Namespace="AWS/EC2", Statistic="Average",
+                        Period=300, EvaluationPeriods=1, Threshold=90, ComparisonOperator="GreaterThanThreshold")
+    cw.set_alarm_state(AlarmName="cpu-high", StateValue="ALARM", StateReason="test")
+
+    res = run_scan(AwsContext(), select(["ops", "ebs_volumes", "ec2_instances"]), [REGION], quiet=True)
+    assert not [e for e in res.errors if e["Severity"] != "info"]
+    R = res.rows
+    assert len(R["nat_gateways"]) == 1 and len(R["elastic_ips"]) == 2 and R["ecs_clusters"][0]["ClusterName"] == "apps"
+    assert R["dynamodb_tables"][0]["PointInTimeRecovery"] is False and R["dynamodb_tables"][0]["_arn"]
+    assert R["secrets"][0]["Name"] == "db/app" and "never-read" not in str(R["secrets"])   # metadata only
+    assert R["efs_filesystems"][0]["_arn"] and R["sns_topics"][0]["TopicName"] == "alerts"
+
+    findings, checks = run_ops_checks(res)
+    got = {(f.check, f.resource_type) for f in findings}
+    for expected in [("Unattached EBS volume", "EBS Volume"), ("gp2 volume (gp3 is cheaper)", "EBS Volume"),
+                     ("Elastic IP not attached", "Elastic IP"), ("DynamoDB point-in-time recovery off", "DynamoDB Table"),
+                     ("Resource not protected by AWS Backup", "DynamoDB Table"),
+                     ("Resource not protected by AWS Backup", "EFS File System"),
+                     ("CloudWatch alarm in ALARM state", "CloudWatch Alarm"),
+                     ("CloudWatch alarm with no actions", "CloudWatch Alarm"), ("Secret not rotated", "Secret"),
+                     ("ECR repository without scan on push", "ECR Repository"),
+                     ("SQS queue without a dead-letter queue", "SQS Queue")]:
+        assert expected in got, expected
+    # one EIP is used by the NAT gateway, the other is idle
+    assert sum(f.check == "Elastic IP not attached" for f in findings) == 1
+    # checks with no source collector in this scan are not listed at all
+    assert not any(c.check.startswith("RDS") for c in checks)
+
+    from cloudcensus.output import write_all
+    xlsx = write_all(res, tmp_path, ["xlsx", "csv", "json"], "Ops")
+    wb = load_workbook(xlsx[0])
+    assert wb.sheetnames[:2] == ["Summary", "Operations Checks"]
+    sev = [r[0] for r in wb["Operations Checks"].iter_rows(min_row=5, values_only=True) if r[0] in ("High", "Medium", "Low")]
+    assert sev == sorted(sev, key={"High": 0, "Medium": 1, "Low": 2}.get)
+    assert (xlsx[1] / "Operations Checks.csv").exists()
+    assert json.loads(xlsx[2].read_text())["operations_checks"]["findings"]
+
+
+def test_ops_checks_partial_data_and_patching():
+    from cloudcensus.opschecks import check_rows, run_ops_checks
+    from cloudcensus.registry import load_all
+    cols = load_all()
+    res = _res({
+        "ec2_instances": [
+            {"InstanceId": "i-1", "Region": REGION, "State": "running", "InstanceType": "m4.large",
+             "OS": "RHEL 7", "OSSupport": "End of maintenance (2024-06-30)", "SSMAgent": "Not managed"},
+            {"InstanceId": "i-2", "Region": REGION, "State": "stopped", "InstanceType": "t3.small",
+             "StoppedSince": "2025-01-01", "SSMAgent": "Online"}],
+        "patch_compliance": [{"InstanceId": "i-1", "Region": REGION, "MissingCount": 3, "FailedCount": 0,
+                              "CriticalNonCompliant": 1, "InstalledPendingReboot": 2}],
+        "backup_protected_resources": [],
+    })
+    res.collectors = [cols["ec2_instances"], cols["patch_compliance"], cols["backup_protected_resources"]]
+    res.errors = [{"Collector": "backup_protected_resources", "Region": REGION, "Severity": "error",
+                   "Code": "AccessDenied", "Message": "denied"}]
+    findings, checks = run_ops_checks(res)
+    got = {(f.check, f.severity) for f in findings}
+    assert ("Operating system past or near end of support", "High") in got
+    assert ("Running instance not managed by Systems Manager", "Medium") in got
+    assert ("Instance missing patches or with failed patches", "High") in got
+    assert ("Instance pending reboot after patching", "Medium") in got
+    assert ("Previous-generation instance type", "Low") in got
+    assert ("Instance stopped more than 30 days", "Low") in got
+    # Backup list unreadable: no false "not protected" findings, and the check says so
+    assert not any(f.check == "Resource not protected by AWS Backup" for f in findings)
+    status = {r["Check"]: r["Status"] for r in check_rows(checks)}
+    assert status["Resource not protected by AWS Backup"].startswith("Partly checked - source data incomplete")

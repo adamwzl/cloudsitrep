@@ -148,7 +148,7 @@ def _rewrite_app_props(path: Path) -> None:
     tmp.replace(path)
 
 
-def write_xlsx(res: ScanResult, path: Path, account_name: str = "") -> Path:
+def write_xlsx(res: ScanResult, path: Path, account_name: str = "", ops=None) -> Path:
     from openpyxl import Workbook
     from openpyxl.styles import Alignment, PatternFill
     from openpyxl.styles import Font as _Font
@@ -182,7 +182,7 @@ def write_xlsx(res: ScanResult, path: Path, account_name: str = "") -> Path:
     link_font = Font(color="0563C1", underline="single")
     grey = Font(color="999999")
     group_label = {"core": "Core infrastructure", "iam": "IAM & identity",
-                   "security": "Security & compliance", "stack": "Platform services"}
+                   "security": "Security & compliance", "stack": "Platform services", "ops": "IT operations"}
 
     def ts(dt):
         return dt.astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M:%S") if dt else ""
@@ -213,7 +213,15 @@ def write_xlsx(res: ScanResult, path: Path, account_name: str = "") -> Path:
         ws.append((label, value))
         ws.cell(row=ws.max_row, column=1).font = Font(bold=True)
         ws.cell(row=ws.max_row, column=2).alignment = left
-    os_link_row = sw_link_row = None
+    os_link_row = sw_link_row = ops_link_row = None
+    if ops is not None:
+        findings, results = ops
+        n_high = sum(f.severity == "High" for f in findings)
+        partly = sum(bool(c.not_checked) for c in results)
+        ws.append(("Operations checks", f"{len(findings)} findings ({n_high} high) from {len(results)} checks"
+                   + (f", {partly} partly checked" if partly else "") + " ->"))
+        ws.cell(row=ws.max_row, column=1).font = Font(bold=True)
+        ops_link_row = ws.max_row
     if res.rows.get("ec2_instances"):
         ws.append(("Operating systems", "OS Summary ->"))
         ws.cell(row=ws.max_row, column=1).font = Font(bold=True)
@@ -230,7 +238,7 @@ def write_xlsx(res: ScanResult, path: Path, account_name: str = "") -> Path:
             sw_link_row = ws.max_row
     ws.append(())
 
-    used_titles = {"Summary", "OS Summary", "Software Summary"}
+    used_titles = {"Summary", "Operations Checks", "OS Summary", "Software Summary"}
     sheet_for: dict[str, str] = {}
     for col in res.collectors:
         title = re.sub(r"\s+", " ", re.sub(r"[\[\]:*?/\\]", " ", col.title)).strip()[:31]
@@ -274,10 +282,62 @@ def write_xlsx(res: ScanResult, path: Path, account_name: str = "") -> Path:
     ws.column_dimensions["C"].width = 11
     ws.sheet_view.showGridLines = False
 
+    # Operations Checks (right after Summary): what needs doing, then the per-check status
+    if ops is not None:
+        from .opschecks import FINDING_COLUMNS, NOT_COVERED, check_rows, finding_rows
+        findings, results = ops
+        sh = wb.create_sheet("Operations Checks", 1)
+        sh.append(("Operations Checks",))
+        sh.cell(row=1, column=1).font = Font(bold=True, size=14)
+        sh.append((f"Read-only findings from this scan, highest severity first. {NOT_COVERED}",))
+        sh.cell(row=2, column=1).font = Font(italic=True, color="666666")
+        sh.cell(row=2, column=1).alignment = Alignment(wrap_text=True, vertical="top")
+        sh.merge_cells(start_row=2, start_column=1, end_row=2, end_column=len(FINDING_COLUMNS))
+        sh.row_dimensions[2].height = 32
+        sh.append(())
+        sh.append(FINDING_COLUMNS)
+        head = sh.max_row
+        for c in range(1, len(FINDING_COLUMNS) + 1):
+            cell = sh.cell(row=head, column=c)
+            cell.font, cell.fill = head_font, head_fill
+        sev_fill = {"High": PatternFill("solid", fgColor="F8CBAD"), "Medium": PatternFill("solid", fgColor="FFE699")}
+        frows = finding_rows(findings)
+        for r in frows:
+            sh.append([_cell(r[c]) for c in FINDING_COLUMNS])
+            if r["Severity"] in sev_fill:
+                sh.cell(row=sh.max_row, column=1).fill = sev_fill[r["Severity"]]
+        if not frows:
+            sh.append(("None", "", "No operations findings in the data collected"))
+        sh.auto_filter.ref = f"A{head}:{get_column_letter(len(FINDING_COLUMNS))}{sh.max_row}"
+        sh.freeze_panes = f"A{head + 1}"
+        sh.append(())
+        sh.append(())
+        sh.append(("Check status",))
+        crow = sh.max_row
+        sh.cell(row=crow, column=1).font = Font(bold=True)
+        cols = ("Findings", "Category", "Check", "Checked", "Status")   # lines up with the widths above
+        sh.append(cols)
+        for c in range(1, len(cols) + 1):
+            cell = sh.cell(row=sh.max_row, column=c)
+            cell.font, cell.fill = head_font, head_fill
+        orange = Font(color="C65911")
+        for r in check_rows(results):
+            sh.append([r[c] for c in cols])
+            for c in (1, 4):
+                sh.cell(row=sh.max_row, column=c).alignment = left
+            if r["Status"].startswith("Partly"):
+                sh.cell(row=sh.max_row, column=5).font = orange
+        for letter, width in zip("ABCDEFGHI", (11, 22, 46, 18, 34, 22, 15, 60, 70)):
+            sh.column_dimensions[letter].width = width
+        if ops_link_row:
+            cell = ws.cell(row=ops_link_row, column=2)
+            internal_link(cell, "Operations Checks")
+            cell.font = link_font
+
     # OS summary
     summary = os_summary(res)
     if summary:
-        sh = wb.create_sheet("OS Summary", 1)
+        sh = wb.create_sheet("OS Summary", 2 if ops is not None else 1)
         cols = list(summary[0])
         sh.append(cols)
         for r in summary:
@@ -303,7 +363,7 @@ def write_xlsx(res: ScanResult, path: Path, account_name: str = "") -> Path:
     # Software summary (distinct software, how many instances have it)
     sw = software_summary(res)
     if sw:
-        sh = wb.create_sheet("Software Summary", 2 if summary else 1)
+        sh = wb.create_sheet("Software Summary", 1 + (ops is not None) + bool(summary))
         cols = list(sw[0])
         sh.append(cols)
         for r in sw:
@@ -493,8 +553,14 @@ def write_errors_xlsx(res: ScanResult, path: Path, account_name: str = "") -> Pa
     return _save_workbook(wb, res, path, errors_title(res, account_name))
 
 
-def write_csv(res: ScanResult, directory: Path) -> Path:
+def write_csv(res: ScanResult, directory: Path, ops=None) -> Path:
     directory.mkdir(parents=True, exist_ok=True)
+    if ops is not None:
+        from .opschecks import FINDING_COLUMNS, finding_rows
+        with open(directory / "Operations Checks.csv", "w", newline="", encoding="utf-8") as fh:
+            w = csv.DictWriter(fh, fieldnames=list(FINDING_COLUMNS))
+            w.writeheader()
+            w.writerows({k: _csv_safe(v) for k, v in r.items()} for r in finding_rows(ops[0]))
     for col in res.collectors:
         rows = res.rows.get(col.key, [])
         if not rows:
@@ -520,7 +586,7 @@ def write_csv(res: ScanResult, directory: Path) -> Path:
     return directory
 
 
-def write_json(res: ScanResult, path: Path) -> Path:
+def write_json(res: ScanResult, path: Path, ops=None) -> Path:
     def default(o):
         if isinstance(o, (datetime, date)):
             return o.isoformat()
@@ -535,6 +601,9 @@ def write_json(res: ScanResult, path: Path) -> Path:
                       for k, rows in res.rows.items()},
         "os_summary": os_summary(res),
     }
+    if ops is not None:
+        from .opschecks import check_rows, finding_rows
+        doc["operations_checks"] = {"findings": finding_rows(ops[0]), "checks": check_rows(ops[1])}
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(doc, default=default, indent=2), encoding="utf-8")
     return path
@@ -596,14 +665,16 @@ def write_all(res: ScanResult, out_dir: Path, formats: list[str], account_name: 
               iiw: bool = False, iiw_template: Path | None = None, evidence: bool = False) -> list[Path]:
     base = base_name(res, account_name)
     inv, sec_cols = split_inventory(res)
+    from .opschecks import run_ops_checks
+    ops = run_ops_checks(res)     # from the full scan: patch data lives in the security sheets
     written = []
     for fmt in formats:
         if fmt == "xlsx":
-            written.append(write_xlsx(inv, _unique(out_dir / f"{base}.xlsx"), account_name))
+            written.append(write_xlsx(inv, _unique(out_dir / f"{base}.xlsx"), account_name, ops))
         elif fmt == "csv":
-            written.append(write_csv(inv, _unique(out_dir / f"{base} CSV")))
+            written.append(write_csv(inv, _unique(out_dir / f"{base} CSV"), ops))
         elif fmt == "json":
-            written.append(write_json(inv, _unique(out_dir / f"{base}.json")))
+            written.append(write_json(inv, _unique(out_dir / f"{base}.json"), ops))
         else:
             raise ValueError(f"unknown format {fmt!r}; choose from {', '.join(FORMATS)}")
     if iiw or iiw_template:
