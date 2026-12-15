@@ -4,6 +4,11 @@ All notable changes to CloudSitrep (named CloudCensus before 0.6.0). Dates are U
 
 Builds delivered between 0.1.0 and 0.2.0 still reported version 0.1.0; they are grouped here as 0.1.1.
 
+## [0.7.1] - 2026-12-15
+
+### Fixed
+- Every way of running CloudSitrep (`cloudsitrep`/`sitrep` from a git clone or pip, the menu, and `run.sh`) now ends with the same download banner. It shows the **full path** of the zip (never a relative `output/...` path), what's inside it, and the CloudShell steps: Actions -> Download file -> paste the path. The plain path is also printed on stdout for scripts.
+
 ## [0.7.0] - 2026-12-15
 
 ### Added

@@ -1172,3 +1172,18 @@ def test_dependency_gate():
                    [node.module] if isinstance(node, ast.ImportFrom) and node.level == 0 and node.module else []
             for m in mods:
                 assert m.split(".")[0] in allowed, f"{py.name} imports {m}"
+
+
+@mock_aws
+def test_download_banner_shows_full_path(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("AWS_EXECUTION_ENV", "CloudShell")
+    monkeypatch.chdir(tmp_path)
+    rc = main(["scan", "-r", REGION, "-s", "vpcs", "-o", "output", "-n", "PROD"])   # relative -o, like a git clone
+    out, err = capsys.readouterr()
+    zpath = out.strip().splitlines()[-1]
+    assert rc == 0 and os.path.isabs(zpath)
+    assert Path(zpath).parent == Path(os.path.realpath(tmp_path / "output")) and Path(zpath).exists()
+    banner = err[err.index(" Download:"):]
+    assert f" Download:   {zpath}" in banner
+    assert "CloudShell: Actions -> Download file -> paste the full path above" in banner
+    assert err.rstrip().endswith("=" * 72)                       # the banner is the last thing printed

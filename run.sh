@@ -110,22 +110,6 @@ sys.argv = ["cloudsitrep"] + sys.argv[2:]
 sys.exit(main())'
 cc() { "$PY" -E -B -c "$LAUNCH" "$SEARCH" "$@"; }
 
-# Print where the run's single download is (CloudSitrep writes its path to RESULT_FILE).
-show_result() {
-  local zipf=""
-  [ -s "$RESULT_FILE" ] && zipf="$(cat "$RESULT_FILE")"
-  rm -f "$RESULT_FILE"
-  [ -n "$zipf" ] || return 0
-  echo
-  echo "============================================================"
-  echo " Download:   $zipf"
-  echo " Audit log:  $OUT_ROOT/audit.log"
-  echo
-  echo " CloudShell: Actions -> Download file -> paste the full path"
-  echo " (the name contains spaces - copy everything after 'Download:')"
-  echo "============================================================"
-}
-
 if [ "${1:-}" = "verify" ]; then verify_bundle 1; exit $?; fi
 verify_bundle 0 || exit 5   # 5 = bundle integrity check failed (3/4 are scan statuses)
 
@@ -137,19 +121,16 @@ case "${1:-}" in
   policy)  cc policy "${@:2}"; exit 0 ;;
   menu)
     mkdir -p "$OUT_ROOT"
-    RESULT_FILE="$(mktemp "$OUT_ROOT/.result.XXXXXX")"
-    CLOUDSITREP_OUTPUT="$OUT_ROOT" CLOUDSITREP_AUDIT_LOG="$OUT_ROOT/audit.log" \
-      CLOUDSITREP_RESULT_FILE="$RESULT_FILE" cc menu || rc=$?
-    show_result; exit "${rc:-0}" ;;
+    CLOUDSITREP_OUTPUT="$OUT_ROOT" CLOUDSITREP_AUDIT_LOG="$OUT_ROOT/audit.log" cc menu || rc=$?
+    exit "${rc:-0}" ;;
   *)
     mkdir -p "$OUT_ROOT"
-    RESULT_FILE="$(mktemp "$OUT_ROOT/.result.XXXXXX")"
     if [ "$#" -eq 0 ]; then
       set -- -f xlsx,csv            # default: everything, all enabled regions
     fi
     has_fmt=0; for a in "$@"; do case "$a" in -f|--format|--format=*) has_fmt=1;; esac; done
     [ "$has_fmt" -eq 1 ] || set -- "$@" -f xlsx,csv
     rc=0
-    CLOUDSITREP_RESULT_FILE="$RESULT_FILE" cc scan -o "$OUT_ROOT" --audit-log "$OUT_ROOT/audit.log" "$@" || rc=$?
-    show_result; exit "$rc" ;;
+    cc scan -o "$OUT_ROOT" --audit-log "$OUT_ROOT/audit.log" "$@" || rc=$?
+    exit "$rc" ;;
 esac

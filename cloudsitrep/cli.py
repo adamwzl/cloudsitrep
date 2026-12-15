@@ -317,15 +317,13 @@ def do_scan(profile, regions, services, formats, output, account_name="", worker
                 append_audit_record(Path(audit_log), aws, result, paths + [zpath], account_name, contexts)
         finally:
             shutil.rmtree(stage, ignore_errors=True)
+        zpath = Path(os.path.realpath(zpath))    # full path: what CloudShell's Download file needs
         print(zpath)
-        if not quiet:
-            for folder, item in contents(zpath):
-                print(f"  {folder + '/':<20}{item}", file=sys.stderr)
         result_file = os.environ.get("CLOUDSITREP_RESULT_FILE")
         if result_file:
             Path(result_file).write_text(str(zpath), encoding="utf-8")
     else:
-        paths = write_all(result, output, formats, account_name)
+        paths = [Path(os.path.realpath(p)) for p in write_all(result, output, formats, account_name)]
         if audit_log:
             from .audit import append_audit_record
             append_audit_record(Path(audit_log), aws, result, paths, account_name, contexts)
@@ -336,7 +334,41 @@ def do_scan(profile, regions, services, formats, output, account_name="", worker
     if not quiet and status != "Complete":
         print(f"WARNING: scan {status.upper()} - some data could not be read; see the Scan Errors workbook.",
               file=sys.stderr)
+    if not quiet:
+        print_download_banner(zpath if zip_output else None, [] if zip_output else paths, audit_log)
     return EXIT_CODES[status]
+
+
+def in_cloudshell() -> bool:
+    return os.environ.get("AWS_EXECUTION_ENV", "").startswith("CloudShell")
+
+
+def print_download_banner(zpath: Path | None, files: list[Path], audit_log) -> None:
+    """Last thing on screen: the full path to download, and how to get it out of CloudShell."""
+    sys.stdout.flush()   # the plain path (stdout) first, the banner last
+    err = sys.stderr
+    print("", file=err)
+    print("=" * 72, file=err)
+    if zpath is not None:
+        print(f" Download:   {zpath}", file=err)
+        from .package import contents
+        for folder, item in contents(zpath):
+            print(f"   {folder + '/':<18}{item}", file=err)
+    else:
+        print(" Files:", file=err)
+        for p in files:
+            print(f"   {p}", file=err)
+    if audit_log:
+        print(f" Audit log:  {os.path.realpath(audit_log)}", file=err)
+    print("", file=err)
+    if zpath is not None:
+        if in_cloudshell():
+            print(" CloudShell: Actions -> Download file -> paste the full path above", file=err)
+            print(" (the name contains spaces - copy everything after 'Download:')", file=err)
+        else:
+            print(" Copy the file from the path above. In AWS CloudShell: Actions -> Download file", file=err)
+            print(" -> paste the full path (everything after 'Download:').", file=err)
+    print("=" * 72, file=err)
 
 
 def main(argv: list[str] | None = None) -> int:
