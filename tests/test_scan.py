@@ -1206,3 +1206,53 @@ def test_download_banner_shows_full_path(tmp_path, monkeypatch, capsys):
     assert f" Download:   {zpath}" in banner
     assert "CloudShell: Actions -> Download file -> paste the full path above" in banner
     assert err.rstrip().endswith("=" * 72)                       # the banner is the last thing printed
+
+
+def test_ssm_managed_and_not_managed(tmp_path):
+    import datetime as dt
+    from cloudsitrep.collectors.software import ssm_managed_nodes
+    from cloudsitrep.output import write_all
+    from cloudsitrep.registry import select as sel
+    from cloudsitrep.runner import ScanResult
+    ctx = _stubbed_ctx({"ssm": [("describe_instance_information", {"InstanceInformationList": [
+        {"InstanceId": "i-0aaaaaaaaaaaaaaa1", "PingStatus": "Online", "AgentVersion": "3.3.1", "IsLatestVersion": True,
+         "PlatformName": "Amazon Linux", "PlatformVersion": "2023", "ComputerName": "ip-10-0-0-1"},
+        {"InstanceId": "i-0aaaaaaaaaaaaaaa2", "PingStatus": "ConnectionLost", "AgentVersion": "3.1.0",
+         "IsLatestVersion": False},
+        {"InstanceId": "mi-0bbbbbbbbbbbbbbb1", "PingStatus": "Online", "IamRole": "SSMServiceRole",
+         "ComputerName": "onprem-db"}]})]})
+    nodes = ssm_managed_nodes(ctx)
+    assert [n["NodeType"] for n in nodes] == ["EC2", "EC2", "Hybrid / on-premises"]
+    for n in nodes:
+        n.update(Account="123456789012", Region=REGION)
+    ec2 = [{"Account": "123456789012", "Region": REGION, "InstanceId": iid, "Name": name, "State": state,
+            "IamInstanceProfile": prof, "OS": "RHEL 9"}
+           for iid, name, state, prof in (("i-0aaaaaaaaaaaaaaa1", "web1", "running", "SSMCore"),
+                                          ("i-0aaaaaaaaaaaaaaa2", "web2", "running", "SSMCore"),
+                                          ("i-0ccccccccccccccc1", "noprofile", "running", ""),
+                                          ("i-0ccccccccccccccc2", "hasprofile", "running", "AppRole"),
+                                          ("i-0ccccccccccccccc3", "parked", "stopped", ""),
+                                          ("i-0ccccccccccccccc4", "otherregion", "running", ""))]
+    ec2[-1]["Region"] = "us-west-2"
+    now = dt.datetime.now(dt.timezone.utc)
+    res = ScanResult("123456789012", "aws", "arn:aws:iam::123456789012:user/jdoe", [REGION, "us-west-2"],
+                     started=now, finished=now, rows={"ec2_instances": ec2, "ssm_managed_nodes": nodes},
+                     collectors=sel(["ec2_instances", "ssm_managed_nodes"]),
+                     errors=[{"Account": "123456789012", "Collector": "ssm_managed_nodes", "Region": "us-west-2",
+                              "Severity": "error", "Code": "AccessDenied", "Message": "denied"}])
+    wb = load_workbook(write_all(res, tmp_path, ["xlsx"], "T")[0])
+    names = wb.sheetnames
+    assert names.index("SSM Managed") + 1 == names.index("SSM Not Managed") < names.index("EC2 Instances")
+    m = [dict(zip([c.value for c in wb["SSM Managed"][1]], r)) for r in wb["SSM Managed"].iter_rows(min_row=2, values_only=True)]
+    assert [(r["InstanceId"], r["Health"]) for r in m][0] == ("i-0aaaaaaaaaaaaaaa2", "Offline - agent not checking in")
+    assert {r["Name"] for r in m} == {"web1", "web2", "onprem-db"}
+    u = {r[1]: r for r in wb["SSM Not Managed"].iter_rows(min_row=2, values_only=True)}
+    hdr = [c.value for c in wb["SSM Not Managed"][1]]
+    cause = {k: v[hdr.index("LikelyCause")] for k, v in u.items()}
+    assert set(u) == {"i-0ccccccccccccccc1", "i-0ccccccccccccccc2", "i-0ccccccccccccccc3", "i-0ccccccccccccccc4"}
+    assert cause["i-0ccccccccccccccc1"] == "No IAM instance profile"
+    assert "AppRole" in cause["i-0ccccccccccccccc2"]
+    assert cause["i-0ccccccccccccccc3"].startswith("Instance is stopped")
+    assert u["i-0ccccccccccccccc4"][0] == "Unknown (SSM data unreadable)"      # never "not managed" on a denied read
+    summary = " ".join(str(c.value) for r in wb["Summary"].iter_rows() for c in r if c.value)
+    assert "3 managed (1 offline); 3 EC2 instances not managed (2 running); 1 unknown" in summary

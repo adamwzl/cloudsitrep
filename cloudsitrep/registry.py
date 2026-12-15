@@ -11,6 +11,7 @@ from typing import Callable
 
 GROUPS: dict[str, str] = {
     "core": "Core infrastructure (EC2 + OS + installed software, EBS, VPC, security groups, ELB, RDS, S3)",
+    "ssm": "Systems Manager: which servers are managed by SSM, and which are not (and why)",
     "patching": "Patch Manager: per-instance patch compliance, patch details, baselines, patch schedules",
     "ops": "IT operations (NAT/endpoints/TGW/EIPs, Auto Scaling, ECS/ECR, DynamoDB, ElastiCache, EFS, "
            "SQS/SNS, Secrets metadata, CloudFront, API Gateway, AWS Backup, CloudWatch alarms)",

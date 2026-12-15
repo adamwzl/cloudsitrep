@@ -283,3 +283,29 @@ def patch_details(ctx):
                 "InstalledTime": p.get("InstalledTime", ""),
             })
     return rows
+
+
+@collector("ssm_managed_nodes", "SSM Managed", "ssm", "ssm", actions=["ssm:DescribeInstanceInformation"])
+def ssm_managed_nodes(ctx):
+    """Every node registered with Systems Manager in the region: EC2 instances and hybrid (mi-) servers."""
+    rows = []
+    for i in paginate(ctx.client("ssm"), "describe_instance_information", "InstanceInformationList"):
+        iid = i.get("InstanceId", "")
+        rows.append({
+            "InstanceId": iid,
+            "ComputerName": i.get("ComputerName", ""),
+            "NodeType": "EC2" if iid.startswith("i-") else "Hybrid / on-premises",
+            "PingStatus": i.get("PingStatus", ""),
+            "LastPing": i.get("LastPingDateTime", ""),
+            "AgentVersion": i.get("AgentVersion", ""),
+            "AgentLatest": i.get("IsLatestVersion"),
+            "PlatformType": i.get("PlatformType", ""),
+            "Platform": f"{i.get('PlatformName', '')} {i.get('PlatformVersion', '')}".strip(),
+            "IPAddress": i.get("IPAddress", ""),
+            "IamRole": i.get("IamRole", ""),
+            "RegistrationDate": i.get("RegistrationDate", ""),
+            "AssociationStatus": i.get("AssociationStatus", ""),
+            "LastAssociationRun": i.get("LastSuccessfulAssociationExecutionDate", ""),
+            "SourceType": i.get("SourceType", ""),
+        })
+    return rows

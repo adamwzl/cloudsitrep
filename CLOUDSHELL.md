@@ -30,7 +30,7 @@ It works in both commercial and **GovCloud** CloudShell, and needs nothing insta
 ./run.sh help                              # all options
 ```
 
-Groups for `-s`: `core`, `patching`, `ops`, `iam`, `stack`. Formats for `-f`: `xlsx`, `csv`, `json`.
+Groups for `-s`: `core`, `ssm`, `patching`, `ops`, `iam`, `stack`. Formats for `-f`: `xlsx`, `csv`, `json`.
 
 ## 3. Download the results
 

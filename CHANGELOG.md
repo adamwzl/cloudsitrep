@@ -4,6 +4,14 @@ All notable changes to CloudSitrep (named CloudCensus before 0.6.0). Dates are U
 
 Builds delivered between 0.1.0 and 0.2.0 still reported version 0.1.0; they are grouped here as 0.1.1.
 
+## [0.7.3] - 2026-12-15
+
+### Added
+- **Systems Manager** section (teal tabs, between Overview and Patching) with two sheets:
+  - **SSM Managed**: every node registered with SSM (EC2 and hybrid/on-premises), problem nodes first: health (healthy, offline, agent out of date), ping status and last check-in, agent version, OS, instance profile or hybrid IAM role, association status.
+  - **SSM Not Managed**: every EC2 instance SSM doesn't know about, with the likely cause (no instance profile, stopped, or a profile but no registered agent) and the fix. Where the SSM list couldn't be read, instances are shown as Unknown, never as not managed.
+- New `ssm` service group (`-s ssm,ec2_instances` for an SSM coverage report). The Summary has a Systems Manager line that links to SSM Not Managed.
+
 ## [0.7.2] - 2026-12-15
 
 ### Added

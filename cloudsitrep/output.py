@@ -144,6 +144,7 @@ def _rewrite_app_props(path: Path) -> None:
 # (name, tab colour, report sheets that lead the section, collector keys in reading order)
 SECTIONS = [
     ("Overview", "1F3864", ["Briefing", "Summary", "Operations Checks", "Changes"], []),
+    ("Systems Manager", "00A3A3", [], ["ssm_managed_nodes", "__SSM Not Managed"]),
     ("Patching", "7030A0", ["Patch Dashboard"],
      ["patch_compliance", "__Missing Patches", "patch_details", "patch_baselines", "patch_schedules"]),
     ("Compute", "2E75B6", ["OS Summary", "Software Summary"],
@@ -260,6 +261,15 @@ def write_xlsx(res: ScanResult, path: Path, account_name: str = "", ops=None) ->
                    + (f", {partly} partly checked" if partly else "") + " ->"))
         ws.cell(row=ws.max_row, column=1).font = Font(bold=True)
         ops_link_row = ws.max_row
+    ssm_link_row = None
+    if "ssm_managed_nodes" in res.rows:
+        from .ssm import coverage
+        c = coverage(res)
+        ws.append(("Systems Manager", f"{c['managed']} managed ({c['offline']} offline); {c['not_managed']} EC2 "
+                   f"instances not managed ({c['running_not_managed']} running)"
+                   + (f"; {c['unknown']} unknown" if c["unknown"] else "") + " ->"))
+        ws.cell(row=ws.max_row, column=1).font = Font(bold=True)
+        ssm_link_row = ws.max_row
     patch_link_row = None
     if "patch_compliance" in res.rows:
         from .patching import dashboard as _dash
@@ -286,7 +296,7 @@ def write_xlsx(res: ScanResult, path: Path, account_name: str = "", ops=None) ->
     ws.append(())
 
     used_titles = {"Summary", "Operations Checks", "Patch Dashboard", "Missing Patches", "OS Summary",
-                   "Software Summary"}
+                   "Software Summary", "SSM Not Managed", "Briefing", "Changes"}
     sheet_for: dict[str, str] = {}
     for col in res.collectors:
         title = re.sub(r"\s+", " ", re.sub(r"[\[\]:*?/\\]", " ", col.title)).strip()[:31]
@@ -411,6 +421,27 @@ def write_xlsx(res: ScanResult, path: Path, account_name: str = "", ops=None) ->
                 sh.auto_filter.ref = sh.dimensions
             autosize(sh, mp, cols)
 
+    # Systems Manager: EC2 instances SSM doesn't manage, with the likely cause and the fix
+    if "ssm_managed_nodes" in res.rows:
+        from .ssm import unmanaged_rows
+        um = unmanaged_rows(res)
+        sh = wb.create_sheet("SSM Not Managed")
+        cols = ["Status", "InstanceId", "Name", "Account", "Region", "State", "OS", "InstanceType",
+                "IamInstanceProfile", "LikelyCause", "Fix", "VpcId", "SubnetId", "PrivateIp", "LaunchTime"]
+        sh.append(cols)
+        for r in um:
+            sh.append([_cell(r[c]) for c in cols])
+        if not um:
+            sh.append(("", "", "Every EC2 instance in this scan is managed by Systems Manager"))
+        style_header(sh, len(cols))
+        if um:
+            sh.auto_filter.ref = sh.dimensions
+        autosize(sh, um, cols)
+        if ssm_link_row:
+            cell = ws.cell(row=ssm_link_row, column=2)
+            internal_link(cell, "SSM Not Managed")
+            cell.font = link_font
+
     # OS summary
     summary = os_summary(res)
     if summary:
@@ -459,6 +490,9 @@ def write_xlsx(res: ScanResult, path: Path, account_name: str = "", ops=None) ->
         if col.key == "patch_compliance":
             from .patching import status_rows
             rows = status_rows(res)   # every instance, including those Patch Manager can't see
+        elif col.key == "ssm_managed_nodes":
+            from .ssm import managed_rows
+            rows = managed_rows(res)
         sh = wb.create_sheet(sheet_for[col.key])
         cols = _columns(rows) or ["Account", "Region", "(no resources found)"]
         sh.append(cols)
@@ -479,6 +513,12 @@ def write_xlsx(res: ScanResult, path: Path, account_name: str = "", ops=None) ->
                     link_header="PatchDetails")
     if "patch_compliance" in sheet_for:
         _colour_status(wb[sheet_for["patch_compliance"]], PatternFill)
+    if "ssm_managed_nodes" in sheet_for:
+        _colour_column(wb[sheet_for["ssm_managed_nodes"]], "Health", PatternFill,
+                       {"Offline - agent not checking in": "F8CBAD", "Agent out of date": "FFE699", "Healthy": "C6EFCE"})
+    if "SSM Not Managed" in wb.sheetnames:
+        _colour_column(wb["SSM Not Managed"], "Status", PatternFill,
+                       {"Not managed": "F8CBAD", "Unknown (SSM data unreadable)": "EDEDED"})
     if ops is not None:
         write_briefing(wb.create_sheet("Briefing", 0), res, ops, account_name, Font, head_font, head_fill, link_font)
     if res.extras.get("changes") is not None:
@@ -680,10 +720,15 @@ def write_csv(res: ScanResult, directory: Path, ops=None) -> Path:
     if "patch_compliance" in res.rows:
         from .patching import missing_patch_rows, status_rows
         extra = [("Missing Patches", missing_patch_rows(res))]
+    if "ssm_managed_nodes" in res.rows:
+        from .ssm import managed_rows, unmanaged_rows
+        extra.append(("SSM Not Managed", unmanaged_rows(res)))
     for col in res.collectors:
         rows = res.rows.get(col.key, [])
         if col.key == "patch_compliance":
             rows = status_rows(res)
+        elif col.key == "ssm_managed_nodes":
+            rows = managed_rows(res)
         if not rows:
             continue
         cols = _columns(rows)
@@ -735,6 +780,10 @@ def write_json(res: ScanResult, path: Path, ops=None) -> Path:
         doc["patching"] = {"status": status_rows(res), "missing_patches": missing_patch_rows(res),
                            "summary": {k: v for k, v in d.items() if k not in ("top_missing", "schedules")}}
         doc["resources"]["patch_compliance"] = doc["patching"]["status"]
+    if "ssm_managed_nodes" in res.rows:
+        from .ssm import coverage, managed_rows, unmanaged_rows
+        doc["ssm"] = {"managed": managed_rows(res), "not_managed": unmanaged_rows(res), "summary": coverage(res)}
+        doc["resources"]["ssm_managed_nodes"] = doc["ssm"]["managed"]
     if ops is not None:
         from .opschecks import check_rows, finding_rows
         doc["operations_checks"] = {"findings": finding_rows(ops[0]), "checks": check_rows(ops[1])}
@@ -743,7 +792,7 @@ def write_json(res: ScanResult, path: Path, ops=None) -> Path:
     return path
 
 
-NOT_RESOURCES = ("software_inventory", "patch_compliance", "patch_details")  # rows about instances
+NOT_RESOURCES = ("software_inventory", "patch_compliance", "patch_details", "ssm_managed_nodes")  # rows about instances
 
 def split_inventory(res: ScanResult) -> ScanResult:
     """The report's view of the scan: sheets in reading order and rows grouped per instance."""
@@ -774,6 +823,17 @@ def split_inventory(res: ScanResult) -> ScanResult:
 _STATUS_FILL = {"Non-compliant": "F8CBAD", "Reboot pending": "FFE699", "Compliant": "C6EFCE",
                 "Never scanned": "FCE4D6", "Not managed (no SSM agent)": "FCE4D6",
                 "Unknown (patch data unreadable)": "EDEDED"}
+
+
+def _colour_column(ws, header: str, PatternFill, colours: dict) -> None:
+    hdr = [c.value for c in ws[1]]
+    if header not in hdr:
+        return
+    col = hdr.index(header) + 1
+    for r in range(2, ws.max_row + 1):
+        colour = colours.get(ws.cell(row=r, column=col).value)
+        if colour:
+            ws.cell(row=r, column=col).fill = PatternFill("solid", fgColor=colour)
 
 
 def _colour_status(ws, PatternFill) -> None:

@@ -31,6 +31,7 @@ Requires Python 3.9+, `boto3` and `openpyxl`.
 cloudsitrep                                   # interactive menu
 cloudsitrep scan                              # everything, all enabled regions
 cloudsitrep scan -s patching,ec2_instances    # patch report only (fast)
+cloudsitrep scan -s ssm,ec2_instances         # SSM coverage only: managed vs not managed
 cloudsitrep scan -r us-gov-west-1,us-gov-east-1 -n "PROD-GOV"
 cloudsitrep scan --boundary regions.txt --fips      # regions (and account) from a file, FIPS endpoints
 cloudsitrep scan --org                        # every account in the Organization (via CloudSitrepReadOnly)
@@ -49,7 +50,7 @@ Each scan ends with a banner showing the **full path** of the download and, in C
 | `-p/--profile` | AWS profile (defaults to `AWS_PROFILE` / the default credential chain, so SSO, env vars and instance roles all work) |
 | `-r/--regions` | Comma-separated regions, `all` (default: every enabled region) or `us` (enabled US regions). Mixable, e.g. `us,eu-west-1` |
 | `--boundary FILE` | A file listing the regions to scan (and optionally account IDs, one per line). The scan is limited to them and refuses unlisted accounts. Also `CLOUDSITREP_BOUNDARY` |
-| `-s/--services` | Groups (`core`, `patching`, `ops`, `iam`, `stack`) and/or collector keys |
+| `-s/--services` | Groups (`core`, `ssm`, `patching`, `ops`, `iam`, `stack`) and/or collector keys |
 | `-f/--format` | `xlsx`, `csv`, `json` (comma-separated) |
 | `-o/--output` | Output directory (default `./output`) |
 | `-n/--account-name` | Friendly name shown in the report title and file names |
@@ -88,7 +89,8 @@ Sheets, in order:
 | **Missing Patches** | Every missing or failed patch across the fleet, known-exploited first: severity, KEV CVEs and ransomware use, classification, KB, CVEs, oldest days missing, how many and which instances |
 | **Changes** | New findings, resolved findings and patch status changes since the last sitrep |
 | OS Summary, Software Summary | Instances per OS (with end-of-support flags); installed software across the fleet |
-| One sheet per resource type | Grouped by section with a tab colour each: Patching, Compute, Network, Storage & backup, Databases & messaging, Identity & secrets, Monitoring |
+| **SSM Managed / SSM Not Managed** | Every server registered with Systems Manager (problem nodes first), and every EC2 instance that isn't, with the likely cause and the fix |
+| One sheet per resource type | Grouped by section with a tab colour each: Systems Manager, Patching, Compute, Network, Storage & backup, Databases & messaging, Identity & secrets, Monitoring |
 
 ## Patch Manager
 
@@ -178,6 +180,7 @@ A check only reports on data that was actually read. If a call was denied in a r
 | Group | Resource types |
 |---|---|
 | `core` | EC2 instances (OS and version, end-of-support status, SSM agent, installed software, IMDSv2), EBS volumes and snapshots, VPCs, subnets, security group rules, load balancers (listeners, TLS policy, target health), RDS instances and clusters, S3 buckets |
+| `ssm` | Systems Manager nodes: the **SSM Managed** and **SSM Not Managed** sheets (with likely cause and fix for each unmanaged instance) |
 | `patching` | Patch compliance per instance, patch details, patch baselines, patch schedules (maintenance windows and associations) |
 | `ops` | NAT gateways, VPC endpoints, Transit Gateways, Elastic IPs, Auto Scaling groups, ECS, ECR, DynamoDB, ElastiCache, EFS, SQS, SNS, Secrets Manager (names and rotation only, never values), CloudFront, API Gateway, AWS Backup plans and protected resources, CloudWatch alarms |
 | `iam` | Users (MFA, console access, key age and last use, admin flag), roles, customer-managed policies, account settings |
