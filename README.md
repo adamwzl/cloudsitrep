@@ -77,11 +77,11 @@ Each scan ends with a banner showing the **full path** of the download and, in C
 
 ## The report
 
-Sheets, in order. Tabs are grouped by section and coloured by it (Excel can't fold tabs themselves, so the Briefing's workbook guide is the collapsible index):
+Sheets, in order. Tabs are grouped by section and coloured by it (Excel can't fold tabs themselves, so the Briefing's workbook guide is the collapsible index). Every sheet's first row is a navigation bar: `< Briefing`, `< Previous`, `Next >` and where you are; it stays in view while you scroll and doesn't print. On data sheets the column headers are on row 2. Instance IDs on the patch, SSM and findings sheets link to the instance on EC2 Instances:
 
 | Sheet | What it shows |
 |---|---|
-| **Briefing** | One printable page: bottom line, key figures against the last sitrep with the change, compliance trend, top 10 actions, what changed. Below it, the **workbook guide**: the tab-colour legend, and each section as a +/- group of links to its sheets with a line on what each shows. Every other sheet has a **< Briefing** link on its first row back to here |
+| **Briefing** | One printable page: bottom line, key figures against the last sitrep with the change, compliance trend, top 10 actions, what changed. Key figures and top actions are links to the sheet (or finding) behind them. Below it, the **workbook guide**: the tab-colour legend, and each section as a +/- group of links to its sheets with a line on what each shows and its size |
 | **Summary** | Account(s), regions, scan status, patch compliance headline, resource counts with links |
 | **Operations Checks** | Every finding with severity, resource, detail and suggested action, highest severity first (patching leads), then a status line per check |
 | **Patch Dashboard** | Fleet patch status, key figures, breakdown by OS, region and patch group, most widespread missing patches |

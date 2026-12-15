@@ -94,7 +94,7 @@ def test_full_scan_and_outputs(tmp_path):
     paths = write_all(res, tmp_path, ["xlsx", "csv", "json"], "TEST")
     wb = load_workbook(paths[0])
     assert "Summary" in wb.sheetnames and "EC2 Instances" in wb.sheetnames
-    assert wb["EC2 Instances"].max_row == 2
+    assert wb["EC2 Instances"].max_row == 3   # navigation bar, header, one instance
     assert (paths[1] / "EC2 Instances.csv").exists()
     assert json.loads(paths[2].read_text())["account"] == aws.account
 
@@ -538,9 +538,9 @@ def test_software_and_patch_outputs(tmp_path):
     openssl = next(r for r in summ if r[0] == "openssl")
     assert openssl[3] == 2  # on two instances
     assert all(c.data_type != "f" for row in inv["Software Inventory"].iter_rows() for c in row)
-    ec2_hdr = [c.value for c in inv["EC2 Instances"][1]]
+    ec2_hdr = [c.value for c in inv["EC2 Instances"][2]]
     col = ec2_hdr.index("InstalledSoftware")
-    vals = {r[ec2_hdr.index("InstanceId")].value: r[col].value for r in inv["EC2 Instances"].iter_rows(min_row=2)}
+    vals = {r[ec2_hdr.index("InstanceId")].value: r[col].value for r in inv["EC2 Instances"].iter_rows(min_row=3)}
     assert vals["i-aaa"] == "2 packages" and vals["i-ddd"].startswith("Not collected")
     summary_text = " ".join(str(c.value) for r in inv["Summary"].iter_rows() for c in r if c.value)
     assert "2 of 4 running instances inventoried" in summary_text
@@ -550,8 +550,8 @@ def test_software_and_patch_outputs(tmp_path):
 
     # Patch Compliance lists EVERY instance, worst first, including the one without an SSM agent
     ws = inv["Patch Compliance"]
-    hdr = [c.value for c in ws[1]]
-    status = [(r[hdr.index("InstanceId")].value, r[hdr.index("PatchStatus")].value) for r in ws.iter_rows(min_row=2)]
+    hdr = [c.value for c in ws[2]]
+    status = [(r[hdr.index("InstanceId")].value, r[hdr.index("PatchStatus")].value) for r in ws.iter_rows(min_row=3)]
     assert status == [("i-bbb", "Non-compliant"), ("i-aaa", "Compliant"), ("i-ccc", "Never scanned"),
                       ("i-ddd", "Not managed (no SSM agent)")]
     dash = {r[0]: r[1] for r in inv["Patch Dashboard"].iter_rows(values_only=True) if r and r[0]}
@@ -582,9 +582,9 @@ def test_instance_links_to_its_software(tmp_path):
                      collectors=sel(["ec2_instances", "software_inventory"]))
     wb = load_workbook(write_all(res, tmp_path, ["xlsx"], "TestSystem")[0])
     ec2_ws, sw_ws = wb["EC2 Instances"], wb["Software Inventory"]
-    hdr = [c.value for c in ec2_ws[1]]
-    sw_hdr = [c.value for c in sw_ws[1]]
-    for r in range(2, ec2_ws.max_row + 1):
+    hdr = [c.value for c in ec2_ws[2]]
+    sw_hdr = [c.value for c in sw_ws[2]]
+    for r in range(3, ec2_ws.max_row + 1):
         iid = ec2_ws.cell(row=r, column=hdr.index("InstanceId") + 1).value
         cell = ec2_ws.cell(row=r, column=hdr.index("InstalledSoftware") + 1)
         if iid == "i-ccc":                      # no software -> no link
@@ -633,8 +633,8 @@ def test_patch_details_and_links(tmp_path):
     from cloudsitrep.output import write_all
     wb = load_workbook(write_all(res, tmp_path, ["xlsx"], "TestSystem")[0])
     pc, pd = wb["Patch Compliance"], wb["Patch Details"]
-    hdr, dhdr = [c.value for c in pc[1]], [c.value for c in pd[1]]
-    for r in range(2, pc.max_row + 1):
+    hdr, dhdr = [c.value for c in pc[2]], [c.value for c in pd[2]]
+    for r in range(3, pc.max_row + 1):
         iid = pc.cell(row=r, column=hdr.index("InstanceId") + 1).value
         cell = pc.cell(row=r, column=hdr.index("PatchDetails") + 1)
         if iid == "i-ccc":
@@ -643,8 +643,8 @@ def test_patch_details_and_links(tmp_path):
         target = int(cell.hyperlink.location.split("!A")[1])
         assert pd.cell(row=target, column=dhdr.index("InstanceId") + 1).value == iid
         assert pd.cell(row=target, column=dhdr.index("InstanceId") + 1).hyperlink.location == f"'Patch Compliance'!A{r}"
-    mp = [r for r in wb["Missing Patches"].iter_rows(min_row=2, values_only=True)]
-    hdr = [c.value for c in wb["Missing Patches"][1]]
+    mp = [r for r in wb["Missing Patches"].iter_rows(min_row=3, values_only=True)]
+    hdr = [c.value for c in wb["Missing Patches"][2]]
     titles = {r[hdr.index("Title")]: dict(zip(hdr, r)) for r in mp}
     assert set(titles) == {"curl-8.5.0-2", "KB5034439"}           # missing + failed, never installed ones
     assert titles["curl-8.5.0-2"]["Instances"] == 1 and titles["curl-8.5.0-2"]["InstanceNames"] == "web1"
@@ -688,10 +688,10 @@ def test_software_and_patch_sheets_grouped_by_instance(tmp_path):
     assert names.index("Software Inventory") == names.index("EC2 Instances") + 1
     ws = wb["Software Inventory"]
     assert ws.sheet_properties.outlinePr.summaryBelow is False
-    hdr = [c.value for c in ws[1]]
+    hdr = [c.value for c in ws[2]]
     sw_col, id_col = hdr.index("Software") + 1, hdr.index("InstanceId") + 1
     headers = {}
-    for r in range(2, ws.max_row + 1):
+    for r in range(3, ws.max_row + 1):
         v = ws.cell(row=r, column=sw_col).value
         if ws.cell(row=r, column=sw_col).font.bold:
             headers[ws.cell(row=r, column=id_col).value] = (r, v)
@@ -704,8 +704,8 @@ def test_software_and_patch_sheets_grouped_by_instance(tmp_path):
     assert headers["i-bbb"][0] < headers["i-aaa"][0]
     # the EC2 link lands on the instance's header row, which stays visible when collapsed
     e = wb["EC2 Instances"]
-    eh = [c.value for c in e[1]]
-    for r in range(2, e.max_row + 1):
+    eh = [c.value for c in e[2]]
+    for r in range(3, e.max_row + 1):
         iid = e.cell(row=r, column=eh.index("InstanceId") + 1).value
         loc = e.cell(row=r, column=eh.index("InstalledSoftware") + 1).hyperlink.location
         assert loc == f"'Software Inventory'!A{headers[iid][0]}"
@@ -1130,11 +1130,11 @@ def test_known_exploited_patches_lead(tmp_path):
     assert findings[0].check == "Missing patch fixes a known-exploited CVE (CISA KEV)" and kev_cve in findings[0].detail
     wb = load_workbook(write_all(res, tmp_path, ["xlsx"], "T")[0])
     mp = wb["Missing Patches"]
-    hdr = [c.value for c in mp[1]]
-    assert mp.cell(row=2, column=hdr.index("KnownExploited") + 1).value == kev_cve
+    hdr = [c.value for c in mp[2]]
+    assert mp.cell(row=3, column=hdr.index("KnownExploited") + 1).value == kev_cve
     pc = wb["Patch Compliance"]
-    phdr = [c.value for c in pc[1]]
-    assert pc.cell(row=2, column=phdr.index("KnownExploitedMissing") + 1).value == 1
+    phdr = [c.value for c in pc[2]]
+    assert pc.cell(row=3, column=phdr.index("KnownExploitedMissing") + 1).value == 1
 
 
 @mock_aws
@@ -1243,11 +1243,11 @@ def test_ssm_managed_and_not_managed(tmp_path):
     wb = load_workbook(write_all(res, tmp_path, ["xlsx"], "T")[0])
     names = wb.sheetnames
     assert names.index("SSM Managed") + 1 == names.index("SSM Not Managed") < names.index("EC2 Instances")
-    m = [dict(zip([c.value for c in wb["SSM Managed"][1]], r)) for r in wb["SSM Managed"].iter_rows(min_row=2, values_only=True)]
+    m = [dict(zip([c.value for c in wb["SSM Managed"][2]], r)) for r in wb["SSM Managed"].iter_rows(min_row=3, values_only=True)]
     assert [(r["InstanceId"], r["Health"]) for r in m][0] == ("i-0aaaaaaaaaaaaaaa2", "Offline - agent not checking in")
     assert {r["Name"] for r in m} == {"web1", "web2", "onprem-db"}
-    u = {r[1]: r for r in wb["SSM Not Managed"].iter_rows(min_row=2, values_only=True)}
-    hdr = [c.value for c in wb["SSM Not Managed"][1]]
+    u = {r[1]: r for r in wb["SSM Not Managed"].iter_rows(min_row=3, values_only=True)}
+    hdr = [c.value for c in wb["SSM Not Managed"][2]]
     cause = {k: v[hdr.index("LikelyCause")] for k, v in u.items()}
     assert set(u) == {"i-0ccccccccccccccc1", "i-0ccccccccccccccc2", "i-0ccccccccccccccc3", "i-0ccccccccccccccc4"}
     assert cause["i-0ccccccccccccccc1"] == "No IAM instance profile"
@@ -1256,6 +1256,13 @@ def test_ssm_managed_and_not_managed(tmp_path):
     assert u["i-0ccccccccccccccc4"][0] == "Unknown (SSM data unreadable)"      # never "not managed" on a denied read
     summary = " ".join(str(c.value) for r in wb["Summary"].iter_rows() for c in r if c.value)
     assert "3 managed (1 offline); 3 EC2 instances not managed (2 running); 1 unknown" in summary
+    # instance IDs open the instance's row on EC2 Instances, and top actions open their findings
+    ec2_ws = wb["EC2 Instances"]
+    ec2_row = {r[[c.value for c in ec2_ws[2]].index("InstanceId")].value: r[0].row for r in ec2_ws.iter_rows(min_row=3)}
+    for r in wb["SSM Not Managed"].iter_rows(min_row=3):
+        cell = r[hdr.index("InstanceId")]
+        assert cell.hyperlink.location == f"'EC2 Instances'!A{ec2_row[cell.value]}"
+
 
 
 def test_briefing_workbook_guide_and_back_links(tmp_path):
@@ -1267,8 +1274,8 @@ def test_briefing_workbook_guide_and_back_links(tmp_path):
             "State": "running", "OS": "RHEL 9"}]
     now = dt.datetime.now(dt.timezone.utc)
     res = ScanResult("123456789012", "aws", "arn:aws:iam::123456789012:user/jdoe", [REGION],
-                     started=now, finished=now, rows={"ec2_instances": ec2, "vpcs": []},
-                     collectors=sel(["ec2_instances", "vpcs"]), marking="COMPANY CONFIDENTIAL")
+                     started=now, finished=now, rows={"ec2_instances": ec2, "vpcs": [], "patch_compliance": []},
+                     collectors=sel(["ec2_instances", "vpcs", "patch_compliance"]), marking="COMPANY CONFIDENTIAL")
     wb = load_workbook(write_all(res, tmp_path, ["xlsx"], "T")[0])
     br = wb["Briefing"]
     rows = list(br.iter_rows())
@@ -1276,7 +1283,7 @@ def test_briefing_workbook_guide_and_back_links(tmp_path):
     guide = rows[start + 3:]
     colours = {name: tab for name, tab, _, _ in SECTIONS}
     sections = [r for r in guide if r[0].value in colours]
-    assert [r[0].value for r in sections][:2] == ["Overview", "Compute"]
+    assert [r[0].value for r in sections][:3] == ["Overview", "Patching", "Compute"]
     for r in sections:                                     # legend: the cell carries the tab colour
         assert r[0].fill.fgColor.rgb.endswith(colours[r[0].value])
         assert r[3].value                                   # and a description
@@ -1297,3 +1304,23 @@ def test_briefing_workbook_guide_and_back_links(tmp_path):
             assert cell.hyperlink.location == "'Briefing'!A1", name
             if ws["A1"].value == "COMPANY CONFIDENTIAL":
                 assert cell.column == 9
+            i = wb.sheetnames.index(name)
+            nav = {c.value: c.hyperlink.location for c in ws[1] if c.hyperlink is not None}
+            assert nav["< Previous"] == f"'{wb.sheetnames[i - 1]}'!A1"
+            if i + 1 < len(wb.sheetnames):
+                assert nav["Next >"] == f"'{wb.sheetnames[i + 1]}'!A1"
+    assert "Compute: sheet 2 of 2" in [c.value for c in wb["EC2 Instances"][1]]   # OS Summary, EC2 Instances
+    # key figures on the Briefing open the sheet behind them
+    figs = {r[0].value: r[0].hyperlink.location for r in rows[:start] if r[0].hyperlink is not None}
+    assert figs["High findings"] == "'Operations Checks'!A1"
+    assert figs["Scan status"] == "'Summary'!A1"
+    # top actions open their first finding on Operations Checks
+    actions = [r[0] for r in br.iter_rows() if r[0].hyperlink is not None
+               and r[0].hyperlink.location.startswith("'Operations Checks'!A") and r[0].hyperlink.location != "'Operations Checks'!A1"]
+    assert actions
+    ops_ws = wb["Operations Checks"]
+    for a in actions:
+        row = int(a.hyperlink.location.split("!A")[1])
+        assert a.value in [c.value for c in ops_ws[row]]
+    # guide shows each sheet's size
+    assert listed["EC2 Instances"][1].value == "1 row" and listed["VPCs"][1].value == "empty"

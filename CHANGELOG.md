@@ -7,8 +7,14 @@ Builds delivered between 0.1.0 and 0.2.0 still reported version 0.1.0; they are 
 ## [0.7.4] - 2026-12-15
 
 ### Added
-- **Workbook guide** on the Briefing (its own printed page): a colour legend for the tab sections, each section with a one-line description and a collapsible group (+/-) listing its sheets as links, each with what it shows.
-- A **< Briefing** link on the first row of every other sheet, so you can jump back without scrolling the tabs.
+- **Workbook guide** on the Briefing (its own printed page): a colour legend for the tab sections, each section a collapsible group (+/-) listing its sheets as links, with what each shows and how many rows it has (empty sheets greyed).
+- **Navigation bar** on the first row of every sheet: `< Briefing`, `< Previous`, `Next >` and where you are (for example "Patching: sheet 3 of 6"). It stays in view while scrolling and is left out of printouts.
+- **Click-through on the Briefing**: each key figure opens the sheet behind it (patch compliance -> Patch Dashboard, not managed -> SSM Not Managed, High findings -> Operations Checks), and each top action opens its first finding on Operations Checks.
+- **Instance links**: instance IDs on Patch Compliance, SSM Managed, SSM Not Managed and Operations Checks open that instance's row on EC2 Instances.
+- Column headers repeat on every printed page.
+
+### Changed
+- Data sheets keep row 1 for the navigation bar: column headers are on row 2 and data starts on row 3 (CSV and JSON outputs are unchanged).
 
 ## [0.7.3] - 2026-12-15
 

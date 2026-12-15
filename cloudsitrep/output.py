@@ -163,6 +163,9 @@ SECTIONS = [
      ["iam_users", "iam_roles", "iam_policies", "iam_account_settings", "secrets"]),
     ("Monitoring", "7F7F7F", [], ["cloudwatch_alarms"]),
 ]
+# Data sheets: row 1 is the navigation bar, row 2 the column headers
+DATA_HEADER_ROW = 2
+
 SECTION_NOTES = {
     "Overview": "Start here: the bottom line, key figures, what needs doing and what changed.",
     "Systems Manager": "Which servers SSM manages and which it doesn't (and why). Patch Manager only sees managed servers.",
@@ -272,10 +275,17 @@ def write_xlsx(res: ScanResult, path: Path, account_name: str = "", ops=None) ->
 
     def style_header(ws, ncols):
         for c in range(1, ncols + 1):
-            cell = ws.cell(row=1, column=c)
+            cell = ws.cell(row=DATA_HEADER_ROW, column=c)
             cell.font, cell.fill = head_font, head_fill
             cell.alignment = Alignment(vertical="center")
-        ws.freeze_panes = "A2"
+        ws.freeze_panes = f"A{DATA_HEADER_ROW + 1}"   # navigation bar and header stay in view
+
+    def start_table(ws, cols):
+        ws.append(())          # row 1: navigation bar (filled in once every sheet exists)
+        ws.append(cols)        # row 2: column headers
+
+    def filter_all(ws):
+        ws.auto_filter.ref = f"A{DATA_HEADER_ROW}:{get_column_letter(ws.max_column)}{ws.max_row}"
 
     def autosize(ws, rows, cols):
         for i, name in enumerate(cols, 1):
@@ -478,14 +488,14 @@ def write_xlsx(res: ScanResult, path: Path, account_name: str = "", ops=None) ->
             pos += 1
             cols = ["Severity", "KnownExploited", "Ransomware", "Classification", "Title", "KBId", "Instances",
                     "Missing", "Failed", "OldestDaysMissing", "CVEs", "InstanceNames"]
-            sh.append(cols)
+            start_table(sh, cols)
             for r in mp:
                 sh.append([_cell(r[c]) for c in cols])
             if not mp:
                 sh.append(("", "", "No missing or failed patches reported by Patch Manager"))
             style_header(sh, len(cols))
             if mp:
-                sh.auto_filter.ref = sh.dimensions
+                filter_all(sh)
             autosize(sh, mp, cols)
 
     # Systems Manager: EC2 instances SSM doesn't manage, with the likely cause and the fix
@@ -495,14 +505,14 @@ def write_xlsx(res: ScanResult, path: Path, account_name: str = "", ops=None) ->
         sh = wb.create_sheet("SSM Not Managed")
         cols = ["Status", "InstanceId", "Name", "Account", "Region", "State", "OS", "InstanceType",
                 "IamInstanceProfile", "LikelyCause", "Fix", "VpcId", "SubnetId", "PrivateIp", "LaunchTime"]
-        sh.append(cols)
+        start_table(sh, cols)
         for r in um:
             sh.append([_cell(r[c]) for c in cols])
         if not um:
             sh.append(("", "", "Every EC2 instance in this scan is managed by Systems Manager"))
         style_header(sh, len(cols))
         if um:
-            sh.auto_filter.ref = sh.dimensions
+            filter_all(sh)
         autosize(sh, um, cols)
         if ssm_link_row:
             cell = ws.cell(row=ssm_link_row, column=2)
@@ -514,14 +524,14 @@ def write_xlsx(res: ScanResult, path: Path, account_name: str = "", ops=None) ->
     if summary:
         sh = wb.create_sheet("OS Summary", pos)
         cols = list(summary[0])
-        sh.append(cols)
+        start_table(sh, cols)
         for r in summary:
             sh.append([r[c] for c in cols])
         style_header(sh, len(cols))
-        sh.auto_filter.ref = sh.dimensions
+        filter_all(sh)
         autosize(sh, summary, cols)
         warn = PatternFill("solid", fgColor="FCE4D6")
-        for row in sh.iter_rows(min_row=2):
+        for row in sh.iter_rows(min_row=DATA_HEADER_ROW + 1):
             if row[1].value:
                 for cell in row:
                     cell.fill = warn
@@ -540,11 +550,11 @@ def write_xlsx(res: ScanResult, path: Path, account_name: str = "", ops=None) ->
     if sw:
         sh = wb.create_sheet("Software Summary", pos + bool(summary))
         cols = list(sw[0])
-        sh.append(cols)
+        start_table(sh, cols)
         for r in sw:
             sh.append([r[c] for c in cols])
         style_header(sh, len(cols))
-        sh.auto_filter.ref = sh.dimensions
+        filter_all(sh)
         autosize(sh, sw, cols)
         if sw_link_row:
             cell = ws.cell(row=sw_link_row, column=2)
@@ -562,7 +572,7 @@ def write_xlsx(res: ScanResult, path: Path, account_name: str = "", ops=None) ->
             rows = managed_rows(res)
         sh = wb.create_sheet(sheet_for[col.key])
         cols = _columns(rows) or ["Account", "Region", "(no resources found)"]
-        sh.append(cols)
+        start_table(sh, cols)
         if col.key in GROUPED_SHEETS and rows:
             write_grouped_rows(sh, rows, cols, GROUPED_SHEETS[col.key])
         else:
@@ -570,7 +580,7 @@ def write_xlsx(res: ScanResult, path: Path, account_name: str = "", ops=None) ->
                 sh.append([_cell(r.get(c, "")) for c in cols])
         style_header(sh, len(cols))
         if rows:
-            sh.auto_filter.ref = sh.dimensions
+            filter_all(sh)
         autosize(sh, rows, cols)
 
     if "ec2_instances" in sheet_for and "software_inventory" in sheet_for:
@@ -603,8 +613,8 @@ def write_xlsx(res: ScanResult, path: Path, account_name: str = "", ops=None) ->
     for ws in wb.worksheets:
         ws.sheet_properties.tabColor = colour.get(ws.title, "A6A6A6")
     if "Briefing" in wb.sheetnames:
-        write_workbook_guide(wb, sheet_for, Font, head_font, head_fill, link_font)
-        add_back_links(wb, res, link_font)
+        write_workbook_guide(wb, sheet_for, Font, head_font, head_fill, link_font, counts=sheet_counts(res, sheet_for))
+    add_navigation(wb, res, link_font)
     wb.active = 0
     return _save_workbook(wb, res, path, report_title(res, account_name))
 
@@ -623,7 +633,8 @@ def workbook_guide(wb, sheet_for: dict) -> list[tuple[str, str, str, list[tuple[
     return [(s, colour_of.get(s, "A6A6A6"), SECTION_NOTES.get(s, ""), groups[s]) for s in groups]
 
 
-def write_workbook_guide(wb, sheet_for: dict, Font, head_font, head_fill, link_font, collapsed: bool = True) -> None:
+def write_workbook_guide(wb, sheet_for: dict, Font, head_font, head_fill, link_font, collapsed: bool = True,
+                         counts: dict | None = None) -> None:
     """Workbook guide at the foot of the Briefing: a colour legend for the tab sections, each
     section a collapsible group (+/-) listing its sheets as links with a one-line description."""
     from openpyxl.styles import Alignment, PatternFill
@@ -634,12 +645,12 @@ def write_workbook_guide(wb, sheet_for: dict, Font, head_font, head_fill, link_f
     sh.append(("WORKBOOK GUIDE",))
     sh.cell(row=sh.max_row, column=1).font = Font(bold=True, size=12)
     sh.append(("Tab colours mark the section. Click + beside a section to list its sheets; click a sheet name to "
-               "open it. Every sheet has a '< Briefing' link on its first row to come back here.",))
+               "open it. Every sheet has '< Briefing', '< Previous' and 'Next >' links on its first row.",))
     sh.cell(row=sh.max_row, column=1).font = Font(italic=True, color="666666")
     sh.cell(row=sh.max_row, column=1).alignment = Alignment(wrap_text=True, vertical="top")
     sh.merge_cells(start_row=sh.max_row, start_column=1, end_row=sh.max_row, end_column=4)
     sh.row_dimensions[sh.max_row].height = 30
-    sh.append(("Section (tab colour)", "Sheets", "", "What it covers"))
+    sh.append(("Section (tab colour)", "Size", "", "What it covers"))
     for c in range(1, 5):
         cell = sh.cell(row=sh.max_row, column=c)
         cell.font, cell.fill = head_font, head_fill
@@ -656,12 +667,17 @@ def write_workbook_guide(wb, sheet_for: dict, Font, head_font, head_fill, link_f
         sh.cell(row=hr, column=4).alignment = wrap
         sh.cell(row=hr, column=4).font = Font(bold=True)
         for title, desc in sheets:
-            sh.append((title, "", "", desc))
+            n = (counts or {}).get(title)
+            size = "" if n is None else ("empty" if n == 0 else f"{n:,} row{'s' if n != 1 else ''}")
+            sh.append((title, size, "", desc))
             r = sh.max_row
             cell = sh.cell(row=r, column=1)
             internal_link(cell, title)
             cell.font = link_font
             cell.alignment = Alignment(indent=2, vertical="top")
+            sh.cell(row=r, column=2).alignment = top
+            if n == 0:
+                sh.cell(row=r, column=2).font = Font(italic=True, color="999999")
             sh.cell(row=r, column=4).alignment = wrap
         if sheets:
             sh.row_dimensions.group(hr + 1, sh.max_row, outline_level=1, hidden=collapsed)
@@ -671,18 +687,163 @@ def write_workbook_guide(wb, sheet_for: dict, Font, head_font, head_fill, link_f
     sh.page_setup.fitToHeight = 0
 
 
-def add_back_links(wb, res: ScanResult, link_font) -> None:
-    """'< Briefing' link on row 1 of every other sheet: beside the marking in the banner row, or
-    just past the last column of a sheet without a banner. Row 1 stays in view when scrolling."""
+def sheet_counts(res: ScanResult, sheet_for: dict) -> dict:
+    """Data rows per sheet, for the guide's Size column (report-only sheets are left out)."""
+    counts = {sheet_for[k]: len(v) for k, v in res.rows.items() if k in sheet_for}
+    if "patch_compliance" in sheet_for:
+        from .patching import missing_patch_rows, status_rows
+        counts[sheet_for["patch_compliance"]] = len(status_rows(res))
+        counts["Missing Patches"] = len(missing_patch_rows(res))
+    if "ssm_managed_nodes" in sheet_for:
+        from .ssm import unmanaged_rows
+        counts["SSM Not Managed"] = len(unmanaged_rows(res))
+    return counts
+
+
+def _find(ws, header: str, max_rows: int = 12):
+    """(header row, column) of the first cell reading `header` near the top of a sheet, or None."""
+    for row in ws.iter_rows(min_row=1, max_row=min(max_rows, ws.max_row)):
+        for c in row:
+            if c.value == header:
+                return c.row, c.column
+    return None
+
+
+def _link(cell, sheet: str, row: int, font) -> None:
+    internal_link(cell, sheet, row)
+    cell.font = font
+
+
+# Briefing key figure -> sheet that explains it (first one present)
+FIGURE_SHEETS = {
+    "Scan status": ["Summary"], "Accounts": ["Summary"],
+    "Instances in patch scope": ["Patch Dashboard", "Patch Compliance"],
+    "Patch compliance (% of scanned)": ["Patch Dashboard", "Patch Compliance"],
+    "Critical patches missing": ["Missing Patches", "Patch Dashboard"],
+    "Instances missing known-exploited fixes (CISA KEV)": ["Missing Patches", "Patch Compliance"],
+    "Instances with overdue patches": ["Patch Compliance"],
+    "Instances not managed by SSM": ["SSM Not Managed", "Patch Compliance"],
+    "High findings": ["Operations Checks"], "Medium findings": ["Operations Checks"],
+    "Low findings": ["Operations Checks"], "Patch compliance trend": ["Changes", "Patch Dashboard"],
+}
+
+
+def add_navigation(wb, res: ScanResult, link_font) -> None:
+    """Links that let the report be read by clicking instead of scrolling tabs:
+    - row 1 of every sheet except the Briefing: < Briefing | < Previous | Next > and where you are
+      (section, n of m): beside the marking on report sheets, across the top of data sheets (whose
+      row 1 is kept free for it); it stays in view while scrolling
+    - Briefing key figures and top actions open the sheet (and row) behind them
+    - instance IDs on the patch, SSM and findings sheets open that instance's EC2 Instances row
+    - header rows repeat on every printed page"""
     from openpyxl.styles import Font as _F
-    for ws in wb.worksheets:
+    bold_link = _F(name="Calibri", size=11, bold=True, underline="single", color=link_font.color)
+    where_font = _F(name="Calibri", size=10, italic=True, color="666666")
+    from openpyxl.styles import PatternFill
+    nav_fill = PatternFill("solid", fgColor="F2F2F2")
+    names = wb.sheetnames
+    section_of_sheet = {}
+    for name, _, lead, keys in SECTIONS:
+        for t in lead:
+            section_of_sheet[t] = name
+    for ws in wb.worksheets:   # collector sheets: section from the tab colour
+        if ws.title not in section_of_sheet:
+            colour = (ws.sheet_properties.tabColor.rgb or "")[-6:] if ws.sheet_properties.tabColor else ""
+            section_of_sheet[ws.title] = next((n for n, tab, _, _ in SECTIONS if tab == colour), "Other")
+
+    # 1. navigation bar
+    for i, ws in enumerate(wb.worksheets):
         if ws.title == "Briefing":
             continue
         has_banner = bool(res.marking) and ws.cell(row=1, column=1).value == res.marking
-        cell = ws.cell(row=1, column=9 if has_banner else ws.max_column + 2)
-        cell.value = "< Briefing"
-        internal_link(cell, "Briefing")
-        cell.font = _F(name="Calibri", size=11, bold=True, underline="single", color=link_font.color)
+        data_sheet = not has_banner and ws.cell(row=1, column=1).value is None
+        last_col, last_row = ws.max_column, ws.max_row     # the printed part: links don't print
+        col = 9 if has_banner else (1 if data_sheet else ws.max_column + 2)
+        if data_sheet:
+            for c in range(1, max(ws.max_column, 4) + 1):
+                ws.cell(row=1, column=c).fill = nav_fill
+        links = [("< Briefing", "Briefing")]
+        if i > 0:
+            links.append(("< Previous", names[i - 1]))
+        if i + 1 < len(names):
+            links.append(("Next >", names[i + 1]))
+        for text, target in links:
+            cell = ws.cell(row=1, column=col)
+            cell.value = text
+            _link(cell, target, 1, bold_link)
+            col += 1
+        section = section_of_sheet.get(ws.title, "Other")
+        same = [n for n in names if section_of_sheet.get(n) == section]
+        cell = ws.cell(row=1, column=col)
+        cell.value = f"{section}: sheet {same.index(ws.title) + 1} of {len(same)}"
+        cell.font = where_font
+        from openpyxl.utils import get_column_letter
+        ws.print_area = f"A{2 if data_sheet else 1}:{get_column_letter(last_col)}{last_row}"
+
+    # 2. Briefing: key figures and top actions open what is behind them
+    if "Briefing" in names:
+        br = wb["Briefing"]
+        ops_sheet = wb["Operations Checks"] if "Operations Checks" in names else None
+        check_row = {}
+        if ops_sheet is not None:
+            hit = _find(ops_sheet, "Check")
+            if hit:
+                hr, hc = hit
+                for r in range(hr + 1, ops_sheet.max_row + 1):
+                    v = ops_sheet.cell(row=r, column=hc).value
+                    if v is None and ops_sheet.cell(row=r, column=1).value is None:
+                        break                              # end of the findings table
+                    check_row.setdefault(v, r)
+        in_actions = False
+        for r in range(1, br.max_row + 1):
+            a = br.cell(row=r, column=1)
+            if a.value == "Top actions":
+                in_actions = True
+                continue
+            if in_actions:
+                if not a.value:
+                    in_actions = False
+                elif a.value in check_row:
+                    _link(a, "Operations Checks", check_row[a.value], link_font)
+                continue
+            if a.value == "WORKBOOK GUIDE":
+                break
+            target = next((t for t in FIGURE_SHEETS.get(a.value, []) if t in names), None)
+            if target and a.hyperlink is None:
+                _link(a, target, 1, link_font)
+
+    # 3. instance IDs -> their EC2 Instances row
+    if "EC2 Instances" in names:
+        ec2 = wb["EC2 Instances"]
+        hit = _find(ec2, "InstanceId")
+        rows = {}
+        if hit:
+            hr, hc = hit
+            for r in range(hr + 1, ec2.max_row + 1):
+                v = ec2.cell(row=r, column=hc).value
+                if isinstance(v, str) and v.startswith("i-"):
+                    rows.setdefault(v, r)
+        for title, header in (("Patch Compliance", "InstanceId"), ("SSM Managed", "InstanceId"),
+                              ("SSM Not Managed", "InstanceId"), ("Operations Checks", "Resource")):
+            if title not in names or not rows:
+                continue
+            ws = wb[title]
+            hit = _find(ws, header)
+            if not hit:
+                continue
+            hr, hc = hit
+            for r in range(hr + 1, ws.max_row + 1):
+                cell = ws.cell(row=r, column=hc)
+                if cell.value in rows and cell.hyperlink is None:
+                    _link(cell, "EC2 Instances", rows[cell.value], link_font)
+
+    # 4. repeat the header row(s) on every printed page
+    for ws in wb.worksheets:
+        fp = ws.freeze_panes
+        if fp and fp[0] == "A" and fp[1:].isdigit() and int(fp[1:]) > 1:
+            last = int(fp[1:]) - 1
+            first = last if ws.cell(row=1, column=1).value == "< Briefing" else 1   # data sheet: header row only
+            ws.print_title_rows = f"{first}:{last}"
 
 
 # Sheets written as one collapsible group per instance: key -> (label column, unit word)
@@ -737,15 +898,16 @@ def link_blocks(wb, src: str, dst: str, link_font, id_header: str = "InstanceId"
     if src not in wb.sheetnames or dst not in wb.sheetnames:
         return
     s_ws, d_ws = wb[src], wb[dst]
-    s_hdr, d_hdr = [c.value for c in s_ws[1]], [c.value for c in d_ws[1]]
+    h = DATA_HEADER_ROW
+    s_hdr, d_hdr = [c.value for c in s_ws[h]], [c.value for c in d_ws[h]]
     if id_header not in s_hdr or link_header not in s_hdr or id_header not in d_hdr:
         return
     d_id = d_hdr.index(id_header) + 1
     first_row: dict[str, int] = {}
-    for r in range(2, d_ws.max_row + 1):
+    for r in range(h + 1, d_ws.max_row + 1):
         first_row.setdefault(d_ws.cell(row=r, column=d_id).value, r)
     s_id, s_link = s_hdr.index(id_header) + 1, s_hdr.index(link_header) + 1
-    for r in range(2, s_ws.max_row + 1):
+    for r in range(h + 1, s_ws.max_row + 1):
         iid = s_ws.cell(row=r, column=s_id).value
         if iid in first_row:
             cell = s_ws.cell(row=r, column=s_link)
@@ -972,22 +1134,22 @@ _STATUS_FILL = {"Non-compliant": "F8CBAD", "Reboot pending": "FFE699", "Complian
 
 
 def _colour_column(ws, header: str, PatternFill, colours: dict) -> None:
-    hdr = [c.value for c in ws[1]]
+    hdr = [c.value for c in ws[DATA_HEADER_ROW]]
     if header not in hdr:
         return
     col = hdr.index(header) + 1
-    for r in range(2, ws.max_row + 1):
+    for r in range(DATA_HEADER_ROW + 1, ws.max_row + 1):
         colour = colours.get(ws.cell(row=r, column=col).value)
         if colour:
             ws.cell(row=r, column=col).fill = PatternFill("solid", fgColor=colour)
 
 
 def _colour_status(ws, PatternFill) -> None:
-    hdr = [c.value for c in ws[1]]
+    hdr = [c.value for c in ws[DATA_HEADER_ROW]]
     if "PatchStatus" not in hdr:
         return
     col = hdr.index("PatchStatus") + 1
-    for r in range(2, ws.max_row + 1):
+    for r in range(DATA_HEADER_ROW + 1, ws.max_row + 1):
         colour = _STATUS_FILL.get(ws.cell(row=r, column=col).value)
         if colour:
             ws.cell(row=r, column=col).fill = PatternFill("solid", fgColor=colour)
