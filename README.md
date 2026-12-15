@@ -7,7 +7,7 @@ MIT licensed.
 ## Install
 
 ```bash
-git clone https://github.com/<you>/cloudcensus.git
+git clone https://github.com/adamwzl/cloudcensus.git
 cd cloudcensus
 pip install .            # or: pip install -e ".[dev]" for tests
 ```
