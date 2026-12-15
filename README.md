@@ -1,6 +1,8 @@
 # CloudCensus
 
-Read-only AWS inventory for **AWS Commercial and GovCloud (US)**. It scans an account across regions and writes an Excel workbook (one sheet per resource type, plus a summary and an errors sheet), CSV files, and/or JSON. It's built for infrastructure audits and FedRAMP/NIST evidence collection.
+Read-only AWS inventory for **AWS Commercial and GovCloud (US)**. It scans an account across regions and writes an asset inventory (Excel workbook with one sheet per resource type, CSV and/or JSON), a FedRAMP Integrated Inventory Workbook, and a separate NIST SP 800-53 security evidence workbook. It's built for infrastructure audits, FedRAMP continuous monitoring and NIST evidence collection.
+
+**Running it in AWS CloudShell?** Build the self-contained bundle (pinned dependencies, SBOM, SHA-256 integrity manifest) with `python3 tools/make_bundle.py dist/`, upload `dist/cloudcensus-cloudshell.zip` to CloudShell and follow [CLOUDSHELL.md](CLOUDSHELL.md). See [FEDRAMP.md](FEDRAMP.md) for use inside a FedRAMP boundary and [CHANGELOG.md](CHANGELOG.md) for release history.
 
 MIT licensed.
 
