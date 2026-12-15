@@ -524,7 +524,7 @@ def run_ops_checks(res: ScanResult) -> tuple[list[OpsFinding], list[CheckResult]
 NOT_COVERED = (
     "Not covered by these checks: utilisation and right-sizing (needs CloudWatch metrics over time), "
     "Savings Plans/Reserved Instance coverage, costs in dollars, application-level health, "
-    "backup restore testing, and resources in services CloudCensus does not inventory."
+    "backup restore testing, and resources in services CloudSitrep does not inventory."
 )
 
 

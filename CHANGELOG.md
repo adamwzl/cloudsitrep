@@ -1,8 +1,16 @@
 # Changelog
 
-All notable changes to CloudCensus. Dates are US Eastern. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
+All notable changes to CloudSitrep (named CloudCensus before 0.6.0). Dates are US Eastern. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 Builds delivered between 0.1.0 and 0.2.0 still reported version 0.1.0; they are grouped here as 0.1.1.
+
+## [0.6.0] - 2026-12-15
+
+### Changed
+- **Renamed from CloudCensus to CloudSitrep.** Package and command `cloudsitrep`, with `sitrep` as a short alias. The old `cloudcensus` command still works for this release.
+- Reports are named `<name> - AWS Sitrep - <Mon YYYY>` (workbook, zip and Scan Errors file). Inside the zip, the `Asset Inventory/` folder is now `Report/`.
+- Settings are `CLOUDSITREP_*` (FIPS, BOUNDARY, OUTPUT, PATCH_SCAN_DAYS, OS_SUPPORT_CSV and the rest). Existing `CLOUDCENSUS_*` variables are still honoured when the new one isn't set.
+- CloudShell bundle `cloudsitrep-cloudshell.zip` unpacks to `cloudsitrep/` and writes to `~/cloudsitrep-output`. IAM policy file is `policies/cloudsitrep-readonly.json`, with the same 80 actions.
 
 ## [0.5.0] - 2026-12-14
 

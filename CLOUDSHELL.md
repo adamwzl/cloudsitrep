@@ -1,14 +1,14 @@
-# Running CloudCensus in AWS CloudShell
+# Running CloudSitrep in AWS CloudShell
 
 It works in both commercial and **GovCloud** CloudShell, and needs nothing installed: boto3, botocore and openpyxl are bundled, and `run.sh` uses CloudShell's built-in Python. (Optionally, installing Python 3.11 once with `sudo dnf install -y python3.11` gets you the fully patched urllib3; see SECURITY.md.)
 
 ## 1. Upload and unzip
 
 1. Open CloudShell from the AWS console, in the account you want to scan.
-2. **Actions -> Upload file** -> choose `cloudcensus-cloudshell.zip`.
+2. **Actions -> Upload file** -> choose `cloudsitrep-cloudshell.zip`.
 3. Run:
    ```bash
-   unzip -o cloudcensus-cloudshell.zip && cd cloudcensus
+   unzip -o cloudsitrep-cloudshell.zip && cd cloudsitrep
    ```
 
 ## 2. Run
@@ -34,25 +34,25 @@ Groups for `-s`: `core`, `patching`, `ops`, `iam`, `stack`. Formats for `-f`: `x
 When the run finishes it prints one path, for example:
 
 ```
- Download:   /home/cloudshell-user/cloudcensus-output/<System name> - AWS Reports - Dec 2026.zip
+ Download:   /home/cloudshell-user/cloudsitrep-output/<System name> - AWS Sitrep - Dec 2026.zip
 ```
 
 Go to **Actions -> Download file**, paste that path (it contains spaces; copy everything after "Download:"), and download it. That one zip holds everything:
 
 | Folder | File(s) | Contains |
 |---|---|---|
-| `Asset Inventory/` | `<name> - AWS Asset Inventory - <Mon YYYY>.xlsx` and `... CSV/` | The report: Summary, **Operations Checks**, **Patch Dashboard**, **Patch Compliance**, **Missing Patches**, OS and Software summaries, then one sheet per resource type (EC2 with OS and installed software, Patch Details, Patch Baselines, Patch Schedules, Security Group Rules, ...) |
+| `Report/` | `<name> - AWS Sitrep - <Mon YYYY>.xlsx` and `... CSV/` | The report: Summary, **Operations Checks**, **Patch Dashboard**, **Patch Compliance**, **Missing Patches**, OS and Software summaries, then one sheet per resource type (EC2 with OS and installed software, Patch Details, Patch Baselines, Patch Schedules, Security Group Rules, ...) |
 | `Scan Errors/` | `... - Scan Errors.xlsx` | Only present if something could not be read |
 
 ## Notes
 
 - **Integrity:** every run first checks all bundle files against `SHA256SUMS` and stops (exit 5) if anything was altered. That catches accidents. To catch tampering, compare the zip's SHA-256 and the manifest digest from `./run.sh verify` with the values in the GitHub Release notes or your own record.
 - **Exit codes:** 0 complete, 3 partial (see Scan Errors), 4 failed, 2 usage error, 5 integrity check failed.
-- **Audit log:** each run appends a JSON record to `~/cloudcensus-output/audit.log` (who, when, account, regions, FIPS mode, endpoints, output hashes). It's a local convenience. CloudTrail is the authoritative record.
+- **Audit log:** each run appends a JSON record to `~/cloudsitrep-output/audit.log` (who, when, account, regions, FIPS mode, endpoints, output hashes). It's a local convenience. CloudTrail is the authoritative record.
 - **Patch status and installed software:** these need the SSM agent on each instance, Patch Manager scans and (for software) SSM Inventory; see *Patch Manager* in README.md.
 
-- **Permissions:** CloudShell runs with the permissions of the console role you're signed in with. A read-only role is enough, such as `ReadOnlyAccess` or `SecurityAudit` + `ViewOnlyAccess`, or the least-privilege policy in `policies/cloudcensus-readonly.json`. Anything that's denied goes into the separate Scan Errors workbook, and the scan continues.
-- **GovCloud and FIPS:** the partition is detected automatically. FIPS endpoints are on by default in GovCloud. For a federal system in commercial regions, add `--fips` (or `export CLOUDCENSUS_FIPS=on`).
+- **Permissions:** CloudShell runs with the permissions of the console role you're signed in with. A read-only role is enough, such as `ReadOnlyAccess` or `SecurityAudit` + `ViewOnlyAccess`, or the least-privilege policy in `policies/cloudsitrep-readonly.json`. Anything that's denied goes into the separate Scan Errors workbook, and the scan continues.
+- **GovCloud and FIPS:** the partition is detected automatically. FIPS endpoints are on by default in GovCloud. For a federal system in commercial regions, add `--fips` (or `export CLOUDSITREP_FIPS=on`).
 - **Throttling:** in large accounts, add `-w 4` to use fewer parallel API calls.
-- **Storage:** CloudShell's home directory is 1 GB and persists between sessions. Clear old reports with `rm -rf ~/cloudcensus-output`. Reports contain account data, so delete them from CloudShell once you've downloaded them.
+- **Storage:** CloudShell's home directory is 1 GB and persists between sessions. Clear old reports with `rm -rf ~/cloudsitrep-output`. Reports contain account data, so delete them from CloudShell once you've downloaded them.
 - **Long scans:** CloudShell disconnects after about 20-30 minutes of inactivity. A scan that's printing progress counts as activity, but keep the tab in the foreground for big accounts.

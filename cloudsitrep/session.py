@@ -48,7 +48,7 @@ class AwsContext:
     # ---- identity / regions -------------------------------------------------
     def _sts_client(self, region: str, fips: bool):
         client = self.session.client("sts", region_name=region,
-                                     config=Config(use_fips_endpoint=fips, user_agent_extra="cloudcensus"))
+                                     config=Config(use_fips_endpoint=fips, user_agent_extra="cloudsitrep"))
         self._track(client)
         return client
 
@@ -106,7 +106,7 @@ class AwsContext:
                     retries={"max_attempts": self._max_attempts, "mode": "adaptive"},
                     connect_timeout=10, read_timeout=60,   # a hung endpoint can't stall the scan
                     use_fips_endpoint=use_fips,
-                    user_agent_extra="cloudcensus",
+                    user_agent_extra="cloudsitrep",
                 )
                 client = self.session.client(service, region_name=region, config=cfg)
                 self._track(client)

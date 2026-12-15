@@ -39,7 +39,7 @@ def _csv_safe(v: Any) -> Any:
 
 
 def _neutralise_formulas(wb) -> None:
-    """CloudCensus never writes formulas, so any cell openpyxl parsed as one came from AWS data
+    """CloudSitrep never writes formulas, so any cell openpyxl parsed as one came from AWS data
     (a tag, name or description starting with '='). Store it as plain text instead."""
     for ws in wb.worksheets:
         for row in ws.iter_rows():
@@ -76,10 +76,10 @@ def os_summary(res: ScanResult) -> list[dict]:
 
 
 def report_title(res: ScanResult, account_name: str = "") -> str:
-    """e.g. "PROD-GOV - AWS Asset Inventory - Dec 2026" (friendly name omitted if not given)."""
+    """e.g. "PROD-GOV - AWS Sitrep - Dec 2026" (friendly name omitted if not given)."""
     month = res.started.strftime("%b %Y")
     name = account_name.strip()
-    return f"{name} - AWS Asset Inventory - {month}" if name else f"AWS Asset Inventory - {month}"
+    return f"{name} - AWS Sitrep - {month}" if name else f"AWS Sitrep - {month}"
 
 
 def _status_text(res: ScanResult) -> str:
@@ -100,7 +100,7 @@ def caller_name(arn: str) -> str:
 def safe_filename(text: str) -> str:
     """Keep letters, digits, spaces and . _ - so the name survives every OS and download path."""
     cleaned = re.sub(r"[^\w .\-]", "", text, flags=re.UNICODE)
-    return re.sub(r"\s+", " ", cleaned).strip(" .-") or "AWS Asset Inventory"
+    return re.sub(r"\s+", " ", cleaned).strip(" .-") or "AWS Sitrep"
 
 
 def base_name(res: ScanResult, account_name: str = "") -> str:
@@ -125,7 +125,7 @@ def _app_xml() -> str:
     return ('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n'
             '<Properties xmlns="http://schemas.openxmlformats.org/officeDocument/2006/extended-properties" '
             'xmlns:vt="http://schemas.openxmlformats.org/officeDocument/2006/docPropsVTypes">'
-            f"<Application>CloudCensus {__version__}</Application><DocSecurity>0</DocSecurity>"
+            f"<Application>CloudSitrep {__version__}</Application><DocSecurity>0</DocSecurity>"
             "<ScaleCrop>false</ScaleCrop><LinksUpToDate>false</LinksUpToDate><SharedDoc>false</SharedDoc>"
             "<HyperlinksChanged>false</HyperlinksChanged></Properties>")
 
@@ -382,7 +382,7 @@ def write_xlsx(res: ScanResult, path: Path, account_name: str = "", ops=None) ->
         from .osinfo import support_table_as_of
         sh.append(())
         sh.append((f"End-of-support dates as of {support_table_as_of()}, from vendor lifecycle pages "
-                   "(cloudcensus/data/os_support.csv, one source per row). Versions not listed are not flagged.",))
+                   "(cloudsitrep/data/os_support.csv, one source per row). Versions not listed are not flagged.",))
         sh.cell(row=sh.max_row, column=1).font = Font(italic=True, color="666666")
         if os_link_row:
             cell = ws.cell(row=os_link_row, column=2)
@@ -532,7 +532,7 @@ def _provenance(wb, res: ScanResult) -> None:
     from . import __version__
     from .audit import build_manifest_digest
     from .runner import scan_status
-    values = {"CloudCensus version": __version__,
+    values = {"CloudSitrep version": __version__,
               "Build manifest SHA-256": build_manifest_digest() or "(not run from a verified bundle)",
               "Scan status": scan_status(res),
               "Scanned by": res.arn,

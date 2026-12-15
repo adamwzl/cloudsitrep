@@ -1,9 +1,9 @@
 """Command-line entry point.
 
-    cloudcensus                      interactive menu
-    cloudcensus scan [options]       non-interactive scan
-    cloudcensus list                 show available collectors
-    cloudcensus policy               print a least-privilege read-only IAM policy
+    cloudsitrep                      interactive menu
+    cloudsitrep scan [options]       non-interactive scan
+    cloudsitrep list                 show available collectors
+    cloudsitrep policy               print a least-privilege read-only IAM policy
 """
 from __future__ import annotations
 
@@ -31,9 +31,9 @@ def _csv_list(value: str) -> list[str]:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(prog="cloudcensus",
+    p = argparse.ArgumentParser(prog="cloudsitrep",
                                 description="Read-only AWS operations inventory and Patch Manager status (Commercial & GovCloud).")
-    p.add_argument("--version", action="version", version=f"cloudcensus {__version__}")
+    p.add_argument("--version", action="version", version=f"cloudsitrep {__version__}")
     sub = p.add_subparsers(dest="command")
 
     s = sub.add_parser("scan", help="run an inventory scan")
@@ -51,10 +51,10 @@ def build_parser() -> argparse.ArgumentParser:
     fips = s.add_mutually_exclusive_group()
     fips.add_argument("--fips", dest="fips", action="store_true", default=None,
                       help="use FIPS endpoints - set this for any federal system, Commercial or GovCloud "
-                           "(default: CLOUDCENSUS_FIPS=on|off|auto; auto = on in GovCloud only)")
+                           "(default: CLOUDSITREP_FIPS=on|off|auto; auto = on in GovCloud only)")
     fips.add_argument("--no-fips", dest="fips", action="store_false", help="never use FIPS endpoints")
     s.add_argument("--boundary", type=Path,
-                   default=Path(os.environ["CLOUDCENSUS_BOUNDARY"]) if os.environ.get("CLOUDCENSUS_BOUNDARY") else None,
+                   default=Path(os.environ["CLOUDSITREP_BOUNDARY"]) if os.environ.get("CLOUDSITREP_BOUNDARY") else None,
                    help="authorization-boundary file: the regions (and optionally accounts) in scope, "
                         "one per line; the scan is limited to them and refuses other accounts")
     s.add_argument("-q", "--quiet", action="store_true", help="no progress output")
@@ -62,7 +62,7 @@ def build_parser() -> argparse.ArgumentParser:
                    help="append a JSON audit record of this run to this file")
     s.add_argument("--no-zip", dest="zip", action="store_false", default=True,
                    help="leave the reports as separate files instead of one zip "
-                        "(default: one '<name> - AWS Reports - <Mon YYYY>.zip')")
+                        "(default: one '<name> - AWS Sitrep - <Mon YYYY>.zip')")
 
     sub.add_parser("list", help="list collectors and groups")
     pol = sub.add_parser("policy", help="print a least-privilege read-only IAM policy")
@@ -89,11 +89,11 @@ SCOPED_ACTIONS = {"apigateway:GET": ["arn:*:apigateway:*::/restapis", "arn:*:api
 def iam_policy(services: list[str]) -> dict:
     actions = sorted({a for c in select(services) for a in c.actions} | {"ec2:DescribeRegions",
                                                                        "sts:GetCallerIdentity"})
-    statements = [{"Sid": "CloudCensusReadOnly", "Effect": "Allow",
+    statements = [{"Sid": "CloudSitrepReadOnly", "Effect": "Allow",
                    "Action": [a for a in actions if a not in SCOPED_ACTIONS], "Resource": "*"}]
     for action, resources in SCOPED_ACTIONS.items():
         if action in actions:
-            statements.append({"Sid": "CloudCensusApiGatewayListOnly", "Effect": "Allow",
+            statements.append({"Sid": "CloudSitrepApiGatewayListOnly", "Effect": "Allow",
                                "Action": [action], "Resource": resources})
     return {"Version": "2012-10-17", "Statement": statements}
 
@@ -120,16 +120,16 @@ def resolve_regions(aws, requested: list[str] | None) -> list[str]:
 
 
 def fips_setting(flag: bool | None) -> bool | None:
-    """--fips/--no-fips wins; else CLOUDCENSUS_FIPS=on|off|auto; auto (None) = on in GovCloud only."""
+    """--fips/--no-fips wins; else CLOUDSITREP_FIPS=on|off|auto; auto (None) = on in GovCloud only."""
     if flag is not None:
         return flag
-    env = os.environ.get("CLOUDCENSUS_FIPS", "auto").strip().lower()
+    env = os.environ.get("CLOUDSITREP_FIPS", "auto").strip().lower()
     if env in ("1", "on", "true", "yes"):
         return True
     if env in ("0", "off", "false", "no"):
         return False
     if env not in ("", "auto"):
-        raise ValueError(f"CLOUDCENSUS_FIPS must be on, off or auto (got {env!r})")
+        raise ValueError(f"CLOUDSITREP_FIPS must be on, off or auto (got {env!r})")
     return None
 
 
@@ -214,7 +214,7 @@ def do_scan(profile, regions, services, formats, output, account_name="", worker
         from .output import base_name
         from .package import contents, package
         output.mkdir(parents=True, exist_ok=True)
-        stage = Path(tempfile.mkdtemp(prefix=".cloudcensus-", dir=output))
+        stage = Path(tempfile.mkdtemp(prefix=".cloudsitrep-", dir=output))
         try:
             paths = write_all(result, stage, formats, account_name)
             zpath = package(paths, output, base_name(result, account_name))
@@ -227,7 +227,7 @@ def do_scan(profile, regions, services, formats, output, account_name="", worker
         if not quiet:
             for folder, item in contents(zpath):
                 print(f"  {folder + '/':<20}{item}", file=sys.stderr)
-        result_file = os.environ.get("CLOUDCENSUS_RESULT_FILE")
+        result_file = os.environ.get("CLOUDSITREP_RESULT_FILE")
         if result_file:
             Path(result_file).write_text(str(zpath), encoding="utf-8")
     else:

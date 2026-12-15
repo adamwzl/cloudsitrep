@@ -3,8 +3,8 @@ requires = ["setuptools>=68", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "cloudcensus"
-version = "0.5.0"
+name = "cloudsitrep"
+version = "0.6.0"
 description = "Read-only AWS inventory to Excel/CSV/JSON for Commercial and GovCloud"
 readme = "README.md"
 requires-python = ">=3.9"
@@ -21,10 +21,12 @@ classifiers = [
 dev = ["pytest>=7", "moto[all]>=5"]
 
 [project.scripts]
-cloudcensus = "cloudcensus.cli:main"
+cloudsitrep = "cloudsitrep.cli:main"
+sitrep = "cloudsitrep.cli:main"
+cloudcensus = "cloudsitrep.cli:main"   # old name, kept for one release
 
 [tool.setuptools.packages.find]
-include = ["cloudcensus*"]
+include = ["cloudsitrep*"]
 
 [tool.setuptools.package-data]
-cloudcensus = ["data/*.csv"]
+cloudsitrep = ["data/*.csv"]

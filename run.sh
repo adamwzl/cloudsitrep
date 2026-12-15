@@ -1,21 +1,21 @@
 #!/usr/bin/env bash
-# CloudCensus runner for AWS CloudShell (works on any Linux/macOS with Python 3.9+).
+# CloudSitrep runner for AWS CloudShell (works on any Linux/macOS with Python 3.9+).
 #
 #   ./run.sh                     full scan: every service, every enabled region -> Excel + CSV, zipped
 #   ./run.sh menu                interactive menu
-#   ./run.sh -r us-gov-west-1 -s patching,ec2_instances   any `cloudcensus scan` options
+#   ./run.sh -r us-gov-west-1 -s patching,ec2_instances   any `cloudsitrep scan` options
 #   ./run.sh list | policy | verify | help
 #   ./run.sh --boundary boundary.txt                 scope regions (and accounts) from a boundary file
 #
 # Exit codes: 0 complete, 3 partial (some data unreadable), 4 failed, 2 usage error, 5 integrity check failed.
 #
-# Every run produces ONE download, ~/cloudcensus-output/"<Friendly name> - AWS Reports - <Mon YYYY>.zip",
-# with Asset Inventory/ and (if needed) Scan Errors/ folders. The packaging is
-# done by CloudCensus itself, so the pip-installed `cloudcensus scan` produces the same zip.
+# Every run produces ONE download, ~/cloudsitrep-output/"<Friendly name> - AWS Sitrep - <Mon YYYY>.zip",
+# with Report/ and (if needed) Scan Errors/ folders. The packaging is
+# done by CloudSitrep itself, so the pip-installed `cloudsitrep scan` produces the same zip.
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-OUT_ROOT="${CLOUDCENSUS_OUTPUT_ROOT:-$HOME/cloudcensus-output}"
+OUT_ROOT="${CLOUDSITREP_OUTPUT_ROOT:-$HOME/cloudsitrep-output}"
 
 # Reports describe your whole account: keep every file this script writes private to you.
 umask 077
@@ -43,7 +43,7 @@ if [ -z "$PY" ]; then
   [ -n "$PY" ] || PY="$(echo "$candidates" | awk '{print $1}')"
 fi
 if [ -z "$PY" ] || ! version_ok "$PY"; then
-  echo "CloudCensus needs Python 3.9 or newer (found: ${PY:-none})." >&2
+  echo "CloudSitrep needs Python 3.9 or newer (found: ${PY:-none})." >&2
   exit 1
 fi
 
@@ -105,12 +105,12 @@ LAUNCH='import sys
 sys.path[:] = sys.argv[1].split(":") + [p for p in sys.path if p not in ("", ".")]
 import warnings
 warnings.filterwarnings("ignore", message=".*Boto3 will no longer support Python.*")
-from cloudcensus.cli import main
-sys.argv = ["cloudcensus"] + sys.argv[2:]
+from cloudsitrep.cli import main
+sys.argv = ["cloudsitrep"] + sys.argv[2:]
 sys.exit(main())'
 cc() { "$PY" -E -B -c "$LAUNCH" "$SEARCH" "$@"; }
 
-# Print where the run's single download is (CloudCensus writes its path to RESULT_FILE).
+# Print where the run's single download is (CloudSitrep writes its path to RESULT_FILE).
 show_result() {
   local zipf=""
   [ -s "$RESULT_FILE" ] && zipf="$(cat "$RESULT_FILE")"
@@ -138,8 +138,8 @@ case "${1:-}" in
   menu)
     mkdir -p "$OUT_ROOT"
     RESULT_FILE="$(mktemp "$OUT_ROOT/.result.XXXXXX")"
-    CLOUDCENSUS_OUTPUT="$OUT_ROOT" CLOUDCENSUS_AUDIT_LOG="$OUT_ROOT/audit.log" \
-      CLOUDCENSUS_RESULT_FILE="$RESULT_FILE" cc menu || rc=$?
+    CLOUDSITREP_OUTPUT="$OUT_ROOT" CLOUDSITREP_AUDIT_LOG="$OUT_ROOT/audit.log" \
+      CLOUDSITREP_RESULT_FILE="$RESULT_FILE" cc menu || rc=$?
     show_result; exit "${rc:-0}" ;;
   *)
     mkdir -p "$OUT_ROOT"
@@ -150,6 +150,6 @@ case "${1:-}" in
     has_fmt=0; for a in "$@"; do case "$a" in -f|--format|--format=*) has_fmt=1;; esac; done
     [ "$has_fmt" -eq 1 ] || set -- "$@" -f xlsx,csv
     rc=0
-    CLOUDCENSUS_RESULT_FILE="$RESULT_FILE" cc scan -o "$OUT_ROOT" --audit-log "$OUT_ROOT/audit.log" "$@" || rc=$?
+    CLOUDSITREP_RESULT_FILE="$RESULT_FILE" cc scan -o "$OUT_ROOT" --audit-log "$OUT_ROOT/audit.log" "$@" || rc=$?
     show_result; exit "$rc" ;;
 esac

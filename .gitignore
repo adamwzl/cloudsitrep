@@ -8,5 +8,5 @@ dist/
 # Scan output contains account data - never commit it
 output/
 *.xlsx
-cloudcensus_*_csv/
-cloudcensus_*.json
+cloudsitrep_*_csv/
+cloudsitrep_*.json

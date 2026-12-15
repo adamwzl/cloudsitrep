@@ -22,7 +22,7 @@ WINDOWS_BUILDS = {
 }
 
 # End-of-support dates live in a dated reference file with a source per row
-# (cloudcensus/data/os_support.csv), never hard-coded. Point CLOUDCENSUS_OS_SUPPORT_CSV at your
+# (cloudsitrep/data/os_support.csv), never hard-coded. Point CLOUDSITREP_OS_SUPPORT_CSV at your
 # own copy to update it without a new release. Versions not listed get no flag.
 WARN_DAYS = 365   # flag releases whose support ends within this many days
 
@@ -31,7 +31,7 @@ def load_support_table(path: str | None = None) -> list[dict]:
     import csv
     import os
     from pathlib import Path
-    src = path or os.environ.get("CLOUDCENSUS_OS_SUPPORT_CSV") or str(Path(__file__).parent / "data" / "os_support.csv")
+    src = path or os.environ.get("CLOUDSITREP_OS_SUPPORT_CSV") or str(Path(__file__).parent / "data" / "os_support.csv")
     with open(src, newline="", encoding="utf-8") as fh:
         return list(csv.DictReader(fh))
 

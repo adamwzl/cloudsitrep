@@ -269,7 +269,7 @@ def sns_topics(ctx):
 @collector("secrets", "Secrets Manager (metadata only)", "ops", "secretsmanager",
            actions=["secretsmanager:ListSecrets"])
 def secrets(ctx):
-    # ListSecrets returns metadata only. CloudCensus never asks for GetSecretValue.
+    # ListSecrets returns metadata only. CloudSitrep never asks for GetSecretValue.
     return [{
         "Name": s.get("Name"),
         "RotationEnabled": bool(s.get("RotationEnabled")),

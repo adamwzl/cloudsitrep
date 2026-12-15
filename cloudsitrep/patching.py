@@ -11,8 +11,8 @@ from collections import Counter, defaultdict
 from .runner import ScanResult
 from .util import days_since
 
-# A scan older than this is "out of date" (override with CLOUDCENSUS_PATCH_SCAN_DAYS).
-SCAN_STALE_DAYS = int(os.environ.get("CLOUDCENSUS_PATCH_SCAN_DAYS", "7"))
+# A scan older than this is "out of date" (override with CLOUDSITREP_PATCH_SCAN_DAYS).
+SCAN_STALE_DAYS = int(os.environ.get("CLOUDSITREP_PATCH_SCAN_DAYS", "7"))
 
 STATUSES = ("Non-compliant", "Reboot pending", "Compliant", "Never scanned", "Not managed (no SSM agent)",
             "Unknown (patch data unreadable)")

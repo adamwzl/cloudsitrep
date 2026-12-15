@@ -37,7 +37,7 @@ def run_menu() -> int:
     from .cli import do_scan
 
     load_all()
-    print("CloudCensus - read-only AWS inventory\n" + "-" * 38)
+    print("CloudSitrep - read-only AWS inventory\n" + "-" * 38)
 
     profiles = boto3.Session().available_profiles
     if profiles:
@@ -53,7 +53,7 @@ def run_menu() -> int:
         opts = [(c.key, f"{c.title} ({c.group})") for c in COLLECTORS.values() if c.group in groups]
         services = _pick_many("Resource types:", opts) or groups
 
-    b = os.environ.get("CLOUDCENSUS_BOUNDARY", "")
+    b = os.environ.get("CLOUDSITREP_BOUNDARY", "")
     if b:
         print(f"\nRegions: from the authorization-boundary file {b}")
         choice, regions = "boundary", ["all"]
@@ -72,14 +72,14 @@ def run_menu() -> int:
             regions = ["us"]
 
     fmts = _pick_many("Output formats:", [(f, f) for f in FORMATS], default_all=False) or ["xlsx"]
-    out = Path(_ask("Output directory", os.environ.get("CLOUDCENSUS_OUTPUT", "output")))
+    out = Path(_ask("Output directory", os.environ.get("CLOUDSITREP_OUTPUT", "output")))
     name = _ask("Friendly account name for the report (optional)", "")
     fips = None
-    env_fips = os.environ.get("CLOUDCENSUS_FIPS", "").strip().lower()
+    env_fips = os.environ.get("CLOUDSITREP_FIPS", "").strip().lower()
     if env_fips in ("", "auto"):
         fips = not _ask("Use FIPS endpoints? Say yes for any federal system, Commercial or GovCloud. (Y/n)",
                         "y").lower().startswith("n")
-    audit = os.environ.get("CLOUDCENSUS_AUDIT_LOG")
+    audit = os.environ.get("CLOUDSITREP_AUDIT_LOG")
 
     print()
     return do_scan(profile, regions, services, fmts, out, account_name=name, fips=fips,

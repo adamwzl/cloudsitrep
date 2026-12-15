@@ -2,7 +2,7 @@
   "Version": "2012-10-17",
   "Statement": [
     {
-      "Sid": "CloudCensusReadOnly",
+      "Sid": "CloudSitrepReadOnly",
       "Effect": "Allow",
       "Action": [
         "acm:DescribeCertificate",
@@ -88,7 +88,7 @@
       "Resource": "*"
     },
     {
-      "Sid": "CloudCensusApiGatewayListOnly",
+      "Sid": "CloudSitrepApiGatewayListOnly",
       "Effect": "Allow",
       "Action": [
         "apigateway:GET"

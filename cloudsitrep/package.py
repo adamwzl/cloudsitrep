@@ -1,7 +1,7 @@
 """Package all of a scan's exports into ONE zip, with separate folders:
 
-    <name> - AWS Reports - <Mon YYYY>.zip
-      Asset Inventory/     the report workbook, CSV folder, JSON
+    <name> - AWS Sitrep - <Mon YYYY>.zip
+      Report/              the report workbook, CSV folder, JSON
       Scan Errors/         only when something could not be read
 """
 from __future__ import annotations
@@ -10,18 +10,18 @@ import os
 import zipfile
 from pathlib import Path
 
-FOLDERS = ("Asset Inventory", "Scan Errors")
+FOLDERS = ("Report", "Scan Errors")
 
 
 def folder_for(name: str) -> str:
     if " - Scan Errors" in name:
         return "Scan Errors"
-    return "Asset Inventory"
+    return "Report"
 
 
 def zip_name(inventory_base: str) -> str:
-    """'<name> - AWS Asset Inventory - Dec 2026' -> '<name> - AWS Reports - Dec 2026.zip'."""
-    return inventory_base.replace("AWS Asset Inventory", "AWS Reports", 1) + ".zip"
+    """'<name> - AWS Sitrep - Dec 2026' -> '<name> - AWS Sitrep - Dec 2026.zip'."""
+    return inventory_base + ".zip"
 
 
 def package(outputs: list[Path], dest_dir: Path, inventory_base: str) -> Path:
