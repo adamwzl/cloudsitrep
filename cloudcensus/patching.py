@@ -1,0 +1,158 @@
+"""Patch Manager views built from the scan: per-instance status, fleet dashboard, missing patches.
+
+Nothing here calls AWS. Every EC2 instance appears in the per-instance view, so instances that
+Patch Manager can't see (no SSM agent) are counted instead of silently missing from the numbers.
+"""
+from __future__ import annotations
+
+import os
+from collections import Counter, defaultdict
+
+from .runner import ScanResult
+from .util import days_since
+
+# A scan older than this is "out of date" (override with CLOUDCENSUS_PATCH_SCAN_DAYS).
+SCAN_STALE_DAYS = int(os.environ.get("CLOUDCENSUS_PATCH_SCAN_DAYS", "7"))
+
+STATUSES = ("Non-compliant", "Reboot pending", "Compliant", "Never scanned", "Not managed (no SSM agent)",
+            "Unknown (patch data unreadable)")
+
+_SEV_ORDER = {"critical": 0, "important": 1, "high": 2, "medium": 3, "moderate": 4, "low": 5}
+
+
+def _unreadable_regions(res: ScanResult, key: str) -> set[str]:
+    return {e.get("Region", "") for e in res.errors if e.get("Collector") == key and e.get("Severity") == "error"}
+
+
+def _baseline_names(res: ScanResult) -> dict[str, str]:
+    out = {}
+    for b in res.rows.get("patch_baselines", []):
+        bid = str(b.get("BaselineId", ""))
+        out[bid.split("/")[-1]] = b.get("BaselineName", "")
+    return out
+
+
+def status_rows(res: ScanResult) -> list[dict]:
+    """One row per EC2 instance (not terminated) plus SSM-managed non-EC2 servers (mi-)."""
+    R = res.rows
+    pc = {p["InstanceId"]: p for p in R.get("patch_compliance", [])}
+    detail_counts = Counter(p["InstanceId"] for p in R.get("patch_details", []))
+    unreadable = _unreadable_regions(res, "patch_compliance")
+    names = _baseline_names(res)
+    ec2 = {i["InstanceId"]: i for i in R.get("ec2_instances", []) if i.get("State") != "terminated"}
+    rows = []
+    for iid in list(ec2) + [k for k in pc if k not in ec2]:
+        i, p = ec2.get(iid, {}), pc.get(iid)
+        region = i.get("Region") or (p or {}).get("Region", "")
+        if p:
+            missing, failed = p.get("MissingCount") or 0, p.get("FailedCount") or 0
+            pending = p.get("InstalledPendingReboot") or 0
+            if p.get("PatchStatus") == "Never scanned":
+                status = "Never scanned"
+            elif missing or failed:
+                status = "Non-compliant"
+            elif pending:
+                status = "Reboot pending"
+            else:
+                status = "Compliant"
+        elif region in unreadable or "patch_compliance" not in R:
+            status = "Unknown (patch data unreadable)"
+        else:
+            status = "Not managed (no SSM agent)"
+        p = p or {}
+        age = days_since(p.get("LastOperationEnd")) if p.get("LastOperationEnd") else None
+        bid = str(p.get("BaselineId", ""))
+        rows.append({
+            "InstanceId": iid,
+            "Name": i.get("Name") or p.get("InstanceName", ""),
+            "Region": region,
+            "State": i.get("State", "managed (non-EC2)"),
+            "OS": i.get("OS") or p.get("Platform", ""),
+            "PatchStatus": status,
+            "CriticalMissing": p.get("CriticalMissing", ""),
+            "SecurityMissing": p.get("SecurityMissing", ""),
+            "MissingCount": p.get("MissingCount", ""),
+            "FailedCount": p.get("FailedCount", ""),
+            "PendingReboot": p.get("InstalledPendingReboot", ""),
+            "LastOperation": p.get("LastOperation", ""),
+            "LastOperationDate": p.get("LastOperationEnd", ""),
+            "ScanAgeDays": age if age is not None else "",
+            "ScanCurrent": "" if age is None else age <= SCAN_STALE_DAYS,
+            "Baseline": names.get(bid.split("/")[-1], bid),
+            "PatchGroup": p.get("PatchGroup", ""),
+            "SSMAgent": p.get("SSMAgent") or ("" if p else i.get("SSMAgent", "Not managed")),
+            "AgentVersion": p.get("AgentVersion", ""),
+            "RebootOption": p.get("RebootOption", ""),
+            "PatchDetails": f"{detail_counts[iid]} patches" if detail_counts.get(iid) else "",
+        })
+    order = {s: n for n, s in enumerate(STATUSES)}
+    rows.sort(key=lambda r: (order.get(r["PatchStatus"], 9), -(r["CriticalMissing"] or 0)
+                             if isinstance(r["CriticalMissing"], int) else 0, (r["Name"] or "~").lower(),
+                             r["InstanceId"]))
+    return rows
+
+
+def missing_patch_rows(res: ScanResult) -> list[dict]:
+    """Every missing or failed patch across the fleet, with the instances that need it."""
+    groups: dict[tuple, dict] = {}
+    for p in res.rows.get("patch_details", []):
+        if p.get("State") not in ("Missing", "Failed"):
+            continue
+        key = (p.get("Title", ""), p.get("KBId", ""))
+        g = groups.setdefault(key, {"Title": key[0], "KBId": key[1], "Classification": p.get("Classification", ""),
+                                    "Severity": p.get("Severity", ""), "CVEs": p.get("CVEs", ""),
+                                    "_missing": set(), "_failed": set(), "_names": {}})
+        (g["_failed"] if p.get("State") == "Failed" else g["_missing"]).add(p["InstanceId"])
+        g["_names"][p["InstanceId"]] = p.get("InstanceName") or p["InstanceId"]
+    out = []
+    for g in groups.values():
+        ids = sorted(g["_missing"] | g["_failed"], key=lambda x: g["_names"][x].lower())
+        shown = ", ".join(g["_names"][x] for x in ids[:30]) + (f" ... (+{len(ids) - 30})" if len(ids) > 30 else "")
+        out.append({"Severity": g["Severity"], "Classification": g["Classification"], "Title": g["Title"],
+                    "KBId": g["KBId"], "Instances": len(ids), "Missing": len(g["_missing"]),
+                    "Failed": len(g["_failed"]), "CVEs": g["CVEs"], "InstanceNames": shown})
+    out.sort(key=lambda r: (_SEV_ORDER.get(str(r["Severity"]).lower(), 9), -r["Instances"], str(r["Title"]).lower()))
+    return out
+
+
+def dashboard(res: ScanResult) -> dict:
+    """Numbers for the Patch Dashboard sheet."""
+    rows = status_rows(res)
+    in_scope = [r for r in rows if r["State"] in ("running", "managed (non-EC2)")]
+    counts = Counter(r["PatchStatus"] for r in in_scope)
+    scanned = sum(counts[s] for s in ("Non-compliant", "Reboot pending", "Compliant"))
+    num = lambda v: v if isinstance(v, int) else 0  # noqa: E731
+
+    def breakdown(field):
+        table = defaultdict(Counter)
+        crit = Counter()
+        for r in in_scope:
+            k = r[field] or "(unknown)"
+            table[k][r["PatchStatus"]] += 1
+            crit[k] += num(r["CriticalMissing"])
+        return [{"Group": k, "Instances": sum(c.values()), "Compliant": c["Compliant"] + c["Reboot pending"],
+                 "Non-compliant": c["Non-compliant"], "Never scanned": c["Never scanned"],
+                 "Not managed": c["Not managed (no SSM agent)"], "Critical missing": crit[k],
+                 "Compliance %": round(100 * (c["Compliant"] + c["Reboot pending"]) /
+                                       max(1, c["Compliant"] + c["Reboot pending"] + c["Non-compliant"]))}
+                for k, c in sorted(table.items(), key=lambda kv: (-sum(kv[1].values()), kv[0]))]
+
+    return {
+        "in_scope": len(in_scope),
+        "status": [(s, counts.get(s, 0)) for s in STATUSES],
+        "compliance_pct": round(100 * (counts["Compliant"] + counts["Reboot pending"]) / scanned) if scanned else None,
+        "scanned": scanned,
+        "critical": sum(num(r["CriticalMissing"]) for r in in_scope),
+        "security": sum(num(r["SecurityMissing"]) for r in in_scope),
+        "missing": sum(num(r["MissingCount"]) for r in in_scope),
+        "failed": sum(num(r["FailedCount"]) for r in in_scope),
+        "reboot": sum(1 for r in in_scope if num(r["PendingReboot"])),
+        "stale": sum(1 for r in in_scope if r["ScanCurrent"] is False),
+        "agent_offline": sum(1 for r in in_scope if r["SSMAgent"] in ("ConnectionLost", "Inactive")),
+        "by_os": breakdown("OS"),
+        "by_region": breakdown("Region"),
+        "by_group": breakdown("PatchGroup"),
+        "top_missing": missing_patch_rows(res)[:10],
+        "schedules": [s for s in res.rows.get("patch_schedules", []) if s.get("Patching")],
+        "has_details": "patch_details" in res.rows,
+    }

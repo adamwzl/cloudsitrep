@@ -29,6 +29,10 @@ def ssm_gap_in_moto(monkeypatch):
             return {"InstanceInformationList": []}
         if operation == "ListProtectedResources" and botocore_stubber.enabled:   # also not in moto
             return {"Results": []}
+        if operation == "ListAssociations" and botocore_stubber.enabled:         # not in moto
+            return {"Associations": []}
+        if operation == "DescribePatchGroups" and botocore_stubber.enabled:      # not in moto
+            return {"Mappings": []}
         return real(self, operation, params)
     monkeypatch.setattr(BaseClient, "_make_api_call", call)
 
@@ -59,7 +63,6 @@ def seed():
     iam.create_role(RoleName="app", AssumeRolePolicyDocument=json.dumps(
         {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Principal": {"Service": "ec2.amazonaws.com"},
                                                  "Action": "sts:AssumeRole"}]}))
-    boto3.client("kms", region_name=REGION).create_key(Description="app key")
     boto3.client("rds", region_name=REGION).create_db_instance(
         DBInstanceIdentifier="db1", DBInstanceClass="db.t3.micro", Engine="postgres",
         MasterUsername="u", MasterUserPassword="password123", AllocatedStorage=20)
@@ -81,7 +84,6 @@ def test_full_scan_and_outputs(tmp_path):
     assert any(p["PolicyName"] == "too-broad" and p["GrantsFullAdmin"] for p in res.rows["iam_policies"])
     assert any(r["RoleName"] == "app" and "ec2.amazonaws.com" in r["TrustedPrincipals"]
                for r in res.rows["iam_roles"])
-    assert len(res.rows["kms_keys"]) == 1
     assert res.rows["rds_instances"][0]["DBInstanceIdentifier"] == "db1"
     assert all(r["Account"] == aws.account for rows in res.rows.values() for r in rows)
 
@@ -103,8 +105,8 @@ def test_cli_scan_subset(tmp_path, capsys, monkeypatch):
     seed()
     result_file = tmp_path / "result.txt"
     monkeypatch.setenv("CLOUDCENSUS_RESULT_FILE", str(result_file))
-    rc = main(["scan", "-r", REGION, "-s", "core,iam_users,security_group_rules", "-n", "Example",
-               "-o", str(tmp_path / "out"), "-q", "--iiw"])
+    rc = main(["scan", "-r", REGION, "-s", "core,patching,iam_users", "-n", "Example",
+               "-o", str(tmp_path / "out"), "-q"])
     assert rc == 0
     out = capsys.readouterr().out.strip().splitlines()
     assert len(out) == 1 and out[0].endswith("Example - AWS Reports - " + out[0].split(" - ")[-1])
@@ -114,19 +116,14 @@ def test_cli_scan_subset(tmp_path, capsys, monkeypatch):
     assert [p.name for p in (tmp_path / "out").iterdir()] == [zpath.name]
     names = zipfile.ZipFile(zpath).namelist()
     tops = {n.split("/")[0] for n in names}
-    assert {"Asset Inventory", "Security Evidence"} <= tops <= {"Asset Inventory", "Security Evidence", "Scan Errors"}
-    assert all("Scan Errors" in n for n in names if n.startswith("Scan Errors/"))
-    assert any(n.startswith("Asset Inventory/") and n.endswith("Integrated Inventory Workbook.xlsx") for n in names)
-    assert any(n.startswith("Asset Inventory/") and "CSV/" not in n and n.endswith(" - Dec 2026.xlsx") or
-               n.startswith("Asset Inventory/") and n.endswith(".xlsx") for n in names)
-    assert all("Security Evidence" in n for n in names if n.startswith("Security Evidence/"))
-    assert not any("NIST" in n for n in names if n.startswith("Asset Inventory/"))
+    assert tops == {"Asset Inventory"}                      # one report, nothing failed
+    xlsx = [n for n in names if n.endswith(".xlsx")]
+    assert len(xlsx) == 1 and not any("NIST" in n or "Integrated" in n for n in names)
     with zipfile.ZipFile(zpath) as z:
-        inv = next(n for n in names if n.startswith("Asset Inventory/") and n.endswith(".xlsx")
-                   and "Integrated" not in n)
-        z.extract(inv, tmp_path / "x")
-    wb = load_workbook(tmp_path / "x" / inv)
-    assert "IAM Users" in wb.sheetnames and "KMS Customer-Managed Keys" not in wb.sheetnames
+        z.extract(xlsx[0], tmp_path / "x")
+    wb = load_workbook(tmp_path / "x" / xlsx[0])
+    assert wb.sheetnames[:3] == ["Summary", "Operations Checks", "Patch Dashboard"]
+    assert {"IAM Users", "Security Group Rules", "Patch Compliance", "Patch Details"} <= set(wb.sheetnames)
     # a second run the same month never overwrites the first
     main(["scan", "-r", REGION, "-s", "vpcs", "-n", "Example", "-o", str(tmp_path / "out"), "-q"])
     second = Path(capsys.readouterr().out.strip())
@@ -315,9 +312,9 @@ def test_region_shortcut_govcloud(monkeypatch):
 @mock_aws
 def test_menu_us_regions(tmp_path, monkeypatch, capsys):
     # profile, groups=1 (core), no per-type pick, regions choice 1 (US), format 1 (xlsx), outdir, name
-    # then evidence=y, IIW=n, FIPS=n
+    # then FIPS=n
     monkeypatch.delenv("CLOUDCENSUS_FIPS", raising=False)
-    answers = iter(["", "1", "n", "1", "1", str(tmp_path), "TestSystem", "y", "n", "n"])
+    answers = iter(["", "1", "n", "1", "1", str(tmp_path), "TestSystem", "n"])
     monkeypatch.setattr("builtins.input", lambda *_: next(answers))
     import cloudcensus.cli as cli
     seen = {}
@@ -387,62 +384,8 @@ def test_endpoints_are_recorded():
     assert any("ec2" in h for h in aws.endpoints) and any("sts" in h for h in aws.endpoints)
 
 
-@mock_aws
-def test_iiw_generated_and_template(tmp_path):
-    from openpyxl import Workbook
-    from cloudcensus.iiw import IIW_COLUMNS, write_iiw
-    ec2 = boto3.client("ec2", region_name=REGION)
-    ami = ec2.describe_images(Owners=["amazon"])["Images"][0]["ImageId"]
-    ec2.run_instances(ImageId=ami, MinCount=1, MaxCount=1, TagSpecifications=[{
-        "ResourceType": "instance", "Tags": [{"Key": "Name", "Value": "web"}, {"Key": "Owner", "Value": "Adam Z"},
-                                             {"Key": "Function", "Value": "=CMD()"}]}])
-    res = run_scan(AwsContext(), select(["ec2_instances"]), [REGION], quiet=True)
-
-    gen = load_workbook(write_iiw(res, tmp_path / "gen.xlsx", "TestSystem"))["Inventory"]
-    head = [c.value for c in gen[1]]
-    assert head == IIW_COLUMNS
-    row = dict(zip(head, [c.value for c in gen[2]]))
-    assert row["UNIQUE ASSET IDENTIFIER"].startswith("i-") and row["Physical/Virtual"] == "Virtual"
-    assert row["System Administrator/Owner"] == "Adam Z" and row["Asset Type"] == "AWS EC2 Instance"
-    assert row["Function"] == "=CMD()" and gen.cell(row=2, column=head.index("Function") + 1).data_type == "s"
-
-    # A template laid out like a newer official version: title rows, renamed/extra columns, a sample row
-    t = Workbook()
-    ws = t.active
-    ws.title = "Inventory"
-    ws["A1"] = "FedRAMP Integrated Inventory Workbook"
-    hdr = ["UNIQUE ASSET IDENTIFIER", "IPv4 or IPv6\nAddress", "Virtual", "Public", "DNS Name or URL",
-           "OS Name and Version", "Asset Type", "Diagram Label", "Serial #/Asset Tag#", "End-of-Life", "Notes"]
-    for i, h in enumerate(hdr, 1):
-        ws.cell(row=3, column=i, value=h)
-    ws.cell(row=4, column=1, value="EXAMPLE-ROW")
-    ws.cell(row=4, column=11, value="=1+1")  # template's own formula in an unmapped column must survive
-    t.save(tmp_path / "template.xlsx")
-    out = load_workbook(write_iiw(res, tmp_path / "filled.xlsx", "TestSystem", tmp_path / "template.xlsx"))["Inventory"]
-    assert out["A1"].value == "FedRAMP Integrated Inventory Workbook"
-    assert out["A4"].value.startswith("i-") and out["C4"].value == "Virtual" and out["G4"].value == "AWS EC2 Instance"
-    assert out["I4"].value.startswith("i-")
-    assert out["K4"].data_type == "f"
 
 
-@mock_aws
-def test_evidence_findings(tmp_path):
-    from cloudcensus.evidence import run_checks, write_evidence
-    seed()
-    boto3.client("iam").create_login_profile(UserName="alice", Password="Passw0rd!Passw0rd!")
-    res = run_scan(AwsContext(), select(["all"]), [REGION], quiet=True)
-    findings, checked = run_checks(res)
-    by = {(f.control, f.resource) for f in findings}
-    assert ("IA-2(2)", "alice") in by                       # console user without MFA
-    assert any(c == "SC-7" for c, _ in by)                   # SSH open to the world (seed)
-    assert ("AC-6", "too-broad") in by                       # *:* policy
-    assert any(c == "AU-2" for c, _ in by)                   # no CloudTrail
-    assert checked["CM-8"] > 0
-    wb = load_workbook(write_evidence(res, tmp_path / "ev.xlsx", "TestSystem"))
-    assert wb.sheetnames[:2] == ["Control Summary", "Findings"] and wb.sheetnames[-1] == "Method"
-    assert {"Security Group Rules", "CloudTrail Trails", "GuardDuty", "Security Hub"} <= set(wb.sheetnames)
-    statuses = {r[0].value: r[2].value for r in wb["Control Summary"].iter_rows(min_row=5) if r[0].value}
-    assert statuses["IA-2(2)"] == "Findings" and statuses["CM-8"] == "No findings"
 
 
 @mock_aws
@@ -451,7 +394,7 @@ def test_audit_log(tmp_path):
     from cloudcensus.output import write_all
     aws = AwsContext()
     res = run_scan(aws, select(["vpcs"]), [REGION], quiet=True)
-    outs = write_all(res, tmp_path / "out", ["xlsx"], "TestSystem", iiw=True, evidence=True)
+    outs = write_all(res, tmp_path / "out", ["xlsx", "json"], "TestSystem")
     log = tmp_path / "audit.log"
     append_audit_record(log, aws, res, outs, "TestSystem")
     append_audit_record(log, aws, res, outs, "TestSystem")
@@ -459,44 +402,12 @@ def test_audit_log(tmp_path):
     assert len(lines) == 2 and oct(log.stat().st_mode)[-3:] == "600"
     rec = lines[0]
     assert rec["target"]["account"] == aws.account and rec["operator"]["caller_arn"] == aws.arn
-    assert rec["crypto"]["endpoints_contacted"] and len(rec["outputs"]) == 3
+    assert rec["crypto"]["endpoints_contacted"] and len(rec["outputs"]) == 2
     assert all(len(o["sha256"]) == 64 for o in rec["outputs"])
 
 
-@mock_aws
-def test_evidence_status_with_nothing_to_check(tmp_path):
-    from cloudcensus.evidence import write_evidence
-    res = run_scan(AwsContext(), select(["acm_certificates", "kms_keys"]), [REGION], quiet=True)
-    wb = load_workbook(write_evidence(res, tmp_path / "ev.xlsx"))
-    st = {r[0].value: r[2].value for r in wb["Control Summary"].iter_rows(min_row=5) if r[0].value}
-    assert st["SC-17"] == "No applicable resources found" and st["SC-12"] == "No applicable resources found"
-    assert st["AC-6"].startswith("Not assessed")
 
 
-@mock_aws
-def test_security_sheets_only_in_security_workbook(tmp_path):
-    from cloudcensus.output import SECURITY_SHEETS, write_all
-    seed()
-    res = run_scan(AwsContext(), select(["all"]), [REGION], quiet=True)
-    titles = {c.key: c.title for c in res.collectors}
-    sec_titles = {titles[k] for k in SECURITY_SHEETS}
-    paths = write_all(res, tmp_path, ["xlsx", "csv", "json"], "TestSystem", iiw=True, evidence=True)
-    inv_xlsx, inv_csv, inv_json, iiw_x, sec_x = paths[:5]
-    inv = load_workbook(inv_xlsx)
-    assert not sec_titles & set(inv.sheetnames)
-    summary_text = " ".join(str(c.value) for row in inv["Summary"].iter_rows() for c in row if c.value)
-    assert not any(t in summary_text for t in sec_titles)
-    assert not any(f.stem in sec_titles for f in inv_csv.iterdir())
-    assert not set(SECURITY_SHEETS) & set(json.loads(inv_json.read_text())["resources"])
-    sec = load_workbook(sec_x)
-    assert sec_titles <= set(sec.sheetnames)
-    sg = sec["Security Group Rules"]
-    assert sg.max_row > 1 and "OpenToWorld" in [c.value for c in sg[1]]
-
-    # --no-evidence: security data is still delivered (without the control analysis), never dropped
-    p2 = write_all(res, tmp_path / "noev", ["xlsx"], "TestSystem", evidence=False)
-    sec2 = load_workbook([p for p in p2 if "Security Evidence" in p.name][0])
-    assert "Control Summary" not in sec2.sheetnames and sec_titles <= set(sec2.sheetnames)
 
 
 def _stubbed_ctx(responses):
@@ -586,12 +497,13 @@ def test_software_and_patch_collectors():
     by = {r["InstanceId"]: r for r in pc}
     assert by["i-aaa"]["PatchStatus"] == "Compliant"
     assert by["i-bbb"]["PatchStatus"] == "Non-compliant" and by["i-bbb"]["MissingCount"] == 5
-    assert by["i-ccc"]["PatchStatus"] == "Never scanned by Patch Manager"
+    assert by["i-ccc"]["PatchStatus"] == "Never scanned"
+    assert by["i-bbb"]["CriticalMissing"] == 2 and by["i-bbb"]["SecurityMissing"] == 1
 
 
 def test_software_and_patch_outputs(tmp_path):
     import datetime as dt
-    from cloudcensus.evidence import run_checks
+    from cloudcensus.opschecks import run_ops_checks
     from cloudcensus.output import write_all
     from cloudcensus.registry import select as sel
     from cloudcensus.runner import ScanResult
@@ -603,15 +515,14 @@ def test_software_and_patch_outputs(tmp_path):
                      started=dt.datetime.now(dt.timezone.utc), finished=dt.datetime.now(dt.timezone.utc),
                      rows={"ec2_instances": ec2, "software_inventory": sw, "patch_compliance": pc},
                      collectors=sel(["ec2_instances", "software_inventory", "patch_compliance"]))
-    inv_x, inv_csv, iiw_x, sec_x = write_all(res, tmp_path, ["xlsx", "csv"], "TestSystem", iiw=True, evidence=True)
+    inv_x, inv_csv = write_all(res, tmp_path, ["xlsx", "csv"], "TestSystem")
 
     inv = load_workbook(inv_x)
-    assert {"Software Summary", "Software Inventory"} <= set(inv.sheetnames)
-    assert "Patch Compliance" not in inv.sheetnames
+    assert inv.sheetnames[:3] == ["Summary", "Operations Checks", "Patch Dashboard"]
+    assert {"Software Summary", "Software Inventory", "Patch Compliance"} <= set(inv.sheetnames)
     summ = [[c.value for c in r] for r in inv["Software Summary"].iter_rows()]
     openssl = next(r for r in summ if r[0] == "openssl")
     assert openssl[3] == 2  # on two instances
-    assert inv["Software Inventory"].cell(row=1, column=1).value == "Account"
     assert all(c.data_type != "f" for row in inv["Software Inventory"].iter_rows() for c in row)
     ec2_hdr = [c.value for c in inv["EC2 Instances"][1]]
     col = ec2_hdr.index("InstalledSoftware")
@@ -619,24 +530,28 @@ def test_software_and_patch_outputs(tmp_path):
     assert vals["i-aaa"] == "2 packages" and vals["i-ddd"].startswith("Not collected")
     summary_text = " ".join(str(c.value) for r in inv["Summary"].iter_rows() for c in r if c.value)
     assert "2 of 4 running instances inventoried" in summary_text
-    meta = {r[0].value: r[1].value for r in inv["Summary"].iter_rows(max_row=10) if r[0].value}
-    assert meta["Total resources"] == 4  # instances only - packages are not counted as resources
-    assert (inv_csv / "Software Summary.csv").exists() and not (inv_csv / "Patch Compliance.csv").exists()
+    assert "50% of scanned instances compliant; 2 critical missing; 1 not managed" in summary_text
+    meta = {r[0].value: r[1].value for r in inv["Summary"].iter_rows(max_row=12) if r[0].value}
+    assert meta["Total resources"] == 4  # instances only - packages and patch rows are not resources
 
-    sec = load_workbook(sec_x)
-    assert "Patch Compliance" in sec.sheetnames
+    # Patch Compliance lists EVERY instance, worst first, including the one without an SSM agent
+    ws = inv["Patch Compliance"]
+    hdr = [c.value for c in ws[1]]
+    status = [(r[hdr.index("InstanceId")].value, r[hdr.index("PatchStatus")].value) for r in ws.iter_rows(min_row=2)]
+    assert status == [("i-bbb", "Non-compliant"), ("i-aaa", "Compliant"), ("i-ccc", "Never scanned"),
+                      ("i-ddd", "Not managed (no SSM agent)")]
+    dash = {r[0]: r[1] for r in inv["Patch Dashboard"].iter_rows(values_only=True) if r and r[0]}
+    assert dash["Compliant"] == 1 and dash["Non-compliant"] == 1 and dash["Not managed (no SSM agent)"] == 1
+    assert dash["Compliance rate"] == "50% of 2 scanned" and dash["Critical patches missing"] == 2
+    assert (inv_csv / "Software Summary.csv").exists() and (inv_csv / "Patch Compliance.csv").exists()
 
-    iiw = load_workbook(iiw_x)["Inventory"]
-    hdr = [c.value for c in iiw[1]]
-    pl = {r[0].value: r[hdr.index("Patch Level")].value for r in iiw.iter_rows(min_row=2)}
-    assert pl["i-aaa"].startswith("Compliant: 0 missing") and "5 missing" in pl["i-bbb"]
-
-    findings, _ = run_checks(res)
-    si2 = {(f.resource, f.severity, f.issue) for f in findings if f.control == "SI-2"}
-    assert ("i-bbb", "High", "5 missing patches (3 critical/security)") in si2
-    assert any(r == "i-ccc" and "Never scanned" in i for r, _, i in si2)
-    assert any(r == "i-ddd" and "Not managed" in i for r, _, i in si2)
-    assert not any(r == "i-aaa" for r, _, _ in si2)
+    findings, _ = run_ops_checks(res)
+    got = {(f.check, f.resource, f.severity) for f in findings if f.category == "Patching"}
+    assert ("Missing critical or security patches", "i-bbb", "High") in got
+    assert ("Failed patch installs", "i-bbb", "High") in got
+    assert ("Never scanned by Patch Manager", "i-ccc", "High") in got
+    assert ("Running instance not managed by Systems Manager", "i-ddd", "High") in got
+    assert not any(r == "i-aaa" for _, r, _ in got)
 
 
 def test_instance_links_to_its_software(tmp_path):
@@ -674,7 +589,6 @@ def test_instance_links_to_its_software(tmp_path):
 def test_patch_details_and_links(tmp_path):
     import datetime as dt
     from cloudcensus.collectors.software import patch_details
-    from cloudcensus.evidence import write_evidence
     from cloudcensus.registry import select as sel
     from cloudcensus.runner import ScanResult
     t0 = dt.datetime(2026, 12, 1, tzinfo=dt.timezone.utc)
@@ -695,14 +609,15 @@ def test_patch_details_and_links(tmp_path):
     assert aaa[0]["CVEs"].startswith("CVE-2026-0001") and aaa[0]["InstanceName"] == "web1"
 
     compliance = [{"Account": "123456789012", "Region": REGION, "InstanceId": i, "InstanceName": n,
-                   "PatchStatus": s} for i, n, s in (("i-aaa", "web1", "Non-compliant"),
-                                                      ("i-bbb", "db1", "Non-compliant"),
-                                                      ("i-ccc", "app1", "Never scanned by Patch Manager"))]
+                   "PatchStatus": s, "MissingCount": m, "FailedCount": f}
+                  for i, n, s, m, f in (("i-aaa", "web1", "Non-compliant", 1, 0), ("i-bbb", "db1", "Non-compliant", 0, 1),
+                                        ("i-ccc", "app1", "Never scanned", None, None))]
     res = ScanResult("123456789012", "aws", "arn:aws:iam::123456789012:user/jdoe", [REGION],
                      started=dt.datetime.now(dt.timezone.utc), finished=dt.datetime.now(dt.timezone.utc),
                      rows={"patch_compliance": compliance, "patch_details": rows},
                      collectors=sel(["patch_compliance", "patch_details"]))
-    wb = load_workbook(write_evidence(res, tmp_path / "sec.xlsx", "TestSystem"))
+    from cloudcensus.output import write_all
+    wb = load_workbook(write_all(res, tmp_path, ["xlsx"], "TestSystem")[0])
     pc, pd = wb["Patch Compliance"], wb["Patch Details"]
     hdr, dhdr = [c.value for c in pc[1]], [c.value for c in pd[1]]
     for r in range(2, pc.max_row + 1):
@@ -712,10 +627,13 @@ def test_patch_details_and_links(tmp_path):
             assert cell.hyperlink is None and not cell.value
             continue
         target = int(cell.hyperlink.location.split("!A")[1])
-        n = int(cell.value.split()[0])
-        block = {pd.cell(row=x, column=dhdr.index("InstanceId") + 1).value for x in range(target, target + n)}
-        assert block == {iid}
+        assert pd.cell(row=target, column=dhdr.index("InstanceId") + 1).value == iid
         assert pd.cell(row=target, column=dhdr.index("InstanceId") + 1).hyperlink.location == f"'Patch Compliance'!A{r}"
+    mp = [r for r in wb["Missing Patches"].iter_rows(min_row=2, values_only=True)]
+    titles = {r[2]: r for r in mp}
+    assert set(titles) == {"curl-8.5.0-2", "KB5034439"}           # missing + failed, never installed ones
+    assert titles["curl-8.5.0-2"][4] == 1 and titles["curl-8.5.0-2"][8] == "web1"
+    assert titles["KB5034439"][6] == 1                             # failed count
 
 
 def test_paginate_follows_nexttoken_without_sdk_paginator():
@@ -791,13 +709,6 @@ def _deny(monkeypatch, *operations):
     monkeypatch.setattr(BaseClient, "_make_api_call", call)
 
 
-@mock_aws
-def test_kms_key_kept_and_recorded_when_describe_denied(monkeypatch):
-    boto3.client("kms", region_name=REGION).create_key(Description="app key")
-    _deny(monkeypatch, "DescribeKey")
-    res = run_scan(AwsContext(), select(["kms_keys"]), [REGION], quiet=True)
-    assert len(res.rows["kms_keys"]) == 1 and res.rows["kms_keys"][0]["KeyManager"] == "unknown"
-    assert any(e["Severity"] == "partial" and e["Code"] == "AccessDenied" for e in res.errors)
 
 
 @mock_aws
@@ -832,18 +743,6 @@ def test_classic_elb_failure_keeps_v2_rows(monkeypatch):
     assert ctx.problems and "Classic ELB" in ctx.problems[0]["Message"]
 
 
-@mock_aws
-def test_denied_cloudtrail_is_incomplete_not_a_finding(monkeypatch, tmp_path):
-    from cloudcensus.evidence import run_checks, write_evidence
-    boto3.client("iam").create_user(UserName="ops")
-    _deny(monkeypatch, "DescribeTrails")
-    res = run_scan(AwsContext(), select(["cloudtrail_trails", "iam_users"]), [REGION], quiet=True)
-    findings, _ = run_checks(res)
-    assert not any(f.control == "AU-2" for f in findings)       # no false High from a permissions error
-    wb = load_workbook(write_evidence(res, tmp_path / "e.xlsx"))
-    st = {r[0].value: r[2].value for r in wb["Control Summary"].iter_rows(min_row=5) if r[0].value}
-    assert st["AU-2"].startswith("Incomplete") and st["CM-8"].startswith("Incomplete")
-    assert "Partial" in wb["Control Summary"]["A3"].value
 
 
 @mock_aws
@@ -884,9 +783,8 @@ def _res(rows):
                       regions=[REGION], started=datetime.now(timezone.utc), rows=rows)
 
 
-def test_privileged_users_detected_and_mapped_to_ia2_1():
+def test_privileged_users_detected_and_flagged():
     from cloudcensus.collectors.iam import _privilege
-    from cloudcensus.evidence import run_checks
     admin_doc = {"Statement": [{"Effect": "Allow", "Action": "*", "Resource": "*"}]}
     details = {
         "Policies": [{"Arn": "arn:aws:iam::1:policy/Custom", "PolicyVersionList": [
@@ -906,28 +804,15 @@ def test_privileged_users_detected_and_mapped_to_ia2_1():
     users = [{"UserName": "admin", "Privileged": True, "PrivilegedVia": "AdministratorAccess",
               "ConsoleAccess": True, "MFAEnabled": False},
              {"UserName": "dev", "Privileged": False, "ConsoleAccess": True, "MFAEnabled": False}]
-    findings, checked = run_checks(_res({"iam_users": users}))
-    by_ctl = {f.control: f.resource for f in findings if f.resource in ("admin", "dev")}
-    assert by_ctl == {"IA-2(1)": "admin", "IA-2(2)": "dev"}
+    from cloudcensus.opschecks import run_ops_checks
+    from cloudcensus.registry import load_all
+    res = _res({"iam_users": users})
+    res.collectors = [load_all()["iam_users"]]
+    findings, _ = run_ops_checks(res)
+    sev = {f.resource: (f.severity, f.detail) for f in findings if f.check == "IAM user with console access and no MFA"}
+    assert sev == {"admin": ("High", "Administrator without MFA"), "dev": ("Medium", "Console password without MFA")}
 
 
-def test_iiw_public_flags():
-    from cloudcensus.iiw import build_rows
-    rows = build_rows(_res({
-        "lambda_functions": [{"FunctionName": "open", "Region": REGION, "FunctionUrlAuth": "NONE"},
-                             {"FunctionName": "iam", "Region": REGION, "FunctionUrlAuth": "AWS_IAM"}],
-        "rds_instances": [{"DBInstanceIdentifier": "m1", "Region": REGION, "ClusterIdentifier": "c1",
-                           "PubliclyAccessible": True}],
-        "rds_clusters": [{"DBClusterIdentifier": "c1", "Region": REGION},
-                         {"DBClusterIdentifier": "c2", "Region": REGION}],
-        "s3_buckets": [{"Bucket": "acl", "AclPublic": True, "PolicyIsPublic": False},
-                       {"Bucket": "private", "AclPublic": False, "PolicyIsPublic": False}],
-    }))
-    pub = {r["Asset Type"] + ":" + str(r["UNIQUE ASSET IDENTIFIER"]).split(":")[-1]: r["Public"] for r in rows}
-    assert pub["AWS Lambda Function:open"] == "Yes" and pub["AWS Lambda Function:iam"] == "No"
-    assert [v for k, v in pub.items() if k.endswith(":c1")] == ["Yes"]
-    assert [v for k, v in pub.items() if k.endswith(":c2")] == ["No"]
-    assert pub["AWS S3 Bucket:acl"] == "Yes" and pub["AWS S3 Bucket:private"] == "No"
 
 
 def test_multi_region_trail_deduped_to_home_region():
@@ -1036,31 +921,87 @@ def test_ops_collectors_and_operations_checks(tmp_path):
 
 
 def test_ops_checks_partial_data_and_patching():
+    import datetime as dt
     from cloudcensus.opschecks import check_rows, run_ops_checks
     from cloudcensus.registry import load_all
     cols = load_all()
+    old_scan = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=20)).isoformat()
     res = _res({
         "ec2_instances": [
             {"InstanceId": "i-1", "Region": REGION, "State": "running", "InstanceType": "m4.large",
-             "OS": "RHEL 7", "OSSupport": "End of maintenance (2024-06-30)", "SSMAgent": "Not managed"},
+             "OS": "RHEL 7", "OSSupport": "End of maintenance (2024-06-30)", "SSMAgent": "Online"},
             {"InstanceId": "i-2", "Region": REGION, "State": "stopped", "InstanceType": "t3.small",
-             "StoppedSince": "2025-01-01", "SSMAgent": "Online"}],
-        "patch_compliance": [{"InstanceId": "i-1", "Region": REGION, "MissingCount": 3, "FailedCount": 0,
-                              "CriticalNonCompliant": 1, "InstalledPendingReboot": 2}],
+             "StoppedSince": "2025-01-01", "SSMAgent": "Online"},
+            {"InstanceId": "i-3", "Region": REGION, "State": "running", "InstanceType": "t3.small",
+             "SSMAgent": "Not managed"}],
+        "patch_compliance": [{"InstanceId": "i-1", "Region": REGION, "PatchStatus": "Non-compliant", "MissingCount": 3,
+                              "FailedCount": 0, "CriticalMissing": 1, "SecurityMissing": 0,
+                              "InstalledPendingReboot": 2, "LastOperation": "Scan", "LastOperationEnd": old_scan,
+                              "SSMAgent": "Online", "AgentLatest": False, "AgentVersion": "3.1"}],
+        "patch_schedules": [],
         "backup_protected_resources": [],
     })
-    res.collectors = [cols["ec2_instances"], cols["patch_compliance"], cols["backup_protected_resources"]]
+    res.collectors = [cols[k] for k in ("ec2_instances", "patch_compliance", "patch_schedules",
+                                        "backup_protected_resources")]
     res.errors = [{"Collector": "backup_protected_resources", "Region": REGION, "Severity": "error",
                    "Code": "AccessDenied", "Message": "denied"}]
     findings, checks = run_ops_checks(res)
-    got = {(f.check, f.severity) for f in findings}
-    assert ("Operating system past or near end of support", "High") in got
-    assert ("Running instance not managed by Systems Manager", "Medium") in got
-    assert ("Instance missing patches or with failed patches", "High") in got
-    assert ("Instance pending reboot after patching", "Medium") in got
-    assert ("Previous-generation instance type", "Low") in got
-    assert ("Instance stopped more than 30 days", "Low") in got
+    got = {(f.check, f.resource, f.severity) for f in findings}
+    assert ("Operating system past or near end of support", "i-1", "High") in got
+    assert ("Running instance not managed by Systems Manager", "i-3", "High") in got
+    assert ("Missing critical or security patches", "i-1", "High") in got
+    assert ("Patched but reboot pending", "i-1", "Medium") in got
+    assert ("Patch scan older than 7 days", "i-1", "Medium") in got
+    assert ("SSM agent out of date", "i-1", "Low") in got
+    assert ("Region with managed instances but no patch schedule", REGION, "High") in got
+    assert ("Previous-generation instance type", "i-1", "Low") in got
+    assert ("Instance stopped more than 30 days", "i-2", "Low") in got
+    assert findings[0].category == "Patching"           # patching leads among the High findings
     # Backup list unreadable: no false "not protected" findings, and the check says so
     assert not any(f.check == "Resource not protected by AWS Backup" for f in findings)
     status = {r["Check"]: r["Status"] for r in check_rows(checks)}
     assert status["Resource not protected by AWS Backup"].startswith("Partly checked - source data incomplete")
+
+    # Patch Manager data unreadable in the region: instances are Unknown, never "not managed"
+    from cloudcensus.patching import status_rows
+    res.rows["patch_compliance"] = []
+    res.errors.append({"Collector": "patch_compliance", "Region": REGION, "Severity": "error",
+                       "Code": "AccessDenied", "Message": "denied"})
+    assert {r["PatchStatus"] for r in status_rows(res) if r["State"] == "running"} == {"Unknown (patch data unreadable)"}
+    findings, _ = run_ops_checks(res)
+    assert not any(f.check == "Running instance not managed by Systems Manager" for f in findings)
+
+
+def test_patch_baselines_and_schedules():
+    from cloudcensus.collectors.software import patch_baselines, patch_schedules
+    aws_default = "arn:aws:ssm:us-east-1:123456789012:patchbaseline/pb-0aaaaaaaaaaaaaaaa"
+    ctx = _stubbed_ctx({"ssm": [
+        ("describe_patch_groups", {"Mappings": [{"PatchGroup": "prod", "BaselineIdentity": {"BaselineId": "pb-0123456789abcdef0"}}]}),
+        ("describe_patch_baselines", {"BaselineIdentities": [
+            {"BaselineId": aws_default, "BaselineName": "AWS-RedHatDefaultPatchBaseline", "OperatingSystem": "REDHAT_ENTERPRISE_LINUX", "DefaultBaseline": True},
+            {"BaselineId": "arn:aws:ssm:us-east-1:123456789012:patchbaseline/pb-0bbbbbbbbbbbbbbbb", "BaselineName": "AWS-SuseDefault", "OperatingSystem": "SUSE", "DefaultBaseline": False},
+            {"BaselineId": "pb-0123456789abcdef0", "BaselineName": "prod-rhel", "OperatingSystem": "REDHAT_ENTERPRISE_LINUX", "DefaultBaseline": False}]}),
+        ("get_patch_baseline", {"BaselineId": aws_default, "ApprovalRules": {"PatchRules": [
+            {"PatchFilterGroup": {"PatchFilters": [{"Key": "CLASSIFICATION", "Values": ["Security"]}]}, "ApproveAfterDays": 7}]}}),
+        ("get_patch_baseline", {"BaselineId": "pb-0123456789abcdef0", "ApprovedPatches": ["KB1"], "ApprovalRules": {"PatchRules": []}}),
+    ]})
+    rows = {r["BaselineName"]: r for r in patch_baselines(ctx)}
+    assert set(rows) == {"AWS-RedHatDefaultPatchBaseline", "prod-rhel"}          # unused AWS baseline skipped
+    assert rows["prod-rhel"]["PatchGroups"] == "prod" and rows["prod-rhel"]["Owner"] == "Custom"
+    assert rows["AWS-RedHatDefaultPatchBaseline"]["ApprovalRules"] == "CLASSIFICATION=Security -> approve after 7 days"
+
+    ctx = _stubbed_ctx({"ssm": [
+        ("describe_maintenance_windows", {"WindowIdentities": [
+            {"WindowId": "mw-0123456789abcdef0", "Name": "sunday-patch", "Enabled": True, "Schedule": "cron(0 3 ? * SUN *)", "Duration": 3}]}),
+        ("describe_maintenance_window_tasks", {"Tasks": [{"WindowTaskId": "00000000-0000-0000-0000-000000000001", "TaskArn": "AWS-RunPatchBaseline"}]}),
+        ("describe_maintenance_window_targets", {"Targets": [{"Targets": [{"Key": "tag:Patch", "Values": ["yes"]}]}]}),
+        ("get_maintenance_window_task", {"TaskInvocationParameters": {"RunCommand": {"Parameters": {"Operation": ["Install"]}}}}),
+        ("list_associations", {"Associations": [
+            {"AssociationId": "00000000-0000-0000-0000-0000000000a1", "Name": "AWS-RunPatchBaseline", "ScheduleExpression": "rate(1 day)",
+             "Targets": [{"Key": "InstanceIds", "Values": ["*"]}], "Overview": {"Status": "Success"}},
+            {"AssociationId": "00000000-0000-0000-0000-0000000000a2", "Name": "AWS-GatherSoftwareInventory"}]}),
+        ("describe_association", {"AssociationDescription": {"Parameters": {"Operation": ["Scan"]}}}),
+    ]})
+    sched = patch_schedules(ctx)
+    assert [(r["Type"], r["Operation"], r["Targets"]) for r in sched] == [
+        ("Maintenance window", "Install", "tag:Patch=yes"), ("State Manager association", "Scan", "InstanceIds=*")]

@@ -66,7 +66,7 @@ class AwsContext:
                 raise exc
 
     def _track(self, client) -> None:
-        """Record the host of every request (for the audit log and FIPS evidence)."""
+        """Record the host of every request (for the audit log)."""
         def hook(request, **_):
             host = request.url.split("/")[2] if "://" in request.url else request.url
             with self._lock:
@@ -132,7 +132,7 @@ class RegionContext:
 
     Collectors never swallow a failed API call: `try_call` returns a default so the rest of
     the inventory continues, but records the failure in `problems`, which the runner reports
-    (severity "partial") and the evidence logic uses to mark affected controls Incomplete."""
+    (severity "partial") and the report uses to mark checks Partly checked."""
 
     def __init__(self, aws: AwsContext, region: str, fips: bool | None = None):
         self.aws = aws

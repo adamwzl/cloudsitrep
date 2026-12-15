@@ -17,6 +17,8 @@ STOPPED_DAYS = 30          # stopped instance still paying for its EBS volumes
 SNAPSHOT_DAYS = 365        # snapshot older than a year
 CERT_WARN_DAYS = 45        # certificate renewal window
 SECRET_IDLE_DAYS = 90      # secret not read for 90 days
+KEY_AGE_DAYS = 90          # IAM access key age
+INACTIVE_DAYS = 90         # IAM credentials unused
 BACKUP_STALE_DAYS = 2      # protected resource with no recovery point for over 2 days
 
 # Previous-generation families: still running, but slower and dearer than the current generation.
@@ -24,11 +26,12 @@ PREVIOUS_GEN = {"t1", "t2", "m1", "m2", "m3", "m4", "c1", "c3", "c4", "r3", "r4"
                 "p2", "x1", "cr1", "hs1", "cc2"}
 
 SEVERITY_ORDER = {"High": 0, "Medium": 1, "Low": 2}
+CATEGORY_ORDER = ["Patching", "Lifecycle", "Reliability & backup", "Security", "Monitoring", "Cost", "Housekeeping"]
 
 
 @dataclass
 class OpsFinding:
-    category: str       # Lifecycle & patching / Reliability & backup / Cost / Monitoring / Housekeeping
+    category: str       # Patching / Lifecycle / Reliability & backup / Security / Monitoring / Cost / Housekeeping
     severity: str       # High / Medium / Low
     check: str
     resource_type: str
@@ -70,7 +73,7 @@ def run_ops_checks(res: ScanResult) -> tuple[list[OpsFinding], list[CheckResult]
 
     def check(name: str, category: str, sources: tuple[str, ...]) -> CheckResult:
         cr = summary.setdefault(name, CheckResult(name, category))
-        missing = [s for s in sources if not _ran(res, s)]
+        missing = sources if not any(_ran(res, s) for s in sources) else ()
         failed = sorted({r for s in sources for r in _failed_regions(res, s)})
         if missing:
             cr.not_checked = f"not scanned ({', '.join(missing)})"
@@ -87,7 +90,7 @@ def run_ops_checks(res: ScanResult) -> tuple[list[OpsFinding], list[CheckResult]
     running = [i for i in instances if i.get("State") == "running"]
 
     # ---- Lifecycle & patching ------------------------------------------------------------------
-    cr = check("Operating system past or near end of support", "Lifecycle & patching", ("ec2_instances",))
+    cr = check("Operating system past or near end of support", "Lifecycle", ("ec2_instances",))
     for i in instances:
         cr.checked += 1
         sup = str(i.get("OSSupport") or "")
@@ -98,36 +101,106 @@ def run_ops_checks(res: ScanResult) -> tuple[list[OpsFinding], list[CheckResult]
                 "Plan the upgrade or migration now." if near else
                 "Upgrade or replace; buy extended support only as a stopgap.")
 
-    cr = check("Running instance not managed by Systems Manager", "Lifecycle & patching", ("ec2_instances",))
-    for i in running:
-        cr.checked += 1
-        agent = str(i.get("SSMAgent") or "")
-        if agent in ("Not managed", "ConnectionLost", "Inactive"):
-            add(cr, "Medium", "EC2 Instance", i["InstanceId"], i.get("Name"), i.get("Region"),
-                f"SSM agent: {agent}",
-                "Install/start the SSM agent and attach an instance profile with AmazonSSMManagedInstanceCore, "
-                "so it can be patched and inventoried.")
+    # ---- Patching (Patch Manager) ---------------------------------------------------------------
+    from .patching import SCAN_STALE_DAYS, status_rows
+    pstat = [r for r in status_rows(res) if r["State"] in ("running", "managed (non-EC2)")] \
+        if "patch_compliance" in R else []
+    src = ("ec2_instances", "patch_compliance")
 
-    cr = check("Instance missing patches or with failed patches", "Lifecycle & patching", ("patch_compliance",))
+    cr = check("Running instance not managed by Systems Manager", "Patching", src)
+    for r in pstat:
+        cr.checked += 1
+        if r["PatchStatus"] == "Not managed (no SSM agent)":
+            add(cr, "High", "EC2 Instance", r["InstanceId"], r["Name"], r["Region"],
+                "No SSM agent registered: Patch Manager can't scan or patch it",
+                "Install/start the SSM agent and attach an instance profile with AmazonSSMManagedInstanceCore "
+                "(or enable Default Host Management Configuration).")
+
+    cr = check("SSM agent offline", "Patching", src)
+    for r in pstat:
+        cr.checked += 1
+        if r["SSMAgent"] in ("ConnectionLost", "Inactive"):
+            add(cr, "Medium", "EC2 Instance", r["InstanceId"], r["Name"], r["Region"], f"SSM agent: {r['SSMAgent']}",
+                "Check the agent service, the instance profile and the route to the SSM endpoints.")
+
+    cr = check("Never scanned by Patch Manager", "Patching", src)
+    for r in pstat:
+        cr.checked += 1
+        if r["PatchStatus"] == "Never scanned":
+            add(cr, "High", "EC2 Instance", r["InstanceId"], r["Name"], r["Region"], "Managed by SSM but never scanned",
+                "Add it to a patch policy or a maintenance window that runs AWS-RunPatchBaseline.")
+
+    cr = check(f"Patch scan older than {SCAN_STALE_DAYS} days", "Patching", src)
+    for r in pstat:
+        cr.checked += 1
+        if r["ScanCurrent"] is False:
+            add(cr, "Medium", "EC2 Instance", r["InstanceId"], r["Name"], r["Region"],
+                f"Last {r['LastOperation'] or 'operation'} {r['ScanAgeDays']} days ago",
+                "Check its patch schedule and the last AWS-RunPatchBaseline command result.")
+
+    cr = check("Missing critical or security patches", "Patching", src)
+    for r in pstat:
+        cr.checked += 1
+        crit, sec = r["CriticalMissing"] or 0, r["SecurityMissing"] or 0
+        if isinstance(crit, int) and isinstance(sec, int) and (crit or sec):
+            add(cr, "High", "EC2 Instance", r["InstanceId"], r["Name"], r["Region"],
+                f"{crit} critical, {sec} security missing ({r['MissingCount']} missing in total)",
+                "Install now (Patch Manager Install, or Patch now in the console); see Patch Details.")
+
+    cr = check("Missing other patches", "Patching", src)
+    for r in pstat:
+        cr.checked += 1
+        crit, sec, miss = r["CriticalMissing"] or 0, r["SecurityMissing"] or 0, r["MissingCount"] or 0
+        if isinstance(miss, int) and miss and not (crit or sec):
+            add(cr, "Medium", "EC2 Instance", r["InstanceId"], r["Name"], r["Region"], f"{miss} missing",
+                "Install in the next patch window.")
+
+    cr = check("Failed patch installs", "Patching", src)
+    for r in pstat:
+        cr.checked += 1
+        if isinstance(r["FailedCount"], int) and r["FailedCount"]:
+            add(cr, "High", "EC2 Instance", r["InstanceId"], r["Name"], r["Region"], f"{r['FailedCount']} failed",
+                "Check the AWS-RunPatchBaseline output in Run Command history, fix, and re-run Install.")
+
+    cr = check("Patched but reboot pending", "Patching", src)
+    for r in pstat:
+        cr.checked += 1
+        if isinstance(r["PendingReboot"], int) and r["PendingReboot"]:
+            add(cr, "Medium", "EC2 Instance", r["InstanceId"], r["Name"], r["Region"],
+                f"{r['PendingReboot']} patches not active until reboot (RebootOption {r['RebootOption'] or '?'})",
+                "Schedule a reboot.")
+
+    cr = check("SSM agent out of date", "Patching", ("patch_compliance",))
     for p in R.get("patch_compliance", []):
         cr.checked += 1
-        missing, failed = p.get("MissingCount") or 0, p.get("FailedCount") or 0
-        if isinstance(missing, int) and isinstance(failed, int) and (missing or failed):
-            crit = p.get("CriticalNonCompliant") or 0
-            add(cr, "High" if failed or (isinstance(crit, int) and crit) else "Medium", "EC2 Instance",
-                p.get("InstanceId"), p.get("InstanceName"), p.get("Region"),
-                f"{missing} missing, {failed} failed" + (f", {crit} critical" if crit else ""),
-                "Run Patch Manager Install (or a maintenance window); see the security workbook for the patch list.")
+        if p.get("AgentLatest") is False:
+            add(cr, "Low", "EC2 Instance", p.get("InstanceId"), p.get("InstanceName"), p.get("Region"),
+                f"Agent {p.get('AgentVersion')} is not the latest", "Turn on SSM agent auto-update (Quick Setup).")
 
-    cr = check("Instance pending reboot after patching", "Lifecycle & patching", ("patch_compliance",))
-    for p in R.get("patch_compliance", []):
-        pending = p.get("InstalledPendingReboot") or 0
+    cr = check("Region with managed instances but no patch schedule", "Patching", ("patch_compliance", "patch_schedules"))
+    sched_regions = {s.get("Region") for s in R.get("patch_schedules", []) if s.get("Patching") and s.get("Enabled")}
+    bad_sched = _failed_regions(res, "patch_schedules")
+    for region in sorted({p.get("Region") for p in R.get("patch_compliance", [])}):
+        if region in bad_sched:
+            continue
         cr.checked += 1
-        if isinstance(pending, int) and pending:
-            add(cr, "Medium", "EC2 Instance", p.get("InstanceId"), p.get("InstanceName"), p.get("Region"),
-                f"{pending} patches installed but not active until reboot", "Schedule a reboot.")
+        if region not in sched_regions:
+            n = sum(p.get("Region") == region for p in R.get("patch_compliance", []))
+            add(cr, "High", "Region", region, "", region,
+                f"{n} managed instances, but no enabled maintenance window or association runs a patching document",
+                "Create a patch policy (Quick Setup > Patch Manager) or a maintenance window with AWS-RunPatchBaseline.")
 
-    cr = check("Previous-generation instance type", "Lifecycle & patching", ("ec2_instances",))
+    cr = check("Patching maintenance window disabled or without targets", "Patching", ("patch_schedules",))
+    for w in R.get("patch_schedules", []):
+        if w.get("Type") != "Maintenance window" or not w.get("Patching"):
+            continue
+        cr.checked += 1
+        if not w.get("Enabled") or w.get("Targets") == "(none)":
+            add(cr, "Medium", "Maintenance Window", w.get("Name"), "", w.get("Region"),
+                "Disabled" if not w.get("Enabled") else "No registered targets",
+                "Enable it, or register targets (tags or instance IDs).")
+
+    cr = check("Previous-generation instance type", "Lifecycle", ("ec2_instances",))
     for i in instances:
         cr.checked += 1
         family = str(i.get("InstanceType") or "").split(".")[0]
@@ -136,7 +209,7 @@ def run_ops_checks(res: ScanResult) -> tuple[list[OpsFinding], list[CheckResult]
                 f"{i.get('InstanceType')} ({i.get('State')})",
                 "Move to the current generation (e.g. t3/m7i/c7i/r7i) at the next maintenance window.")
 
-    cr = check("Auto Scaling group uses a launch configuration", "Lifecycle & patching", ("autoscaling_groups",))
+    cr = check("Auto Scaling group uses a launch configuration", "Lifecycle", ("autoscaling_groups",))
     for g in R.get("autoscaling_groups", []):
         cr.checked += 1
         if g.get("UsesLaunchConfiguration"):
@@ -341,9 +414,110 @@ def run_ops_checks(res: ScanResult) -> tuple[list[OpsFinding], list[CheckResult]
                 "Messages that keep failing are retried until they expire",
                 "Add a redrive policy to a dead-letter queue.")
 
+    # ---- Security ------------------------------------------------------------------------------
+    cr = check("Security group open to the internet", "Security", ("security_group_rules",))
+    for r in R.get("security_group_rules", []):
+        cr.checked += 1
+        ports = str(r.get("Ports"))
+        if r.get("OpenToWorld") in (True, "True", "true") and ports not in ("80", "443"):
+            add(cr, "High" if ports in ("22", "3389", "all") else "Medium", "Security Group", r.get("GroupId"),
+                r.get("GroupName"), r.get("Region"), f"Inbound {r.get('Protocol')}/{ports} from {r.get('Source')}",
+                "Limit the source to known ranges; use Session Manager instead of open SSH/RDP.")
+
+    cr = check("Publicly reachable data or endpoint", "Security",
+               ("rds_instances", "s3_buckets", "lambda_functions"))
+    for d in R.get("rds_instances", []):
+        cr.checked += 1
+        if d.get("PubliclyAccessible") is True:
+            add(cr, "High", "RDS Instance", d.get("DBInstanceIdentifier"), "", d.get("Region"),
+                "Database is publicly accessible", "Set PubliclyAccessible to false.")
+    for b in R.get("s3_buckets", []):
+        cr.checked += 1
+        if b.get("PolicyIsPublic") is True or b.get("AclPublic") is True:
+            add(cr, "High", "S3 Bucket", b.get("Bucket"), "", b.get("BucketRegion"),
+                f"Public by {'policy' if b.get('PolicyIsPublic') is True else 'ACL'}",
+                "Remove public access unless the bucket is meant to be public; turn on Block Public Access.")
+    for fn in R.get("lambda_functions", []):
+        cr.checked += 1
+        if "NONE" in str(fn.get("FunctionUrlAuth", "")).split(", "):
+            add(cr, "Medium", "Lambda Function", fn.get("FunctionName"), "", fn.get("Region"),
+                "Function URL with AuthType NONE", "Use AuthType AWS_IAM or put authentication in front.")
+    for o in R.get("opensearch_domains", []):
+        cr.checked += 1
+        if o.get("VpcId") == "(public)":
+            add(cr, "Medium", "OpenSearch Domain", o.get("DomainName"), "", o.get("Region"),
+                "Public endpoint (not in a VPC)", "Move the domain into a VPC.")
+    for e in R.get("eks_clusters", []):
+        cr.checked += 1
+        if e.get("PublicEndpoint") in (True, "True") and "0.0.0.0/0" in str(e.get("PublicAccessCidrs")):
+            add(cr, "Medium", "EKS Cluster", e.get("ClusterName"), "", e.get("Region"),
+                "API endpoint open to 0.0.0.0/0", "Use a private endpoint or restrict the CIDRs.")
+    for lb in R.get("load_balancers", []):
+        plain = str(lb.get("HTTPWithoutRedirect") or "")
+        if lb.get("Scheme") == "internet-facing" and plain and not plain.startswith("<"):
+            add(cr, "Medium", "Load Balancer", lb.get("Name"), "", lb.get("Region"),
+                f"Plain HTTP on port {plain} with no redirect to HTTPS", "Redirect HTTP to HTTPS.")
+
+    cr = check("Instance allows IMDSv1", "Security", ("ec2_instances",))
+    for i in instances:
+        cr.checked += 1
+        if i.get("IMDSv2Required") is False:
+            add(cr, "Low", "EC2 Instance", i["InstanceId"], i.get("Name"), i.get("Region"),
+                "IMDSv2 not required", "Set HttpTokens=required (check the app supports IMDSv2 first).")
+
+    cr = check("IAM user with console access and no MFA", "Security", ("iam_users",))
+    for u in R.get("iam_users", []):
+        cr.checked += 1
+        if u.get("ConsoleAccess") in (True, "true") and u.get("MFAEnabled") is False:
+            priv = u.get("Privileged") is True
+            add(cr, "High" if priv else "Medium", "IAM User", u.get("UserName"), "", "global",
+                "Administrator without MFA" if priv else "Console password without MFA", "Require MFA.")
+
+    cr = check("Old or unused IAM credentials", "Security", ("iam_users",))
+    for u in R.get("iam_users", []):
+        cr.checked += 1
+        age = u.get("OldestActiveKeyAgeDays")
+        if isinstance(age, int) and age > KEY_AGE_DAYS:
+            add(cr, "Medium", "IAM User", u.get("UserName"), "", "global", f"Active access key {age} days old",
+                "Rotate the key, or replace it with a role.")
+        last = [d for d in (days_since(u.get(k)) for k in ("PasswordLastUsed", "AccessKey1LastUsed",
+                                                            "AccessKey2LastUsed")) if d is not None]
+        idle = min(last) if last else days_since(u.get("CreateDate"))
+        if idle is not None and idle > INACTIVE_DAYS and (u.get("ConsoleAccess") in (True, "true")
+                                                          or (u.get("ActiveAccessKeys") or 0) > 0):
+            add(cr, "Medium", "IAM User", u.get("UserName"), "", "global",
+                f"Credentials active but unused for {idle} days", "Disable the password and keys.")
+
+    cr = check("Root account risk", "Security", ("iam_account_settings",))
+    settings = {r.get("Setting"): r.get("Value") for r in R.get("iam_account_settings", [])}
+    if settings:
+        cr.checked += 1
+        if str(settings.get("Summary.AccountMFAEnabled")) == "0":
+            add(cr, "High", "AWS Account", res.account, "", "global", "Root user has no MFA", "Enable MFA on root.")
+        if str(settings.get("Summary.AccountAccessKeysPresent")) == "1":
+            add(cr, "High", "AWS Account", res.account, "", "global", "Root user has access keys", "Delete them.")
+
+    cr = check("Unencrypted storage", "Security", ("ebs_volumes", "rds_instances", "s3_buckets"))
+    for v in R.get("ebs_volumes", []):
+        cr.checked += 1
+        if v.get("Encrypted") is False:
+            add(cr, "Low", "EBS Volume", v.get("VolumeId"), v.get("Name"), v.get("Region"), "Not encrypted",
+                "Turn on EBS encryption by default; migrate the data at the next rebuild.")
+    for d in R.get("rds_instances", []):
+        cr.checked += 1
+        if d.get("StorageEncrypted") is False:
+            add(cr, "Medium", "RDS Instance", d.get("DBInstanceIdentifier"), "", d.get("Region"), "Not encrypted",
+                "Restore from an encrypted snapshot copy.")
+    for b in R.get("s3_buckets", []):
+        cr.checked += 1
+        if str(b.get("DefaultEncryption")) == "none":
+            add(cr, "Low", "S3 Bucket", b.get("Bucket"), "", b.get("BucketRegion"), "No default encryption",
+                "Set default encryption.")
+
     # Checks whose source collector was not part of this scan at all are not listed.
     results = [c for c in summary.values() if not c.not_checked.startswith("not scanned")]
-    findings.sort(key=lambda f: (SEVERITY_ORDER.get(f.severity, 9), f.category, f.check, f.region, str(f.resource)))
+    findings.sort(key=lambda f: (SEVERITY_ORDER.get(f.severity, 9), CATEGORY_ORDER.index(f.category)
+                                 if f.category in CATEGORY_ORDER else 9, f.check, f.region, str(f.resource)))
     return findings, results
 
 
@@ -364,7 +538,7 @@ def finding_rows(findings: list[OpsFinding]) -> list[dict]:
 
 
 def check_rows(results: list[CheckResult]) -> list[dict]:
-    order = ["Lifecycle & patching", "Reliability & backup", "Monitoring", "Cost", "Housekeeping"]
+    order = CATEGORY_ORDER
     out = []
     for c in sorted(results, key=lambda c: (order.index(c.category) if c.category in order else 9, c.check)):
         status = (f"Partly checked - {c.not_checked}" if c.not_checked else

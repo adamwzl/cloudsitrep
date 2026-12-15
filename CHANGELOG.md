@@ -4,6 +4,30 @@ All notable changes to CloudCensus. Dates are US Eastern. The format follows [Ke
 
 Builds delivered between 0.1.0 and 0.2.0 still reported version 0.1.0; they are grouped here as 0.1.1.
 
+## [0.5.0] - 2026-12-14
+
+Operations first. CloudCensus now writes one report, with Patch Manager status up front. The compliance outputs are gone.
+
+### Added
+- **Patch Dashboard** sheet (third, after Summary and Operations Checks): fleet patch status with shares, compliance rate, critical, security and total missing, failed installs, reboots pending, out-of-date scans, offline agents and patch schedules found, plus breakdowns by OS, region and patch group and the most widespread missing patches.
+- **Patch Compliance** now lists every EC2 instance, worst first, including instances with no SSM agent ("Not managed") and those whose patch data couldn't be read ("Unknown", never counted as compliant). It adds critical and security missing counts, scan age, an out-of-date flag (over 7 days, `CLOUDCENSUS_PATCH_SCAN_DAYS`), baseline name, SSM agent status and version, and reboot option. Each instance links to its patch list.
+- **Missing Patches** sheet: every missing or failed patch across the fleet, with severity, classification, KB, CVEs and the instances that need it, most severe and most widespread first.
+- **Patch Baselines** collector: custom baselines, the default per OS and any AWS baseline mapped to a patch group, with approval rules and patch groups.
+- **Patch Schedules** collector: maintenance windows running a patching task (schedule, next run, targets, Scan or Install) and State Manager associations or patch policies running a patching document.
+- Operations Checks **Patching** category, listed first: no SSM agent, never scanned, critical or security patches missing, failed installs, regions with managed instances but no patch schedule, other missing patches, out-of-date scans, reboot pending, agent offline, disabled or empty patching windows, outdated agents.
+- Operations Checks **Security** category: security groups open to the internet, public RDS, S3, Lambda URLs, OpenSearch and EKS, plain-HTTP load balancers, IMDSv1, console users without MFA, old or unused keys, root account risks, unencrypted EBS, RDS and S3.
+- `patching` service group (`-s patching,ec2_instances` gives a quick patch-only report).
+
+### Removed
+- NIST 800-53 Security Evidence workbook and control mapping. Its useful findings are now in Operations Checks, without control IDs.
+- FedRAMP Integrated Inventory Workbook (`--iiw`, `--iiw-template`), `--no-evidence` and COMPLIANCE.md.
+- CloudTrail, AWS Config, GuardDuty, Security Hub and KMS collectors, and the `security` group.
+- The `Security Evidence/` folder in the download. Security group rules and patch sheets are in the one report.
+
+### Changed
+- IAM policy is 80 actions (the patching reads added, the removed security services taken out).
+- Per-instance patch rows no longer count toward the Summary's total resources.
+
 ## [0.4.0] - 2026-12-14
 
 This release addresses the 14 Dec 2026 external review. Scans no longer fail silently, evidence never reads clean when data is missing, the compliance mappings are corrected, and coverage is wider for day-to-day IT operations. Several defaults changed. See **Changed**.

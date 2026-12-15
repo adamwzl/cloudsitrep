@@ -3,14 +3,14 @@
 #
 #   ./run.sh                     full scan: every service, every enabled region -> Excel + CSV, zipped
 #   ./run.sh menu                interactive menu
-#   ./run.sh -r us-gov-west-1 -s iam,security     any `cloudcensus scan` options
+#   ./run.sh -r us-gov-west-1 -s patching,ec2_instances   any `cloudcensus scan` options
 #   ./run.sh list | policy | verify | help
 #   ./run.sh --boundary boundary.txt                 scope regions (and accounts) from a boundary file
 #
 # Exit codes: 0 complete, 3 partial (some data unreadable), 4 failed, 2 usage error, 5 integrity check failed.
 #
 # Every run produces ONE download, ~/cloudcensus-output/"<Friendly name> - AWS Reports - <Mon YYYY>.zip",
-# with Asset Inventory/, Security Evidence/ and (if needed) Scan Errors/ folders. The packaging is
+# with Asset Inventory/ and (if needed) Scan Errors/ folders. The packaging is
 # done by CloudCensus itself, so the pip-installed `cloudcensus scan` produces the same zip.
 set -euo pipefail
 

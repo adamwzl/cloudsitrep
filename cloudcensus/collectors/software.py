@@ -62,16 +62,19 @@ def software_inventory(ctx):
     return rows
 
 
-@collector("patch_compliance", "Patch Compliance", "security", "ssm",
+@collector("patch_compliance", "Patch Compliance", "patching", "ssm",
            actions=["ssm:DescribeInstanceInformation", "ssm:DescribeInstancePatchStates",
                     "ec2:DescribeInstances"])
 def patch_compliance(ctx):
+    """One row per SSM-managed instance: agent health plus Patch Manager's latest result.
+    Instances without the SSM agent are added by the report (from the EC2 sheet), not here."""
     ssm = ctx.client("ssm")
-    managed = [i["InstanceId"] for i in paginate(ssm, "describe_instance_information", "InstanceInformationList")
-               if i.get("InstanceId", "").startswith(("i-", "mi-"))]
-    if not managed:
+    info = {i["InstanceId"]: i for i in paginate(ssm, "describe_instance_information", "InstanceInformationList")
+            if i.get("InstanceId", "").startswith(("i-", "mi-"))}
+    if not info:
         return []
     names = _instance_names(ctx)
+    managed = list(info)
     states = {}
     for n in range(0, len(managed), 50):
         for s in paginate(ssm, "describe_instance_patch_states", "InstancePatchStates",
@@ -79,30 +82,162 @@ def patch_compliance(ctx):
             states[s["InstanceId"]] = s
     rows = []
     for iid in managed:
-        s = states.get(iid)
+        i, s = info[iid], states.get(iid) or {}
+        row = {
+            "InstanceId": iid,
+            "InstanceName": names.get(iid) or i.get("ComputerName", ""),
+            "Platform": f"{i.get('PlatformName', '')} {i.get('PlatformVersion', '')}".strip(),
+            "SSMAgent": i.get("PingStatus", ""),
+            "AgentVersion": i.get("AgentVersion", ""),
+            "AgentLatest": i.get("IsLatestVersion"),
+            "LastPing": i.get("LastPingDateTime", ""),
+        }
         if not s:
-            rows.append({"InstanceId": iid, "InstanceName": names.get(iid, ""),
-                         "PatchStatus": "Never scanned by Patch Manager"})
+            row["PatchStatus"] = "Never scanned"
+            rows.append(row)
             continue
         missing = s.get("MissingCount", 0) or 0
         failed = s.get("FailedCount", 0) or 0
         pending = s.get("InstalledPendingRebootCount", 0) or 0
-        status = "Compliant" if not (missing or failed) else "Non-compliant"
-        rows.append({
-            "InstanceId": iid,
-            "InstanceName": names.get(iid, ""),
-            "PatchStatus": status,
+        row.update({
+            "PatchStatus": "Non-compliant" if (missing or failed) else "Compliant",
+            "CriticalMissing": s.get("CriticalNonCompliantCount", 0) or 0,
+            "SecurityMissing": s.get("SecurityNonCompliantCount", 0) or 0,
             "MissingCount": missing,
             "FailedCount": failed,
-            "CriticalNonCompliant": s.get("CriticalNonCompliantCount", ""),
-            "SecurityNonCompliant": s.get("SecurityNonCompliantCount", ""),
-            "AvailableSecurityUpdates": s.get("AvailableSecurityUpdateCount", ""),
-            "InstalledCount": s.get("InstalledCount", 0),
             "InstalledPendingReboot": pending,
+            "InstalledRejected": s.get("InstalledRejectedCount", 0) or 0,
+            "InstalledCount": s.get("InstalledCount", 0) or 0,
+            "AvailableSecurityUpdates": s.get("AvailableSecurityUpdateCount", ""),
             "LastOperation": s.get("Operation", ""),
             "LastOperationEnd": s.get("OperationEndTime", ""),
+            "RebootOption": s.get("RebootOption", ""),
             "BaselineId": s.get("BaselineId", ""),
             "PatchGroup": s.get("PatchGroup", ""),
+        })
+        rows.append(row)
+    return rows
+
+
+def _rule_text(rule: dict) -> str:
+    filters = "; ".join(f"{f.get('Key')}={','.join(f.get('Values', []))}"
+                        for f in (rule.get("PatchFilterGroup") or {}).get("PatchFilters", []))
+    when = (f"after {rule['ApproveAfterDays']} days" if rule.get("ApproveAfterDays") is not None
+            else f"until {rule.get('ApproveUntilDate')}" if rule.get("ApproveUntilDate") else "")
+    return f"{filters or 'all patches'} -> approve {when}".strip() + (
+        f" ({rule['ComplianceLevel']})" if rule.get("ComplianceLevel") not in (None, "UNSPECIFIED") else "")
+
+
+@collector("patch_baselines", "Patch Baselines", "patching", "ssm",
+           actions=["ssm:DescribePatchBaselines", "ssm:DescribePatchGroups", "ssm:GetPatchBaseline"])
+def patch_baselines(ctx):
+    """Your own baselines, the default baseline per OS, and any AWS baseline mapped to a patch group."""
+    ssm = ctx.client("ssm")
+    groups = ctx.try_call("ssm:DescribePatchGroups",
+                          lambda: list(paginate(ssm, "describe_patch_groups", "Mappings")), default=None)
+    by_baseline: dict[str, list[str]] = {}
+    for g in groups or []:
+        bid = (g.get("BaselineIdentity") or {}).get("BaselineId", "")
+        by_baseline.setdefault(bid, []).append(g.get("PatchGroup", ""))
+    rows = []
+    for b in paginate(ssm, "describe_patch_baselines", "BaselineIdentities"):
+        bid = b.get("BaselineId", "")
+        aws_owned = bid.startswith("arn:")
+        if aws_owned and not b.get("DefaultBaseline") and bid not in by_baseline:
+            continue   # the many unused AWS-provided baselines
+        detail = ctx.try_call(f"ssm:GetPatchBaseline {b.get('BaselineName')}", ssm.get_patch_baseline,
+                              BaselineId=bid, default=None)
+        rules = "<not readable>" if detail is None else " | ".join(
+            _rule_text(r) for r in (detail.get("ApprovalRules") or {}).get("PatchRules", []))
+        rows.append({
+            "BaselineName": b.get("BaselineName"),
+            "OperatingSystem": b.get("OperatingSystem"),
+            "Owner": "AWS" if aws_owned else "Custom",
+            "DefaultForOS": bool(b.get("DefaultBaseline")),
+            "PatchGroups": ", ".join(sorted(by_baseline.get(bid, []))),
+            "ApprovalRules": rules,
+            "ApprovedPatches": "" if detail is None else len(detail.get("ApprovedPatches", [])),
+            "RejectedPatches": "" if detail is None else len(detail.get("RejectedPatches", [])),
+            "BaselineId": bid,
+        })
+    return rows
+
+
+_PATCH_DOCS = ("AWS-RunPatchBaseline", "AWS-RunPatchBaselineAssociation", "AWS-RunPatchBaselineWithHooks",
+               "AWS-InstallWindowsUpdates", "AWS-ApplyPatchBaseline", "AWS-PatchInstanceWithRollback")
+
+
+def _is_patch_doc(name: str) -> bool:
+    return any(name.split("/")[-1].startswith(d) for d in _PATCH_DOCS) or "PatchPolicy" in name
+
+
+def _targets(targets) -> str:
+    return "; ".join(f"{t.get('Key')}={','.join(t.get('Values', []))}" for t in targets or [])
+
+
+@collector("patch_schedules", "Patch Schedules", "patching", "ssm",
+           actions=["ssm:DescribeMaintenanceWindows", "ssm:DescribeMaintenanceWindowTasks",
+                    "ssm:DescribeMaintenanceWindowTargets", "ssm:GetMaintenanceWindowTask",
+                    "ssm:ListAssociations", "ssm:DescribeAssociation"])
+def patch_schedules(ctx):
+    """What runs Patch Manager: maintenance windows with a patching task, and State Manager
+    associations (including Quick Setup patch policies) that run a patching document."""
+    ssm = ctx.client("ssm")
+    rows = []
+    for w in paginate(ssm, "describe_maintenance_windows", "WindowIdentities"):
+        wid = w["WindowId"]
+        tasks = ctx.try_call(f"ssm:DescribeMaintenanceWindowTasks {wid}", lambda: list(
+            paginate(ssm, "describe_maintenance_window_tasks", "Tasks", WindowId=wid)), default=None)
+        targets = ctx.try_call(f"ssm:DescribeMaintenanceWindowTargets {wid}", lambda: list(
+            paginate(ssm, "describe_maintenance_window_targets", "Targets", WindowId=wid)), default=None)
+        patch_tasks = [t for t in tasks or [] if _is_patch_doc(str(t.get("TaskArn", "")))]
+        ops = []
+        for t in patch_tasks:
+            full = ctx.try_call(f"ssm:GetMaintenanceWindowTask {wid}", ssm.get_maintenance_window_task,
+                                WindowId=wid, WindowTaskId=t["WindowTaskId"], default={})
+            params = (((full.get("TaskInvocationParameters") or {}).get("RunCommand") or {}).get("Parameters")
+                      or {})
+            ops += params.get("Operation", [])
+        rows.append({
+            "Type": "Maintenance window",
+            "Name": w.get("Name"),
+            "Enabled": w.get("Enabled"),
+            "Schedule": w.get("Schedule", ""),
+            "Timezone": w.get("ScheduleTimezone", "UTC"),
+            "DurationHours": w.get("Duration"),
+            "NextRun": w.get("NextExecutionTime", ""),
+            "Patching": bool(patch_tasks),
+            "Operation": ", ".join(sorted(set(ops))),
+            "Document": ", ".join(sorted({str(t.get("TaskArn")) for t in tasks or []})) if tasks is not None
+            else "<not readable>",
+            "Targets": "<not readable>" if targets is None else
+            " | ".join(_targets(t.get("Targets")) for t in targets) or "(none)",
+            "LastStatus": "",
+            "Id": wid,
+        })
+    assocs = ctx.try_call("ssm:ListAssociations", lambda: list(paginate(ssm, "list_associations", "Associations")),
+                          default=[])
+    for a in assocs:
+        doc = a.get("Name", "")
+        if not _is_patch_doc(doc):
+            continue
+        detail = ctx.try_call(f"ssm:DescribeAssociation {a.get('AssociationId')}", ssm.describe_association,
+                              AssociationId=a["AssociationId"], default={}).get("AssociationDescription", {})
+        overview = a.get("Overview") or {}
+        rows.append({
+            "Type": "State Manager association",
+            "Name": a.get("AssociationName") or doc,
+            "Enabled": True,
+            "Schedule": a.get("ScheduleExpression", ""),
+            "Timezone": "UTC",
+            "DurationHours": "",
+            "NextRun": "",
+            "Patching": True,
+            "Operation": ", ".join((detail.get("Parameters") or {}).get("Operation", [])),
+            "Document": doc,
+            "Targets": _targets(a.get("Targets")),
+            "LastStatus": f"{overview.get('Status', '')} {a.get('LastExecutionDate', '')}".strip(),
+            "Id": a.get("AssociationId"),
         })
     return rows
 
@@ -115,7 +250,7 @@ _STATE_LABEL = {"MISSING": "Missing", "FAILED": "Failed", "AVAILABLE_SECURITY_UP
                 "INSTALLED": "Installed", "INSTALLED_OTHER": "Installed (other)"}
 
 
-@collector("patch_details", "Patch Details", "security", "ssm",
+@collector("patch_details", "Patch Details", "patching", "ssm",
            actions=["ssm:DescribeInstanceInformation", "ssm:DescribeInstancePatches", "ec2:DescribeInstances"])
 def patch_details(ctx):
     """Every patch Patch Manager knows about per instance (installed, missing, failed...).

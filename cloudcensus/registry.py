@@ -10,12 +10,12 @@ from dataclasses import dataclass, field
 from typing import Callable
 
 GROUPS: dict[str, str] = {
-    "core": "Core infrastructure (EC2, EBS, VPC, ELB, RDS, S3, installed software)",
-    "iam": "IAM & identity",
-    "security": "Security & compliance (CloudTrail, Config, GuardDuty, Security Hub, KMS, patching) - security workbook",
-    "stack": "Platform services (OpenSearch, EKS, Lambda, Route 53, ACM)",
+    "core": "Core infrastructure (EC2 + OS + installed software, EBS, VPC, security groups, ELB, RDS, S3)",
+    "patching": "Patch Manager: per-instance patch compliance, patch details, baselines, patch schedules",
     "ops": "IT operations (NAT/endpoints/TGW/EIPs, Auto Scaling, ECS/ECR, DynamoDB, ElastiCache, EFS, "
            "SQS/SNS, Secrets metadata, CloudFront, API Gateway, AWS Backup, CloudWatch alarms)",
+    "iam": "IAM users, roles, policies and account settings",
+    "stack": "Platform services (OpenSearch, EKS, Lambda, Route 53, ACM)",
 }
 
 
@@ -50,7 +50,7 @@ def collector(key: str, title: str, group: str, service: str, *, is_global: bool
 
 def load_all() -> dict[str, Collector]:
     """Import every collector module so they register themselves."""
-    from .collectors import compute, network, storage, database, iam, security, platform, software, operations  # noqa: F401
+    from .collectors import compute, network, storage, database, iam, platform, software, operations  # noqa: F401
     return COLLECTORS
 
 

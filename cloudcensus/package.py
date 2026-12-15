@@ -1,11 +1,8 @@
 """Package all of a scan's exports into ONE zip, with separate folders:
 
     <name> - AWS Reports - <Mon YYYY>.zip
-      Asset Inventory/     inventory workbook, Integrated Inventory Workbook, CSV folder, JSON
-      Security Evidence/   NIST 800-53 Security Evidence workbook
+      Asset Inventory/     the report workbook, CSV folder, JSON
       Scan Errors/         only when something could not be read
-
-The folders keep security results apart from the inventory, so each can be shared on its own.
 """
 from __future__ import annotations
 
@@ -13,14 +10,12 @@ import os
 import zipfile
 from pathlib import Path
 
-FOLDERS = ("Asset Inventory", "Security Evidence", "Scan Errors")
+FOLDERS = ("Asset Inventory", "Scan Errors")
 
 
 def folder_for(name: str) -> str:
     if " - Scan Errors" in name:
         return "Scan Errors"
-    if "NIST 800-53 Security Evidence" in name:
-        return "Security Evidence"
     return "Asset Inventory"
 
 

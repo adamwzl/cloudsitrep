@@ -74,14 +74,6 @@ def run_menu() -> int:
     fmts = _pick_many("Output formats:", [(f, f) for f in FORMATS], default_all=False) or ["xlsx"]
     out = Path(_ask("Output directory", os.environ.get("CLOUDCENSUS_OUTPUT", "output")))
     name = _ask("Friendly account name for the report (optional)", "")
-    evidence = not _ask("Write the security evidence workbook (NIST 800-53 checks)? (Y/n)",
-                        "y").lower().startswith("n")
-    iiw = _ask("Write the FedRAMP Integrated Inventory Workbook? Only cloud service providers preparing "
-               "a FedRAMP package need it. (y/N)", "n").lower().startswith("y")
-    template = None
-    if iiw:
-        t = _ask("Path to your official FedRAMP IIW template (blank = generate one)", "")
-        template = Path(t).expanduser() if t else None
     fips = None
     env_fips = os.environ.get("CLOUDCENSUS_FIPS", "").strip().lower()
     if env_fips in ("", "auto"):
@@ -90,6 +82,6 @@ def run_menu() -> int:
     audit = os.environ.get("CLOUDCENSUS_AUDIT_LOG")
 
     print()
-    return do_scan(profile, regions, services, fmts, out, account_name=name, fips=fips, iiw=iiw,
-                   iiw_template=template, evidence=evidence, audit_log=Path(audit) if audit else None,
+    return do_scan(profile, regions, services, fmts, out, account_name=name, fips=fips,
+                   audit_log=Path(audit) if audit else None,
                    boundary=Path(b) if b else None)

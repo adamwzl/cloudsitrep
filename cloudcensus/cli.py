@@ -32,7 +32,7 @@ def _csv_list(value: str) -> list[str]:
 
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="cloudcensus",
-                                description="Read-only AWS inventory to Excel/CSV/JSON (Commercial & GovCloud).")
+                                description="Read-only AWS operations inventory and Patch Manager status (Commercial & GovCloud).")
     p.add_argument("--version", action="version", version=f"cloudcensus {__version__}")
     sub = p.add_subparsers(dest="command")
 
@@ -58,19 +58,11 @@ def build_parser() -> argparse.ArgumentParser:
                    help="authorization-boundary file: the regions (and optionally accounts) in scope, "
                         "one per line; the scan is limited to them and refuses other accounts")
     s.add_argument("-q", "--quiet", action="store_true", help="no progress output")
-    s.add_argument("--iiw", dest="iiw", action="store_true", default=False,
-                   help="also write the FedRAMP Integrated Inventory Workbook (for cloud service providers "
-                        "preparing a FedRAMP package; agencies usually do not need it)")
-    s.add_argument("--no-iiw", dest="iiw", action="store_false", help=argparse.SUPPRESS)  # pre-0.4 scripts
-    s.add_argument("--iiw-template", type=Path, default=None,
-                   help="fill your copy of the official FedRAMP IIW template (implies --iiw)")
-    s.add_argument("--no-evidence", dest="evidence", action="store_false", default=True,
-                   help="skip the NIST 800-53 evidence workbook (written by default)")
     s.add_argument("--audit-log", type=Path, default=None,
                    help="append a JSON audit record of this run to this file")
     s.add_argument("--no-zip", dest="zip", action="store_false", default=True,
                    help="leave the reports as separate files instead of one zip "
-                        "(default: one '<name> - AWS Reports - <Mon YYYY>.zip' with separate folders)")
+                        "(default: one '<name> - AWS Reports - <Mon YYYY>.zip')")
 
     sub.add_parser("list", help="list collectors and groups")
     pol = sub.add_parser("policy", help="print a least-privilege read-only IAM policy")
@@ -164,8 +156,7 @@ def read_boundary(path: Path) -> tuple[list[str], list[str]]:
 
 
 def do_scan(profile, regions, services, formats, output, account_name="", workers=8, fips=None,
-            quiet=False, iiw=False, iiw_template=None, evidence=True, audit_log=None, zip_output=True,
-            boundary=None) -> int:
+            quiet=False, audit_log=None, zip_output=True, boundary=None) -> int:
     for f in formats:
         if f not in FORMATS:
             print(f"error: unknown format {f!r} (choose from {', '.join(FORMATS)})", file=sys.stderr)
@@ -212,11 +203,7 @@ def do_scan(profile, regions, services, formats, output, account_name="", worker
     except ValueError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
-    iiw = iiw or bool(iiw_template)
 
-    if iiw_template and not Path(iiw_template).is_file():
-        print(f"error: IIW template not found: {iiw_template}", file=sys.stderr)
-        return 2
     result = run_scan(aws, collectors, regions, workers=workers, quiet=quiet)
     result.boundary = f"{Path(boundary).name} ({len(regions)} region{'' if len(regions) == 1 else 's'})" if boundary else ""
     output = Path(output)
@@ -229,8 +216,7 @@ def do_scan(profile, regions, services, formats, output, account_name="", worker
         output.mkdir(parents=True, exist_ok=True)
         stage = Path(tempfile.mkdtemp(prefix=".cloudcensus-", dir=output))
         try:
-            paths = write_all(result, stage, formats, account_name, iiw=iiw, iiw_template=iiw_template,
-                              evidence=evidence)
+            paths = write_all(result, stage, formats, account_name)
             zpath = package(paths, output, base_name(result, account_name))
             if audit_log:
                 from .audit import append_audit_record
@@ -245,8 +231,7 @@ def do_scan(profile, regions, services, formats, output, account_name="", worker
         if result_file:
             Path(result_file).write_text(str(zpath), encoding="utf-8")
     else:
-        paths = write_all(result, output, formats, account_name, iiw=iiw, iiw_template=iiw_template,
-                          evidence=evidence)
+        paths = write_all(result, output, formats, account_name)
         if audit_log:
             from .audit import append_audit_record
             append_audit_record(Path(audit_log), aws, result, paths, account_name)
@@ -271,8 +256,8 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(iam_policy(args.services), indent=2))
         return 0
     return do_scan(args.profile, args.regions, args.services, args.format, args.output,
-                   args.account_name, args.workers, args.fips, args.quiet, args.iiw, args.iiw_template,
-                   args.evidence, args.audit_log, args.zip, args.boundary)
+                   args.account_name, args.workers, args.fips, args.quiet, args.audit_log, args.zip,
+                   args.boundary)
 
 
 if __name__ == "__main__":
