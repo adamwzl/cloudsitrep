@@ -122,8 +122,14 @@ def test_cli_scan_subset(tmp_path, capsys, monkeypatch):
     with zipfile.ZipFile(zpath) as z:
         z.extract(xlsx[0], tmp_path / "x")
     wb = load_workbook(tmp_path / "x" / xlsx[0])
-    assert wb.sheetnames[:4] == ["Briefing", "Summary", "Operations Checks", "Patch Dashboard"]
+    assert wb.sheetnames[:5] == ["Briefing", "Summary", "Operations Checks", "Changes", "Patch Dashboard"]
     assert {"IAM Users", "Security Group Rules", "Patch Compliance", "Patch Details"} <= set(wb.sheetnames)
+    # tabs grouped by section: patching sheets together, then compute, network, ..., identity
+    names = wb.sheetnames
+    assert names.index("Patch Compliance") < names.index("EC2 Instances") < names.index("Security Group Rules") \
+        < names.index("IAM Users")
+    colours = {n: wb[n].sheet_properties.tabColor.rgb[-6:] for n in names}
+    assert colours["Patch Dashboard"] == colours["Patch Details"] != colours["EC2 Instances"]
     # a second run the same month never overwrites the first
     main(["scan", "-r", REGION, "-s", "vpcs", "-n", "Example", "-o", str(tmp_path / "out"), "-q"])
     second = Path(capsys.readouterr().out.strip())

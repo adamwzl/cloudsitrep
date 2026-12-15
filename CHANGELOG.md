@@ -4,6 +4,11 @@ All notable changes to CloudSitrep (named CloudCensus before 0.6.0). Dates are U
 
 Builds delivered between 0.1.0 and 0.2.0 still reported version 0.1.0; they are grouped here as 0.1.1.
 
+## [0.7.2] - 2026-12-15
+
+### Changed
+- Sheets are grouped by section, each with its own tab colour: Overview (Briefing, Summary, Operations Checks, Changes), Patching, Compute, Network, Storage & backup, Databases & messaging, Identity & secrets, Monitoring. The Summary's resource table shows each sheet's section.
+
 ## [0.7.1] - 2026-12-15
 
 ### Fixed

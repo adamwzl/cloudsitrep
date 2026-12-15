@@ -140,6 +140,36 @@ def _rewrite_app_props(path: Path) -> None:
     tmp.replace(path)
 
 
+# Workbook sections: tabs are ordered and coloured by section so related sheets sit together.
+# (name, tab colour, report sheets that lead the section, collector keys in reading order)
+SECTIONS = [
+    ("Overview", "1F3864", ["Briefing", "Summary", "Operations Checks", "Changes"], []),
+    ("Patching", "7030A0", ["Patch Dashboard"],
+     ["patch_compliance", "__Missing Patches", "patch_details", "patch_baselines", "patch_schedules"]),
+    ("Compute", "2E75B6", ["OS Summary", "Software Summary"],
+     ["ec2_instances", "software_inventory", "autoscaling_groups", "lambda_functions", "ecs_clusters",
+      "ecr_repositories", "eks_clusters"]),
+    ("Network", "00B0F0", [],
+     ["vpcs", "subnets", "security_group_rules", "load_balancers", "nat_gateways", "vpc_endpoints",
+      "transit_gateways", "elastic_ips", "route53_zones", "cloudfront_distributions", "api_gateways",
+      "acm_certificates"]),
+    ("Storage & backup", "548235", [],
+     ["ebs_volumes", "ebs_snapshots", "s3_buckets", "efs_filesystems", "backup_plans", "backup_protected_resources"]),
+    ("Databases & messaging", "C55A11", [],
+     ["rds_instances", "rds_clusters", "dynamodb_tables", "elasticache_clusters", "opensearch_domains",
+      "sqs_queues", "sns_topics"]),
+    ("Identity & secrets", "BF8F00", [],
+     ["iam_users", "iam_roles", "iam_policies", "iam_account_settings", "secrets"]),
+    ("Monitoring", "7F7F7F", [], ["cloudwatch_alarms"]),
+]
+SECTION_OF = {k: name for name, _, _, keys in SECTIONS for k in keys}
+_KEY_ORDER = [k for _, _, _, keys in SECTIONS for k in keys if not k.startswith("__")]
+
+
+def section_of(key: str) -> str:
+    return SECTION_OF.get(key, "Other")
+
+
 def banner(ws, res: ScanResult) -> None:
     """On-screen handling banner as the first row(s) of a sheet (the print header carries it too)."""
     from openpyxl.styles import Alignment, Font, PatternFill
@@ -190,8 +220,6 @@ def write_xlsx(res: ScanResult, path: Path, account_name: str = "", ops=None) ->
     left = Alignment(horizontal="left")
     link_font = Font(color="0563C1", underline="single")
     grey = Font(color="999999")
-    group_label = {"core": "Core infrastructure", "iam": "IAM & identity", "patching": "Patch Manager",
-                   "stack": "Platform services", "ops": "IT operations"}
 
     def ts(dt):
         return dt.astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M:%S") if dt else ""
@@ -269,9 +297,9 @@ def write_xlsx(res: ScanResult, path: Path, account_name: str = "", ops=None) ->
         used_titles.add(title)
         sheet_for[col.key] = title
 
-    table_header(("Resource type", "Group", "Count"))
+    table_header(("Resource type", "Section", "Count"))
     for (title, group, count), col in zip(_summary_rows(res), res.collectors):
-        ws.append((title, group_label.get(group, group), count))
+        ws.append((title, section_of(col.key), count))
         r = ws.max_row
         if count:
             internal_link(ws.cell(row=r, column=1), sheet_for[col.key])
@@ -455,12 +483,18 @@ def write_xlsx(res: ScanResult, path: Path, account_name: str = "", ops=None) ->
         write_briefing(wb.create_sheet("Briefing", 0), res, ops, account_name, Font, head_font, head_fill, link_font)
     if res.extras.get("changes") is not None:
         write_changes(wb.create_sheet("Changes"), res, Font, head_font, head_fill)
-    # Reading order: the briefing, then what needs doing, then patching, then the inventory
-    front = ["Briefing", "Summary", "Operations Checks", "Patch Dashboard", sheet_for.get("patch_compliance"),
-             "Missing Patches", "Changes"]
-    order = [wb[n] for n in front if n and n in wb.sheetnames]
+    # Group the tabs: each section's sheets together, in reading order, with the section's tab colour
+    order, colour = [], {}
+    for name, tab, lead, keys in SECTIONS:
+        names = lead + [k[2:] if k.startswith("__") else sheet_for.get(k) for k in keys]
+        for n in names:
+            if n and n in wb.sheetnames and wb[n] not in order:
+                order.append(wb[n])
+                colour[n] = tab
     order += [ws for ws in wb.worksheets if ws not in order]
     wb._sheets = order   # noqa: SLF001 - openpyxl has no public reorder
+    for ws in wb.worksheets:
+        ws.sheet_properties.tabColor = colour.get(ws.title, "A6A6A6")
     wb.active = 0
     return _save_workbook(wb, res, path, report_title(res, account_name))
 
@@ -714,18 +748,8 @@ NOT_RESOURCES = ("software_inventory", "patch_compliance", "patch_details")  # r
 def split_inventory(res: ScanResult) -> ScanResult:
     """The report's view of the scan: sheets in reading order and rows grouped per instance."""
     from dataclasses import replace
-    cols = list(res.collectors)
-    keys = [c.key for c in cols]
-    # Installed software right after the instances it belongs to; patch sheets together, status first
-    if "software_inventory" in keys and "ec2_instances" in keys:
-        sw = cols.pop(keys.index("software_inventory"))
-        cols.insert([c.key for c in cols].index("ec2_instances") + 1, sw)
-    patch_order = ["patch_compliance", "patch_details", "patch_baselines", "patch_schedules"]
-    patch = sorted((c for c in cols if c.key in patch_order), key=lambda c: patch_order.index(c.key))
-    if patch:
-        first = min(i for i, c in enumerate(cols) if c.key in patch_order)
-        rest = [c for c in cols if c.key not in patch_order]
-        cols = rest[:first] + patch + rest[first:]
+    # Sheets grouped by section (patching, compute, network, ...), in reading order within each
+    cols = sorted(res.collectors, key=lambda c: _KEY_ORDER.index(c.key) if c.key in _KEY_ORDER else 999)
     rows = dict(res.rows)
     if "software_inventory" in rows:
         rows["software_inventory"] = sorted(

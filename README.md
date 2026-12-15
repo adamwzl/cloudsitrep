@@ -87,7 +87,7 @@ Sheets, in order:
 | **Missing Patches** | Every missing or failed patch across the fleet, known-exploited first: severity, KEV CVEs and ransomware use, classification, KB, CVEs, oldest days missing, how many and which instances |
 | **Changes** | New findings, resolved findings and patch status changes since the last sitrep |
 | OS Summary, Software Summary | Instances per OS (with end-of-support flags); installed software across the fleet |
-| One sheet per resource type | EC2 Instances, Software Inventory, Patch Details, Patch Baselines, Patch Schedules, Security Group Rules, EBS, VPCs, ... |
+| One sheet per resource type | Grouped by section with a tab colour each: Patching, Compute, Network, Storage & backup, Databases & messaging, Identity & secrets, Monitoring |
 
 ## Patch Manager
 
