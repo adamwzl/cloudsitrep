@@ -10,18 +10,21 @@
   CloudSitrep never runs it - it stays read-only. Commands for many instances are batched per
   account, region and check (send-command takes up to 50 instance IDs).
 
-Ticket export: one CSV for Jira and one for ServiceNow, keyed on the Finding ID. ServiceNow: import
-into a transform map that coalesces on correlation_id, and a re-import updates the existing
-incident instead of creating a new one. Jira: the Finding ID is a label on the issue; CSV import
-creates issues, so use the label (for example in an Automation rule or a "labels = CS-..." search)
-to update rather than re-import. Findings resolved since the last sitrep are exported as Resolved;
-findings that couldn't be re-checked (unreadable data) are left out, never closed.
+Ticket export, keyed on the Finding ID, with a how-to for each:
+* ServiceNow: Incident field-name columns; a transform map that coalesces on correlation_id updates
+  the existing incident instead of creating a new one.
+* Jira: the Finding ID is a label. Given your Jira export of CloudSitrep issues, findings that
+  already have an issue go to an update file keyed on Issue Key (admin CSV import updates those);
+  new findings go to a create file.
+Findings resolved since the last sitrep are resolved in both; findings that couldn't be re-checked
+(unreadable data) are left out, never closed.
 """
 from __future__ import annotations
 
 import csv
 import hashlib
 import os
+import re
 import shlex
 from datetime import date, timedelta
 from pathlib import Path
@@ -240,20 +243,166 @@ def write_ticket_csvs(res: ScanResult, findings, folder: Path, base: str) -> lis
                        "", r.get("resource", ""), r.get("name", ""), r.get("region", ""), r.get("detail", ""), "")
         f.finding_id = finding_id(f.account, f.check, str(f.resource), f.region)
         resolved.append(f)
-    jira = folder / f"{base} - Tickets (Jira).csv"
-    with open(jira, "w", newline="", encoding="utf-8") as fh:
-        w = csv.writer(fh)
-        w.writerow(["Summary", "Issue Type", "Priority", "Due Date", "Labels", "Labels", "Status", "Description"])
-        for f in findings:
-            w.writerow([_safe(f"[{f.severity}] {f.check}: {f.name or f.resource}")[:250], "Task",
-                        _JIRA_PRIORITY.get(f.severity, "Medium"), f.due, "cloudsitrep", f.finding_id,
-                        "Open", _safe(_description(f))])
-        for f in resolved:
-            w.writerow([_safe(f"[{f.severity}] {f.check}: {f.name or f.resource}")[:250], "Task",
-                        _JIRA_PRIORITY.get(f.severity, "Medium"), "", "cloudsitrep", f.finding_id,
-                        "Resolved", _safe(f"Resolved: no longer found by CloudSitrep on {res.started.date()}.")])
+    jira = write_jira(res, findings, resolved, folder, base)
     snow = write_servicenow(res, findings, resolved, folder, base)
-    return [jira, *snow]
+    return [*jira, *snow]
+
+
+# ---- Jira ---------------------------------------------------------------------------------------
+
+_CS_ID = re.compile(r"\bCS-[0-9A-F]{10}\b")
+JIRA_NEW_COLUMNS = ["Summary", "Issue Type", "Priority", "Due Date", "Labels", "Labels", "Labels", "Description"]
+JIRA_UPDATE_COLUMNS = ["Issue Key", "Summary", "Priority", "Due Date", "Status", "Resolution", "Labels", "Labels",
+                       "Labels", "Description"]
+
+
+def _jira_env(name: str, default: str = "") -> str:
+    return os.environ.get(f"CLOUDSITREP_JIRA_{name}", default).strip()
+
+
+def jira_issue_file(res: ScanResult) -> Path | None:
+    """Where your Jira export of CloudSitrep issues is read from: CLOUDSITREP_JIRA_ISSUES (or
+    --jira-issues), else jira-issues.csv in the output folder (found through the history folder)."""
+    env = _jira_env("ISSUES")
+    if env:
+        return Path(env).expanduser()
+    h = res.extras.get("history") or {}
+    if h.get("path"):
+        cand = Path(h["path"]).parent.parent / "jira-issues.csv"
+        return cand if cand.is_file() else None
+    return None
+
+
+def read_jira_export(path: Path) -> dict[str, dict]:
+    """Finding ID -> {key, status, priority} from a Jira CSV export (search 'labels = cloudsitrep',
+    Export > CSV). Labels may be one per column or space-separated; unknown columns are ignored."""
+    out: dict[str, dict] = {}
+    with open(path, newline="", encoding="utf-8-sig") as fh:
+        rows = list(csv.reader(fh))
+    if not rows:
+        return out
+    head = [h.strip().lower() for h in rows[0]]
+    key_i = next((n for n, h in enumerate(head) if h in ("issue key", "key")), None)
+    if key_i is None:
+        raise ValueError(f"{path}: no 'Issue key' column - export the issues from a Jira search as CSV")
+    label_i = [n for n, h in enumerate(head) if h in ("labels", "label")]
+    stat_i = next((n for n, h in enumerate(head) if h == "status"), None)
+    prio_i = next((n for n, h in enumerate(head) if h == "priority"), None)
+    for r in rows[1:]:
+        if len(r) <= key_i or not r[key_i].strip():
+            continue
+        text = " ".join(r[n] for n in label_i if n < len(r)) or " ".join(r)
+        for fid in _CS_ID.findall(text):
+            out[fid] = {"key": r[key_i].strip(), "status": r[stat_i].strip() if stat_i is not None and stat_i < len(r)
+                        else "", "priority": r[prio_i].strip() if prio_i is not None and prio_i < len(r) else ""}
+    return out
+
+
+def write_jira(res: ScanResult, findings, resolved, folder: Path, base: str) -> list[Path]:
+    """Jira: new findings -> a create file; findings that already have an issue (from your Jira export)
+    -> an update file keyed on Issue Key; plus a how-to. Optional settings (environment):
+      CLOUDSITREP_JIRA_ISSUES         your Jira CSV export of CloudSitrep issues (default <output>/jira-issues.csv)
+      CLOUDSITREP_JIRA_ISSUE_TYPE     default Task
+      CLOUDSITREP_JIRA_DONE_STATUS    status for fixed findings, default Done
+      CLOUDSITREP_JIRA_REOPEN_STATUS  status when a finding comes back, default To Do
+    """
+    itype = _jira_env("ISSUE_TYPE", "Task")
+    done, reopen = _jira_env("DONE_STATUS", "Done"), _jira_env("REOPEN_STATUS", "To Do")
+    src = jira_issue_file(res)
+    known: dict[str, dict] = {}
+    note = ""
+    if src is not None:
+        try:
+            known = read_jira_export(src)
+            note = f"Matched against your Jira export {src} ({len(known)} CloudSitrep issues found)."
+        except (OSError, ValueError, csv.Error) as exc:
+            note = f"Your Jira export {src} couldn't be read ({exc}); every open finding is in the new-issues file."
+    else:
+        note = ("No Jira export found, so every open finding is in the new-issues file. If CloudSitrep issues are "
+                "already in Jira, export them first (see below) or this import will duplicate them.")
+    done_words = {done.lower(), "done", "closed", "resolved"}
+
+    def summary(f):
+        return _safe(f"[{f.severity}] {f.check}: {f.name or f.resource}")[:250]
+
+    new_path = folder / f"{base} - Jira 1 - new issues.csv"
+    upd_path = folder / f"{base} - Jira 2 - updates.csv"
+    n_new = n_upd = n_res = n_reopen = n_unmatched = 0
+    with open(new_path, "w", newline="", encoding="utf-8") as fn, \
+            open(upd_path, "w", newline="", encoding="utf-8") as fu:
+        wn, wu = csv.writer(fn), csv.writer(fu)
+        wn.writerow(JIRA_NEW_COLUMNS)
+        wu.writerow(JIRA_UPDATE_COLUMNS)
+        for f in findings:
+            hit = known.get(f.finding_id)
+            labels = ["cloudsitrep", f.finding_id, f"cloudsitrep-{f.severity.lower()}"]
+            if not hit:
+                n_new += 1
+                wn.writerow([summary(f), itype, _JIRA_PRIORITY.get(f.severity, "Medium"), f.due, *labels,
+                             _safe(_description(f))])
+                continue
+            was_done = hit["status"].lower() in done_words
+            n_reopen += was_done
+            n_upd += 1
+            wu.writerow([hit["key"], summary(f), hit["priority"] or _JIRA_PRIORITY.get(f.severity, "Medium"), f.due,
+                         reopen if was_done else hit["status"], "",
+                         *labels, _safe(_description(f))])
+        for f in resolved:
+            hit = known.get(f.finding_id)
+            if not hit:
+                n_unmatched += 1
+                continue
+            if hit["status"].lower() in done_words:
+                continue
+            n_res += 1
+            wu.writerow([hit["key"], summary(f), hit["priority"] or _JIRA_PRIORITY.get(f.severity, "Medium"), "",
+                         done, "Done", "cloudsitrep", f.finding_id, f"cloudsitrep-{(f.severity or 'low').lower()}",
+                         _safe(f"Resolved: no longer found by CloudSitrep on {res.started.date()}.")])
+    howto = folder / "Jira - how to import.txt"
+    howto.write_text(JIRA_HOWTO.format(new=new_path.name, upd=upd_path.name, note=note, n_new=n_new, n_upd=n_upd,
+                                       n_res=n_res, n_reopen=n_reopen, n_unmatched=n_unmatched, itype=itype,
+                                       done=done, reopen=reopen), encoding="utf-8")
+    return [new_path, upd_path, howto]
+
+
+JIRA_HOWTO = """Importing CloudSitrep findings into Jira
+=========================================
+
+{note}
+This run:  {n_new} new issue(s) in "{new}"
+           {n_upd} update(s) and {n_res} resolution(s) in "{upd}" ({n_reopen} reopened: came back after Done)
+           {n_unmatched} finding(s) fixed since the last sitrep with no matching Jira issue (nothing to do)
+
+Every issue carries two labels: "cloudsitrep" and its finding ID (CS-...), which stays the same from
+run to run. That label is how CloudSitrep finds the issue again next time.
+
+EACH SITREP (Jira admin, about 5 minutes)
+0. Before running CloudSitrep: in Jira, search   labels = cloudsitrep   and use Export > Export CSV
+   (all fields or current fields - it needs Issue key, Labels, Status and Priority). Save it as
+   jira-issues.csv in the CloudSitrep output folder (~/cloudsitrep-output in CloudShell), or point
+   CLOUDSITREP_JIRA_ISSUES (or --jira-issues) at it. First time: skip this step.
+1. Settings > System > External System Import > CSV. Upload "{new}".
+   Choose the project. On the field mapping page each column maps to the Jira field of the same
+   name (Summary, Issue Type, Priority, Due Date, Labels, Description). Date format: yyyy-MM-dd.
+   Begin import. These are the new findings.
+2. Only if "{upd}" has rows: External System Import > CSV again, upload "{upd}", same project, and
+   map Issue Key -> Issue Key (this is what makes Jira update the existing issue instead of creating
+   one; Atlassian requires Summary too, which is included). Status values map to your workflow's
+   statuses: {done} for fixed findings, {reopen} for findings that came back.
+   Use the admin import (External System Import). The importer under an issue list ("Import issues")
+   can't update issues - it always creates new ones.
+
+NOTES
+- Updates keep each issue's current Status and Priority (read from your export), so an issue your
+  team moved to In Progress stays there. Only Summary, Due Date, Labels and Description refresh.
+- Atlassian notes that an update import can reset fields that aren't in the file. Try step 2 with a
+  few rows first; if your instance resets a field you care about (Assignee, for example), add that
+  column from your export to the update file before importing.
+- Findings CloudSitrep couldn't read on this run aren't in either file, so their issues stay as they are.
+- Issue type for new issues: {itype} (CLOUDSITREP_JIRA_ISSUE_TYPE). Priorities High/Medium/Low must
+  exist in your priority scheme, or map them on the value-mapping page.
+- Settings: CLOUDSITREP_JIRA_DONE_STATUS ({done}), CLOUDSITREP_JIRA_REOPEN_STATUS ({reopen}).
+"""
 
 
 def write_servicenow(res: ScanResult, findings, resolved, folder: Path, base: str) -> list[Path]:

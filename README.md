@@ -2,8 +2,9 @@
 
 *Formerly CloudCensus. The `cloudcensus` command and `CLOUDCENSUS_*` settings still work for now.*
 
-A read-only AWS **situation report** (sitrep) with **Patch Manager status front and centre**, for the **AWS commercial and GovCloud (US) partitions**. It scans one account across regions and writes **one Excel report** (plus CSV/JSON if you want them) that answers:
+A read-only AWS **situation report** (sitrep) with **Patch Manager status front and centre**, for the **AWS commercial and GovCloud (US) partitions**. It scans one account across regions and writes **one Excel report** and the **same report as a self-contained HTML page with dashboards** (plus CSV/JSON if you want them) that answers:
 
+- **What do I fix first?** The Briefing and the HTML dashboard open with the 5 instances to fix first, ranked by exploited CVEs, internet exposure and patch age, with the reason spelled out, and every finding has a due date, a ready-to-run fix command and a stable ID for Jira or ServiceNow.
 - **What's the bottom line?** A one-page **Briefing**: patch compliance, instances missing fixes for actively exploited CVEs, top actions, and what changed since the last sitrep.
 - **Is the fleet patched?** Fleet patch dashboard, per-instance patch compliance, every missing patch (known-exploited CVEs from CISA's KEV catalog first, with how long it has been missing), and gaps in your Patch Manager setup.
 - **What needs doing?** An Operations Checks sheet: unpatched or unmanaged instances, end-of-support OSes, missing backups, alarms firing, expiring certificates, open security groups, idle resources costing money.
@@ -51,7 +52,8 @@ Each scan ends with a banner showing the **full path** of the download and, in C
 | `-r/--regions` | Comma-separated regions, `all` (default: every enabled region) or `us` (enabled US regions). Mixable, e.g. `us,eu-west-1` |
 | `--boundary FILE` | A file listing the regions to scan (and optionally account IDs, one per line). The scan is limited to them and refuses unlisted accounts. Also `CLOUDSITREP_BOUNDARY` |
 | `-s/--services` | Groups (`core`, `ssm`, `patching`, `ops`, `iam`, `stack`) and/or collector keys |
-| `-f/--format` | `xlsx`, `csv`, `json` (comma-separated) |
+| `-f/--format` | `xlsx`, `html`, `csv`, `json` (comma-separated). Default `xlsx,html` |
+| `--jira-issues FILE` | Your Jira export of CloudSitrep issues, so existing issues get updated instead of created again (default: `jira-issues.csv` in the output folder, if present) |
 | `-o/--output` | Output directory (default `./output`) |
 | `-n/--account-name` | Friendly name shown in the report title and file names |
 | `-w/--workers` | Parallel API workers (default 8; lower it if you hit throttling) |
@@ -74,6 +76,16 @@ Each scan ends with a banner showing the **full path** of the download and, in C
 | 4 | Failed: nothing could be collected |
 | 2 | Usage or credentials error |
 | 5 | `run.sh` only: the bundle integrity check failed |
+
+## The HTML report
+
+Every run also writes `<name> - AWS Sitrep - <Mon YYYY>.html` (`-f html`; on by default). It's one file that opens straight from disk in any modern browser - no server, no network, nothing to install - and it holds the whole sitrep:
+
+- **Dashboard:** the bottom line; tiles for patch compliance, missing exploited-CVE fixes, overdue patching, instances nothing will patch, unmanaged instances, High findings and scan status, each with the change since the last sitrep; **Fix these 5 first** with the why; patch status, compliance by OS, schedule coverage, findings by category and severity, image age, the compliance trend, top actions, and changes since the last run. Every chart has a "Show data" table, and every tile and card links to the sheet behind it.
+- **Every sheet of the workbook**, in the same sections and tab colours (the side menu is the legend, with each sheet's size): sortable columns, a filter box, paging for big sheets, the per-instance +/- groups on Patch Details and Software Inventory, the same status colours, and the same links (instance IDs to EC2 Instances, Briefing to findings, Previous / Next). Any filtered view downloads as CSV.
+- **Search every sheet** from the top bar, light and dark themes, and a print layout.
+
+It carries the report's marking as a banner fixed to the top and bottom of the window. It is built for sensitive environments: a Content-Security-Policy forbids loading anything from anywhere, and AWS data (names, tags, descriptions) is only ever shown as text, so a tag containing markup or a spreadsheet formula can't run. The HTML is built from the workbook itself, so the two never disagree.
 
 ## The report
 
@@ -162,7 +174,7 @@ CloudSitrep never runs them, and its role can't: review each command and run it 
 The **Tickets** folder holds two import files keyed on the finding ID:
 
 - `... - Tickets (ServiceNow).csv`, `ServiceNow - transform script (onBefore).js` and `ServiceNow - how to import.txt`. The CSV's columns are Incident field names (`correlation_id`, `short_description`, `description`, `impact`, `urgency`, `due_date`, `assignment_group`, `caller_id`, `category`, `state`, `close_code`, `close_notes`), so after **Load Data** one click on **Auto Map Matching Fields** maps them. Tick **Coalesce** on `correlation_id` (the finding ID) and paste the script, and every later import updates the same incidents: new findings open one, fixed findings resolve theirs, findings that come back reopen a resolved incident, and on open incidents only the description and due date refresh (the analyst's state, assignment and priority are kept). Priority comes from impact and urgency (High -> 2-High, Medium -> 3-Moderate, Low -> 4-Low with the default matrix). Optional settings: `CLOUDSITREP_SNOW_ASSIGNMENT_GROUP`, `CLOUDSITREP_SNOW_CALLER`, `CLOUDSITREP_SNOW_CATEGORY` and `CLOUDSITREP_SNOW_CLOSE_CODE` (default `Solution provided`).
-- `... - Tickets (Jira).csv`: the finding ID is a label on each issue. Jira's CSV import creates issues, so after the first import use the label (an Automation rule or a `labels = CS-...` search) to update rather than re-import.
+- `... - Jira 1 - new issues.csv`, `... - Jira 2 - updates.csv` and `Jira - how to import.txt`. Every issue carries the labels `cloudsitrep` and its finding ID. Before each run, export your CloudSitrep issues from Jira (search `labels = cloudsitrep`, Export > CSV) to `jira-issues.csv` in the output folder (or `--jira-issues FILE`). CloudSitrep then splits the findings: ones that already have an issue go to the **updates** file keyed on **Issue Key** (Jira's admin CSV import - External System Import - updates an existing issue when Issue Key is mapped), keeping the issue's current status and priority, moving fixed findings to Done and reopening ones that came back; only genuinely new findings go to the **new issues** file. Columns are named after Jira fields, so they map to themselves. Settings: `CLOUDSITREP_JIRA_ISSUE_TYPE` (Task), `CLOUDSITREP_JIRA_DONE_STATUS` (Done), `CLOUDSITREP_JIRA_REOPEN_STATUS` (To Do).
 
 Findings resolved since the last sitrep are exported as Resolved. Findings whose data couldn't be read this run are left out, so a throttled or denied region never closes a ticket.
 

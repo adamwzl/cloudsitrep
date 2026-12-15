@@ -1,0 +1,728 @@
+"""The sitrep as one self-contained HTML file: dashboards plus every sheet of the workbook.
+
+Opens from disk in any modern browser, with no network access at all: no CDN, no fonts, no
+external images, and a Content-Security-Policy that forbids loading anything. The sheets are the
+workbook's own sheets (read back from the xlsx CloudSitrep just wrote), so the HTML shows exactly
+what the Excel report shows, with search, sort, paging, collapsible groups and the same links.
+
+Safety: AWS data (tags, names, descriptions) is embedded as JSON with <, >, & and line separators
+escaped, and the page only ever puts it on screen with textContent - never as HTML - so a tag such
+as <script> or =HYPERLINK(...) is shown as text and can't run.
+"""
+from __future__ import annotations
+
+import html
+import json
+import re
+from datetime import date, datetime
+from pathlib import Path
+
+from .runner import ScanResult
+
+# Reference palette (dataviz skill): status steps for state, slot 1 for single-series magnitude.
+STATUS = {"good": "#0aac23", "warning": "#fbb315", "serious": "#f18a59", "critical": "#dc3c3d", "none": "#9c9c9c"}
+SERIES_1 = "#257de0"
+SEV_COLOUR = {"High": STATUS["critical"], "Medium": STATUS["serious"], "Low": STATUS["warning"]}
+PATCH_COLOUR = {"Compliant": STATUS["good"], "Reboot pending": STATUS["warning"], "Non-compliant": STATUS["critical"],
+                "Never scanned": STATUS["serious"], "Not managed (no SSM agent)": STATUS["serious"],
+                "Unknown (patch data unreadable)": STATUS["none"]}
+COVER_COLOUR = {"Installs": STATUS["good"], "Scan only": STATUS["warning"], "Not scheduled": STATUS["critical"],
+                "Schedule disabled": STATUS["critical"], "Unknown (schedule data unreadable)": STATUS["none"]}
+IMAGE_COLOUR = {"OK": STATUS["good"], "Dynamic": STATUS["good"], "Stale": STATUS["warning"],
+                "Deprecated": STATUS["critical"], "Unknown": STATUS["none"]}
+
+_LINK = re.compile(r"^'?(.*?)'?!\$?[A-Z]+\$?(\d+)$")
+
+
+def _e(v) -> str:
+    return html.escape(str(v if v is not None else ""), quote=True)
+
+
+def _json_for_script(obj) -> str:
+    """JSON that is safe inside <script>: no </script>, no HTML comment openers, no JS line breaks."""
+    text = json.dumps(obj, ensure_ascii=False, separators=(",", ":"), default=str)
+    return (text.replace("&", "\\u0026").replace("<", "\\u003c").replace(">", "\\u003e")
+            .replace("\u2028", "\\u2028").replace("\u2029", "\\u2029"))
+
+
+# ---- workbook -> data ---------------------------------------------------------------------------
+
+def _val(v):
+    if v is None:
+        return ""
+    if isinstance(v, bool):
+        return "Yes" if v else "No"
+    if isinstance(v, datetime):
+        return v.strftime("%Y-%m-%d %H:%M")
+    if isinstance(v, date):
+        return v.isoformat()
+    if isinstance(v, float):
+        return f"{v:g}"
+    return str(v)
+
+
+def workbook_sheets(xlsx: Path) -> list[dict]:
+    """Every sheet of the report workbook as plain data: header, rows, fills, links, outline level."""
+    from openpyxl import load_workbook
+    from .output import SECTIONS
+    wb = load_workbook(xlsx)
+    section_of_colour = {tab: name for name, tab, _, _ in SECTIONS}
+    index = {ws.title: n for n, ws in enumerate(wb.worksheets)}
+    out = []
+    for ws in wb.worksheets:
+        tab = (ws.sheet_properties.tabColor.rgb or "")[-6:] if ws.sheet_properties.tabColor else "A6A6A6"
+        data_sheet = ws.cell(row=1, column=1).value == "< Briefing"
+        first = 3 if data_sheet else 2           # row 1: navigation bar or marking banner
+        header = []
+        if data_sheet:
+            header = [_val(c.value) for c in ws[2]]
+            while header and header[-1] == "":
+                header.pop()
+        rows, levels, nums = [], [], []
+        width = len(header)
+        for r in range(first, ws.max_row + 1):
+            cells, any_value = [], False
+            for c in ws[r]:
+                v = _val(c.value)
+                extra = {}
+                if c.hyperlink is not None and c.hyperlink.location:
+                    m = _LINK.match(c.hyperlink.location)
+                    if m and m.group(1) in index:
+                        extra["l"] = [index[m.group(1)], int(m.group(2))]
+                fill = c.fill.fgColor.rgb if c.fill is not None and c.fill.fill_type == "solid" else None
+                if isinstance(fill, str) and fill not in ("00000000", "FFFFFFFF") and len(fill) >= 6:
+                    extra["f"] = "#" + fill[-6:]
+                if c.font is not None and c.font.bold:
+                    extra["b"] = 1
+                fc = c.font.color.rgb if c.font is not None and c.font.color is not None else None
+                if "f" in extra and isinstance(fc, str) and len(fc) >= 6 and fc[-6:].upper() not in ("000000",):
+                    extra["c"] = "#" + fc[-6:]           # e.g. white header text on a dark fill
+                if v:
+                    any_value = True
+                cells.append({"v": v, **extra} if extra else v)
+            while cells and (cells[-1] == "" or (isinstance(cells[-1], dict) and not cells[-1].get("v")
+                                                  and "f" not in cells[-1])):
+                cells.pop()
+            if not data_sheet and not any_value:
+                cells = []                        # spacer row on a report sheet
+            elif data_sheet and not any_value:
+                continue
+            width = max(width, len(cells))
+            rows.append(cells)
+            levels.append(ws.row_dimensions[r].outline_level or 0)
+            nums.append(r)
+        out.append({"name": ws.title, "tab": "#" + tab, "section": section_of_colour.get(tab.upper(), "Other"),
+                    "data": data_sheet, "header": header, "rows": rows, "lvl": levels, "num": nums,
+                    "width": width, "grouped": any(levels)})
+    return out
+
+
+# ---- charts (inline SVG, server-side) -----------------------------------------------------------
+
+def _bars(items: list[tuple[str, int | float, str]], title: str, unit: str = "", max_value=None,
+          link: str = "") -> str:
+    """Horizontal bars: label, value, colour. Values labelled at the bar end; <title> hover."""
+    if not items:
+        return ""
+    w, lw, rh, gap = 520, 190, 22, 8
+    vmax = max_value or max((v for _, v, _ in items), default=1) or 1
+    h = len(items) * (rh + gap) + 6
+    out = [f'<svg viewBox="0 0 {w} {h}" role="img" aria-label="{_e(title)}" class="chart">']
+    for n, (label, v, colour) in enumerate(items):
+        y = 3 + n * (rh + gap)
+        bw = max(0.0, (w - lw - 60) * (v / vmax)) if vmax else 0
+        out.append(f'<g><title>{_e(label)}: {_e(v)}{_e(unit)}</title>'
+                   f'<text x="{lw - 8}" y="{y + rh * 0.7:.1f}" text-anchor="end" class="lbl">{_e(label[:30])}</text>'
+                   f'<rect x="{lw}" y="{y}" width="{max(bw, 2 if v else 0):.1f}" height="{rh}" rx="4" fill="{colour}"/>'
+                   f'<text x="{lw + bw + 6:.1f}" y="{y + rh * 0.7:.1f}" class="val">{_e(v)}{_e(unit)}</text></g>')
+    out.append(f'<line x1="{lw}" y1="0" x2="{lw}" y2="{h}" class="axis"/></svg>')
+    return "".join(out)
+
+
+def _segmented(items: list[tuple[str, int, str]], title: str) -> str:
+    """One horizontal part-to-whole bar (<= 6 segments) with a labelled legend beneath."""
+    total = sum(v for _, v, _ in items)
+    if not total:
+        return '<p class="muted">Nothing to show.</p>'
+    w, h = 520, 26
+    x, parts = 0.0, [f'<svg viewBox="0 0 {w} {h}" role="img" aria-label="{_e(title)}" class="chart seg">']
+    for label, v, colour in items:
+        if not v:
+            continue
+        sw = w * v / total
+        parts.append(f'<g><title>{_e(label)}: {v} ({round(100 * v / total)}%)</title>'
+                     f'<rect x="{x + 1:.1f}" y="0" width="{max(sw - 2, 1):.1f}" height="{h}" rx="4" fill="{colour}"/></g>')
+        x += sw
+    parts.append("</svg>")
+    legend = "".join(f'<span class="key"><i style="background:{c}"></i>{_e(lab)} <b>{v}</b></span>'
+                     for lab, v, c in items if v)
+    return "".join(parts) + f'<div class="legend">{legend}</div>'
+
+
+def _line(points: list[tuple[str, float]], title: str, unit: str = "%") -> str:
+    if len(points) < 2:
+        return ""
+    w, h, pad = 520, 150, 44
+    vals = [v for _, v in points]
+    lo, hi = 0, max(100, max(vals))
+    sx = lambda i: pad + i * (w - 2 * pad) / (len(points) - 1)  # noqa: E731
+    sy = lambda v: h - pad - (v - lo) * (h - 2 * pad) / ((hi - lo) or 1)  # noqa: E731
+    path = " ".join(f"{'M' if i == 0 else 'L'}{sx(i):.1f},{sy(v):.1f}" for i, (_, v) in enumerate(points))
+    out = [f'<svg viewBox="0 0 {w} {h}" role="img" aria-label="{_e(title)}" class="chart">',
+           f'<line x1="{pad}" y1="{sy(0):.1f}" x2="{w - pad}" y2="{sy(0):.1f}" class="axis"/>',
+           f'<line x1="{pad}" y1="{sy(100):.1f}" x2="{w - pad}" y2="{sy(100):.1f}" class="grid"/>',
+           f'<text x="{pad - 4}" y="{sy(100) + 4:.1f}" text-anchor="end" class="tick">100{unit}</text>',
+           f'<text x="{pad - 4}" y="{sy(0) + 4:.1f}" text-anchor="end" class="tick">0</text>',
+           f'<path d="{path}" fill="none" stroke="{SERIES_1}" stroke-width="2"/>']
+    for i, (label, v) in enumerate(points):
+        out.append(f'<g><title>{_e(label)}: {v}{unit}</title><circle cx="{sx(i):.1f}" cy="{sy(v):.1f}" r="5" '
+                   f'fill="{SERIES_1}" stroke="var(--surface)" stroke-width="2"/></g>')
+    out.append(f'<text x="{sx(0):.1f}" y="{h - 8}" class="tick">{_e(points[0][0])}</text>'
+               f'<text x="{sx(len(points) - 1):.1f}" y="{h - 8}" text-anchor="end" class="tick">{_e(points[-1][0])}</text>'
+               f'<text x="{sx(len(points) - 1) + 0:.1f}" y="{sy(points[-1][1]) - 10:.1f}" text-anchor="end" '
+               f'class="val">{_e(points[-1][1])}{unit}</text></svg>')
+    return "".join(out)
+
+
+def _table(cols: list[str], rows: list[list], cls: str = "") -> str:
+    head = "".join(f"<th>{_e(c)}</th>" for c in cols)
+    body = "".join("<tr>" + "".join(f"<td>{_e(v)}</td>" for v in r) + "</tr>" for r in rows)
+    return f'<table class="mini {cls}"><thead><tr>{head}</tr></thead><tbody>{body}</tbody></table>'
+
+
+def _card(title: str, body: str, link: str = "", note: str = "", data_table: str = "") -> str:
+    more = f'<a class="more" href="#sheet={_e(link)}">Open {_e(link)} &rsaquo;</a>' if link else ""
+    tbl = f"<details><summary>Show data</summary>{data_table}</details>" if data_table else ""
+    nt = f'<p class="muted small">{_e(note)}</p>' if note else ""
+    return f'<section class="card"><h3>{_e(title)}</h3>{body}{nt}{tbl}{more}</section>'
+
+
+# ---- dashboard ------------------------------------------------------------------------------------
+
+def dashboard_html(res: ScanResult, ops, sheet_names: set[str]) -> str:
+    from collections import Counter
+    from .opschecks import CATEGORY_ORDER
+    from .output import sitrep_summary
+    findings = ops[0] if ops else []
+    now = res.extras.get("summary") or sitrep_summary(res, ops)
+    chg = res.extras.get("changes") or {}
+    prev = chg.get("summary_prev") or {}
+
+    def tile(label, key, value=None, unit="", good_low=True, link=""):
+        v = now.get(key) if value is None else value
+        if v is None:
+            shown, delta = "n/a", ""
+        else:
+            shown = f"{v}{unit}"
+            p = prev.get(key)
+            delta = ""
+            if isinstance(v, (int, float)) and isinstance(p, (int, float)) and v != p:
+                better = (v < p) if good_low else (v > p)
+                delta = f'<span class="delta {"up" if better else "down"}">{"+" if v > p else ""}{v - p}{unit} since last</span>'
+        tag = "a" if link and link in sheet_names else "div"
+        href = f' href="#sheet={_e(link)}"' if tag == "a" else ""
+        return f'<{tag} class="tile"{href}><span class="tl">{_e(label)}</span><span class="tv">{_e(shown)}</span>{delta}</{tag}>'
+
+    tiles = [tile("Patch compliance", "compliance_pct", unit="%", good_low=False, link="Patch Dashboard"),
+             tile("Missing exploited-CVE fixes", "kev_instances", link="Missing Patches"),
+             tile("Overdue patching", "overdue_instances", link="Patch Compliance"),
+             tile("Nothing will install their patches", "unscheduled_gap", link="Patch Coverage"),
+             tile("Not managed by SSM", "not_managed", link="SSM Not Managed"),
+             tile("High findings", "high", link="Operations Checks"),
+             tile("Instances in patch scope", "in_scope", good_low=False, link="Patch Compliance"),
+             tile("Scan status", "status", link="Summary")]
+    parts = [f'<div class="tiles">{"".join(t for t in tiles)}</div>']
+
+    # bottom line
+    bl = []
+    if now.get("compliance_pct") is not None:
+        bl.append(f"Patching {now['compliance_pct']}% compliant")
+    if now.get("kev_instances"):
+        bl.append(f"{now['kev_instances']} instance(s) missing fixes for actively exploited CVEs")
+    if now.get("unscheduled_gap"):
+        bl.append(f"{now['unscheduled_gap']} instance(s) missing patches that no schedule installs")
+    if now.get("not_managed"):
+        bl.append(f"{now['not_managed']} instance(s) invisible to Patch Manager")
+    bl.append(f"{now.get('high', 0)} High finding(s)")
+    if now.get("status") != "Complete":
+        bl.append(f"scan {str(now.get('status', '')).upper()} - some data unread")
+    parts.insert(0, f'<p class="bottomline">{_e("; ".join(bl))}.</p>')
+
+    cards = []
+    # fix first
+    ff = res.extras.get("fix_first")
+    if ff is None and "patch_compliance" in res.rows:
+        from .fixfirst import fix_first_rows
+        ff = fix_first_rows(res)
+    if ff:
+        rows = "".join(
+            f'<tr><td class="rank">{r["Rank"]}</td><td><a href="#sheet=Fix%20First&row={r["Rank"] + 2}">'
+            f'{_e(r["Name"] or r["InstanceId"])}</a><div class="muted small">{_e(r["InstanceId"])} - {_e(r["Account"])} '
+            f'{_e(r["Region"])}</div></td><td class="score">{r["Score"]}</td><td>{_e(r["Why"])}</td></tr>'
+            for r in ff[:5])
+        cards.append(f'<section class="card wide"><h3>Fix these {min(5, len(ff))} first</h3>'
+                     f'<table class="mini fix"><thead><tr><th>#</th><th>Instance</th><th>Score</th><th>Why</th></tr>'
+                     f'</thead><tbody>{rows}</tbody></table>'
+                     f'<a class="more" href="#sheet=Fix%20First">All {len(ff)} ranked &rsaquo;</a></section>')
+    # patch status
+    if "patch_compliance" in res.rows:
+        from .patching import dashboard
+        d = dashboard(res)
+        items = [(s, n, PATCH_COLOUR.get(s, STATUS["none"])) for s, n in d["status"] if n]
+        cards.append(_card("Patch status (instances in scope)", _segmented(items, "Patch status"),
+                           link="Patch Compliance", note="AWS's definition: reboot-pending counts as non-compliant.",
+                           data_table=_table(["Status", "Instances"], [[s, n] for s, n, _ in items])))
+        by_os = [(r["Group"], r["Compliance %"], SERIES_1) for r in d["by_os"][:8]
+                 if (r["Compliant"] + r["Non-compliant"])]
+        if by_os:
+            cards.append(_card("Compliance by operating system", _bars(by_os, "Compliance by OS", "%", 100),
+                               link="Patch Dashboard",
+                               data_table=_table(["OS", "Instances", "Compliant", "Non-compliant", "Compliance %"],
+                                                 [[r["Group"], r["Instances"], r["Compliant"], r["Non-compliant"],
+                                                   r["Compliance %"]] for r in d["by_os"]])))
+        if d["top_missing"]:
+            cards.append(_card("Most widespread missing patches", _table(
+                ["Patch", "Severity", "KEV", "Instances", "Oldest (days)"],
+                [[r["Title"][:60], r["Severity"], r["KnownExploited"][:30], r["Instances"], r["OldestDaysMissing"]]
+                 for r in d["top_missing"][:8]]), link="Missing Patches"))
+    # coverage
+    if "patch_schedules" in res.rows and "ec2_instances" in res.rows:
+        from .schedule import coverage_rows
+        cov = [r for r in coverage_rows(res) if r["State"] == "running"]
+        cnt = Counter(r["Coverage"] for r in cov)
+        items = [(k, cnt[k], COVER_COLOUR[k]) for k in COVER_COLOUR if cnt.get(k)]
+        gap = sum(bool(r["Gap"]) for r in cov)
+        cards.append(_card("Patch schedule coverage (running instances)", _segmented(items, "Coverage"),
+                           link="Patch Coverage",
+                           note=f"{gap} instance(s) are missing patches that nothing will install." if gap else
+                           "Every instance missing patches has a schedule that installs them.",
+                           data_table=_table(["Coverage", "Instances"], [[k, v] for k, v, _ in items])))
+    # findings by category x severity
+    if findings:
+        by = {}
+        for f in findings:
+            by.setdefault(f.category, Counter())[f.severity] += 1
+        cats = sorted(by, key=lambda c: CATEGORY_ORDER.index(c) if c in CATEGORY_ORDER else 99)
+        w, lw, rh, gap = 520, 150, 22, 8
+        total_max = max(sum(c.values()) for c in by.values()) or 1
+        h = len(cats) * (rh + gap) + 6
+        svg = [f'<svg viewBox="0 0 {w} {h}" role="img" aria-label="Findings by category" class="chart">']
+        for n, cat in enumerate(cats):
+            y, x = 3 + n * (rh + gap), float(lw)
+            svg.append(f'<text x="{lw - 8}" y="{y + rh * 0.7:.1f}" text-anchor="end" class="lbl">{_e(cat)}</text>')
+            for sev in ("High", "Medium", "Low"):
+                v = by[cat].get(sev, 0)
+                if not v:
+                    continue
+                sw = (w - lw - 50) * v / total_max
+                svg.append(f'<g><title>{_e(cat)} - {sev}: {v}</title><rect x="{x + 1:.1f}" y="{y}" '
+                           f'width="{max(sw - 2, 1):.1f}" height="{rh}" rx="4" fill="{SEV_COLOUR[sev]}"/></g>')
+                x += sw
+            svg.append(f'<text x="{x + 6:.1f}" y="{y + rh * 0.7:.1f}" class="val">{sum(by[cat].values())}</text>')
+        svg.append("</svg>")
+        legend = "".join(f'<span class="key"><i style="background:{SEV_COLOUR[s]}"></i>{s}</span>'
+                         for s in ("High", "Medium", "Low"))
+        cards.append(_card("Findings by category and severity", "".join(svg) + f'<div class="legend">{legend}</div>',
+                           link="Operations Checks",
+                           data_table=_table(["Category", "High", "Medium", "Low"],
+                                             [[c, by[c].get("High", 0), by[c].get("Medium", 0), by[c].get("Low", 0)]
+                                              for c in cats])))
+        # top actions
+        groups = {}
+        for f in findings:
+            g = groups.setdefault((f.severity, f.category, f.check), {"n": 0, "action": f.action})
+            g["n"] += 1
+        sev = {"High": 0, "Medium": 1, "Low": 2}
+        ranked = sorted(groups.items(), key=lambda kv: (sev.get(kv[0][0], 9), CATEGORY_ORDER.index(kv[0][1])
+                                                         if kv[0][1] in CATEGORY_ORDER else 9, -kv[1]["n"]))[:8]
+        rows = "".join(f'<tr><td><span class="pill" style="--c:{SEV_COLOUR.get(s, STATUS["none"])}">{_e(s)}</span></td>'
+                       f'<td>{_e(check)}</td><td class="num">{g["n"]}</td><td>{_e(g["action"])}</td></tr>'
+                       for (s, _, check), g in ranked)
+        cards.append(f'<section class="card wide"><h3>Top actions</h3><table class="mini"><thead><tr><th>Severity</th>'
+                     f'<th>Check</th><th>Resources</th><th>Suggested action</th></tr></thead><tbody>{rows}</tbody>'
+                     f'</table><a class="more" href="#sheet=Operations%20Checks">All {len(findings)} findings &rsaquo;</a>'
+                     + ('<a class="more" href="#sheet=Fix%20Commands">Fix commands &rsaquo;</a>'
+                        if "Fix Commands" in sheet_names else "") + "</section>")
+    # image age
+    if res.rows.get("image_age"):
+        cnt = Counter(r["Status"] for r in res.rows["image_age"] if r.get("Source") != "Running instances")
+        items = [(k, cnt[k], IMAGE_COLOUR[k]) for k in IMAGE_COLOUR if cnt.get(k)]
+        if items:
+            cards.append(_card("Machine images behind Auto Scaling and templates", _segmented(items, "Image age"),
+                               link="Image Age", note="Stale or deprecated images bring replacement instances back "
+                                                      "unpatched.",
+                               data_table=_table(["Status", "Sources"], [[k, v] for k, v, _ in items])))
+    # trend
+    trend = [t for t in res.extras.get("trend") or [] if t.get("compliance_pct") is not None]
+    if trend and now.get("compliance_pct") is not None:
+        pts = [(t["taken"][:10], t["compliance_pct"]) for t in trend] + [("now", now["compliance_pct"])]
+        cards.append(_card("Patch compliance over time", _line(pts, "Compliance trend"),
+                           data_table=_table(["Sitrep", "Compliance %"], [list(p) for p in pts])))
+    # changes
+    if chg and not chg.get("first_run"):
+        cards.append(_card("Since the last sitrep", _table(
+            ["", "Count"], [["New findings", len(chg.get("new", []))],
+                            ["New High findings", sum(f.severity == "High" for f in chg.get("new", []))],
+                            ["Resolved", len(chg.get("resolved", []))],
+                            ["Not re-checked (data unread this run)", len(chg.get("not_rechecked", []))],
+                            ["Instances that changed patch status", len(chg.get("status", []))]]),
+            link="Changes", note=f"Compared with {str(chg.get('previous_taken', ''))[:10]}."))
+    parts.append(f'<div class="cards">{"".join(cards)}</div>')
+    return "".join(parts)
+
+
+# ---- page -----------------------------------------------------------------------------------------
+
+def write_html(res: ScanResult, path: Path, account_name: str, ops, xlsx: Path) -> Path:
+    from . import __version__
+    from .kev import as_of as kev_as_of
+    from .marking import handling_note
+    from .output import SECTION_NOTES, SECTIONS, report_title
+    sheets = workbook_sheets(xlsx)
+    names = {s["name"] for s in sheets}
+    title = report_title(res, account_name)
+    marking = res.marking or ""
+    sections = []
+    for name, tab, _, _ in SECTIONS + [("Other", "A6A6A6", [], [])]:
+        members = [n for n, s in enumerate(sheets) if s["section"] == name]
+        if members:
+            sections.append({"name": name, "tab": "#" + tab, "note": SECTION_NOTES.get(name, ""), "sheets": members})
+    meta = {"title": title, "marking": marking, "designation": res.designation, "version": __version__,
+            "generated": res.started.strftime("%d %b %Y %H:%M UTC"), "partition": res.partition,
+            "regions": len(res.regions), "fips": bool(res.fips), "kev": kev_as_of(),
+            "handling": handling_note(marking)}
+    dash = dashboard_html(res, ops, names)
+    banner = (f'<div class="marking top" role="note">{_e(marking)}'
+              + (f'<span class="desig">{_e(res.designation)}</span>' if res.designation else "") + "</div>"
+              + f'<div class="marking bottom" role="note">{_e(marking)}</div>') if marking else ""
+    doc = PAGE.replace("{{TITLE}}", _e(title)).replace("{{BANNER}}", banner).replace("{{DASH}}", dash)
+    doc = doc.replace("{{META}}", _e(f"Generated {meta['generated']} - partition {res.partition}, "
+                                     f"{len(res.regions)} region(s), FIPS {'on' if res.fips else 'off'} - "
+                                     f"CloudSitrep {__version__} - CISA KEV {meta['kev']}"))
+    doc = doc.replace("{{HASMARK}}", "marked" if marking else "")
+    payload = _json_for_script({"meta": meta, "sheets": sheets, "sections": sections})
+    doc = doc.replace("{{DATA}}", payload)
+    path.write_text(doc, encoding="utf-8")
+    return path
+
+
+PAGE = r"""<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
+<meta name="generator" content="CloudSitrep">
+<title>{{TITLE}}</title>
+<style>
+:root{color-scheme:light;--surface:#ffffff;--plane:#f6f7f9;--ink:#191919;--ink2:#666666;--hair:#e7e7e7;--axis:#c2c2c2;
+--accent:#1f3864;--link:#1b64be;--row:#fafbfc;--sel:#fff4c2;--good:#006c10;--bad:#c00000;--side:#fbfbfc}
+@media (prefers-color-scheme:dark){:root:where(:not([data-theme="light"])){color-scheme:dark;--surface:#191919;--plane:#0b0b0b;
+--ink:#efefef;--ink2:#9c9c9c;--hair:#303030;--axis:#474747;--accent:#9dc8f7;--link:#84b9f3;--row:#1f1f1f;--sel:#4a3f00;
+--good:#53c556;--bad:#eb6263;--side:#121212}}
+:root[data-theme="dark"]{color-scheme:dark;--surface:#191919;--plane:#0b0b0b;--ink:#efefef;--ink2:#9c9c9c;--hair:#303030;
+--axis:#474747;--accent:#9dc8f7;--link:#84b9f3;--row:#1f1f1f;--sel:#4a3f00;--good:#53c556;--bad:#eb6263;--side:#121212}
+*{box-sizing:border-box}
+body{margin:0;font:14px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif;color:var(--ink);background:var(--plane)}
+body.marked{padding-top:26px;padding-bottom:26px}
+.marking{position:fixed;left:0;right:0;z-index:50;background:#c00000;color:#fff;text-align:center;font-weight:700;
+letter-spacing:.06em;font-size:13px;line-height:26px;height:26px}
+.marking.top{top:0}.marking.bottom{bottom:0}.desig{font-weight:400;letter-spacing:0;margin-left:14px;font-size:12px}
+a{color:var(--link)}
+header.top{display:flex;gap:16px;align-items:center;padding:12px 20px;background:var(--surface);border-bottom:1px solid var(--hair);
+position:sticky;top:0;z-index:40}
+body.marked header.top{top:26px}
+header.top h1{font-size:17px;margin:0;flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+header.top .meta{color:var(--ink2);font-size:12px}
+input[type=search]{font:inherit;padding:6px 10px;border:1px solid var(--axis);border-radius:6px;background:var(--surface);color:var(--ink);width:260px}
+button{font:inherit;padding:5px 10px;border:1px solid var(--axis);border-radius:6px;background:var(--surface);color:var(--ink);cursor:pointer}
+button:hover{border-color:var(--ink2)}
+.layout{display:grid;grid-template-columns:260px 1fr;min-height:calc(100vh - 60px)}
+nav.side{background:var(--side);border-right:1px solid var(--hair);padding:10px 8px;position:sticky;top:57px;height:calc(100vh - 57px);overflow:auto}
+body.marked nav.side{top:83px;height:calc(100vh - 109px)}
+nav.side .home{display:block;padding:6px 10px;border-radius:6px;font-weight:600;text-decoration:none;color:var(--ink)}
+nav.side details{margin:4px 0}
+nav.side summary{cursor:pointer;padding:6px 8px;border-radius:6px;font-weight:600;list-style:none;display:flex;gap:8px;align-items:center}
+nav.side summary::-webkit-details-marker{display:none}
+nav.side summary::before{content:"+";width:12px;color:var(--ink2);font-weight:400}
+nav.side details[open]>summary::before{content:"\2212"}
+nav.side summary .sw{width:10px;height:10px;border-radius:3px;flex:none}
+nav.side summary .cnt{margin-left:auto;color:var(--ink2);font-weight:400;font-size:12px}
+nav.side a.sheet{display:flex;justify-content:space-between;gap:6px;padding:4px 10px 4px 30px;border-radius:6px;text-decoration:none;color:var(--ink);font-size:13px}
+nav.side a.sheet .n{color:var(--ink2);font-size:12px}
+nav.side a.sheet.empty{color:var(--ink2)}
+nav.side a:hover,nav.side a.on{background:var(--hair)}
+main{padding:18px 22px;min-width:0}
+.bottomline{font-size:16px;font-weight:600;margin:0 0 14px;padding:12px 14px;background:var(--surface);border-left:4px solid var(--bad);border-radius:6px}
+.tiles{display:grid;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));gap:10px;margin-bottom:14px}
+.tile{background:var(--surface);border:1px solid var(--hair);border-radius:10px;padding:12px 14px;text-decoration:none;color:var(--ink);display:flex;flex-direction:column;gap:2px}
+a.tile:hover{border-color:var(--axis)}
+.tl{color:var(--ink2);font-size:12px}.tv{font-size:26px;font-weight:650}
+.delta{font-size:12px}.delta.up{color:var(--good)}.delta.down{color:var(--bad)}
+.cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(460px,1fr));gap:12px}
+.card{background:var(--surface);border:1px solid var(--hair);border-radius:10px;padding:14px 16px;min-width:0}
+.card.wide{grid-column:1/-1}
+.card h3{margin:0 0 10px;font-size:14px}
+.card .more{display:inline-block;margin-top:8px;margin-right:14px;font-size:13px}
+.card details{margin-top:6px;font-size:12px}.card summary{cursor:pointer;color:var(--ink2)}
+svg.chart{width:100%;height:auto;max-width:640px;display:block}
+svg .lbl,svg .tick{fill:var(--ink2);font-size:12px}svg .val{fill:var(--ink);font-size:12px;font-weight:600}
+svg .axis{stroke:var(--axis);stroke-width:1}svg .grid{stroke:var(--hair);stroke-width:1}
+.legend{display:flex;flex-wrap:wrap;gap:6px 14px;margin-top:8px;font-size:12px;color:var(--ink2)}
+.key{display:inline-flex;align-items:center;gap:6px}.key i{width:10px;height:10px;border-radius:3px;display:inline-block}
+.key b{color:var(--ink)}
+.muted{color:var(--ink2)}.small{font-size:12px}
+table.mini{border-collapse:collapse;width:100%;font-size:13px}
+table.mini th{text-align:left;color:var(--ink2);font-weight:600;border-bottom:1px solid var(--axis);padding:4px 8px}
+table.mini td{border-bottom:1px solid var(--hair);padding:5px 8px;vertical-align:top}
+td.num,td.score,td.rank{font-variant-numeric:tabular-nums;text-align:right}td.score{font-weight:700}
+.pill{display:inline-block;padding:1px 8px;border-radius:10px;font-size:12px;font-weight:600;color:#fff;background:var(--c)}
+.sheethead{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-bottom:10px}
+.sheethead h2{margin:0;font-size:18px;display:flex;gap:10px;align-items:center}
+.sheethead .sw{width:14px;height:14px;border-radius:4px}
+.sheethead .info{color:var(--ink2);font-size:13px}
+.sheethead .tools{margin-left:auto;display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.wrap{overflow:auto;background:var(--surface);border:1px solid var(--hair);border-radius:10px;max-height:calc(100vh - 210px)}
+table.grid{border-collapse:separate;border-spacing:0;font-size:13px;min-width:100%}
+table.grid th{position:sticky;top:0;background:var(--accent);color:#fff;text-align:left;padding:7px 10px;white-space:nowrap;cursor:pointer;user-select:none;z-index:2}
+:root[data-theme="dark"] table.grid th{color:#0b0b0b}
+@media (prefers-color-scheme:dark){:root:where(:not([data-theme="light"])) table.grid th{color:#0b0b0b}}
+table.grid th .dir{opacity:.8;margin-left:4px}
+table.grid td{padding:5px 10px;border-bottom:1px solid var(--hair);vertical-align:top;white-space:nowrap;background:var(--surface)}
+table.grid td.long{white-space:pre-wrap;word-break:break-word;min-width:300px;max-width:560px}
+table.grid tr:nth-child(even) td{background:var(--row)}
+table.grid.data td:first-child,table.grid.data th:first-child{position:sticky;left:0;z-index:1}
+table.grid.data th:first-child{z-index:3}
+table.grid.data td:first-child{box-shadow:1px 0 0 var(--hair)}
+table.grid td.filled{color:#191919}
+table.grid tr.hit td{background:var(--sel)!important}
+table.grid tr.grp td{font-weight:600;cursor:pointer}
+table.grid tr.grp td:first-child::before{content:"+ ";color:var(--ink2)}table.grid tr.grp.open td:first-child::before{content:"\2212  "}
+table.grid td.b{font-weight:700}
+table.report td{border-bottom:none;padding:3px 10px}table.report tr:nth-child(even) td{background:transparent}
+table.report tr.blank td{height:10px}
+.pager{display:flex;gap:8px;align-items:center;justify-content:flex-end;padding:8px 2px;color:var(--ink2);font-size:13px}
+#results{background:var(--surface);border:1px solid var(--hair);border-radius:10px;padding:12px 16px;margin-bottom:14px}
+#results ul{margin:6px 0 0;padding-left:18px}
+footer{color:var(--ink2);font-size:12px;padding:16px 22px 30px}
+.hidden{display:none!important}
+@media (max-width:900px){.layout{grid-template-columns:1fr}nav.side{position:static;height:auto}.cards{grid-template-columns:1fr}input[type=search]{width:160px}}
+@media print{header.top input,header.top button,nav.side,.pager,.tools,details summary{display:none!important}
+.layout{display:block}.wrap{max-height:none;overflow:visible;border:none}body{background:#fff}.card{break-inside:avoid}}
+</style>
+</head>
+<body class="{{HASMARK}}">
+{{BANNER}}
+<header class="top">
+  <h1>{{TITLE}}</h1>
+  <input type="search" id="q" placeholder="Search every sheet..." aria-label="Search every sheet">
+  <button id="theme" title="Switch light / dark">Theme</button>
+  <button id="print" title="Print or save as PDF">Print</button>
+</header>
+<div class="layout">
+  <nav class="side" id="side" aria-label="Sheets"></nav>
+  <main id="main">
+    <div id="results" class="hidden"></div>
+    <div id="dash">
+      <div class="sheethead"><h2>Dashboard</h2><span class="info">{{META}}</span></div>
+      {{DASH}}
+    </div>
+    <div id="sheet" class="hidden"></div>
+  </main>
+</div>
+<footer id="foot"></footer>
+<script id="sitrep-data" type="application/json">{{DATA}}</script>
+<script>
+(function(){
+"use strict";
+var D = JSON.parse(document.getElementById("sitrep-data").textContent);
+var S = D.sheets, PAGE = 300;
+var $ = function(id){ return document.getElementById(id); };
+function el(tag, cls, text){ var e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; }
+function cv(c){ return c == null ? "" : (typeof c === "object" ? c.v : c); }
+function idx(name){ for (var i = 0; i < S.length; i++) if (S[i].name === name) return i; return -1; }
+function dataRows(s){ var n = 0; for (var i = 0; i < s.rows.length; i++) if (s.rows[i].length) n++; return n; }
+
+// ---- theme / print
+var root = document.documentElement;
+try { var t = localStorage.getItem("cloudsitrep-theme"); if (t) root.setAttribute("data-theme", t); } catch (e) {}
+$("theme").onclick = function(){
+  var dark = root.getAttribute("data-theme") ? root.getAttribute("data-theme") === "dark"
+           : window.matchMedia("(prefers-color-scheme: dark)").matches;
+  root.setAttribute("data-theme", dark ? "light" : "dark");
+  try { localStorage.setItem("cloudsitrep-theme", dark ? "light" : "dark"); } catch (e) {}
+};
+$("print").onclick = function(){ window.print(); };
+$("foot").textContent = (D.meta.handling ? D.meta.handling + " " : "") + "CloudSitrep " + D.meta.version +
+  " - read-only AWS operations sitrep. This file needs no network and loads nothing from outside.";
+
+// ---- side navigation: sections in tab colours (the legend), sheets with sizes
+var side = $("side");
+var home = el("a", "home", "Dashboard"); home.href = "#dashboard"; side.appendChild(home);
+D.sections.forEach(function(sec, n){
+  var d = el("details"); if (n < 3) d.open = true;
+  var sm = el("summary"); var sw = el("span", "sw"); sw.style.background = sec.tab; sm.appendChild(sw);
+  sm.appendChild(el("span", null, sec.name)); sm.appendChild(el("span", "cnt", String(sec.sheets.length)));
+  sm.title = sec.note; d.appendChild(sm);
+  sec.sheets.forEach(function(i){
+    var s = S[i], a = el("a", "sheet"); a.href = "#sheet=" + encodeURIComponent(s.name); a.dataset.i = i;
+    a.appendChild(el("span", null, s.name));
+    if (s.data) { var k = dataRows(s); a.appendChild(el("span", "n", k ? k.toLocaleString() : "empty")); if (!k) a.classList.add("empty"); }
+    d.appendChild(a);
+  });
+  side.appendChild(d);
+});
+
+// ---- sheet view
+var state = {i: -1, q: "", sort: -1, dir: 1, page: 0, open: {}, hitRow: 0};
+function cellNode(c, s){
+  var td = el("td"), v = cv(c);
+  if (c && typeof c === "object"){
+    if (c.f){ td.style.background = c.f; td.classList.add("filled"); }
+    if (c.c){ td.style.color = c.c; }
+    if (c.b) td.classList.add("b");
+    if (c.l){
+      var a = el("a", null, v || "open"); var tgt = S[c.l[0]]; if (c.c) a.style.color = c.c;
+      a.href = "#sheet=" + encodeURIComponent(tgt.name) + "&row=" + c.l[1]; td.appendChild(a); return td;
+    }
+  }
+  if (String(v).length > 48) td.classList.add("long");
+  td.textContent = v; return td;
+}
+function visibleRows(s){
+  var q = state.q.toLowerCase(), out = [];
+  for (var r = 0; r < s.rows.length; r++){
+    var row = s.rows[r];
+    if (q){ var hit = false; for (var c = 0; c < row.length; c++) if (String(cv(row[c])).toLowerCase().indexOf(q) >= 0){ hit = true; break; }
+      if (!hit) continue; }
+    out.push(r);
+  }
+  if (s.data && state.sort >= 0){
+    var k = state.sort, dir = state.dir;
+    out.sort(function(a, b){
+      var x = cv(s.rows[a][k]), y = cv(s.rows[b][k]); var nx = parseFloat(x), ny = parseFloat(y);
+      if (!isNaN(nx) && !isNaN(ny) && String(nx) === String(x).trim() && String(ny) === String(y).trim()) return (nx - ny) * dir;
+      return String(x).localeCompare(String(y), undefined, {numeric: true}) * dir;
+    });
+  }
+  return out;
+}
+function groupOf(s, r){ for (var g = r; g >= 0; g--) if (!s.lvl[g]) return g; return 0; }
+function render(){
+  var s = S[state.i], box = $("sheet"); box.textContent = "";
+  var head = el("div", "sheethead"), h2 = el("h2"), sw = el("span", "sw"); sw.style.background = s.tab;
+  h2.appendChild(sw); h2.appendChild(el("span", null, s.name)); head.appendChild(h2);
+  var rows = visibleRows(s);
+  head.appendChild(el("span", "info", s.section + (s.data ? " - " + rows.length.toLocaleString() + " of " + dataRows(s).toLocaleString() + " rows" : "")));
+  var tools = el("div", "tools");
+  var nav = function(label, j){ var b = el("button", null, label); b.disabled = j < 0 || j >= S.length;
+    b.onclick = function(){ location.hash = "#sheet=" + encodeURIComponent(S[j].name); }; return b; };
+  if (s.data){
+    var f = el("input"); f.type = "search"; f.placeholder = "Filter this sheet..."; f.value = state.q;
+    f.oninput = function(){ state.q = f.value; state.page = 0; render(); var g = document.querySelector("#sheet input[type=search]"); g.focus(); g.setSelectionRange(g.value.length, g.value.length); };
+    tools.appendChild(f);
+    if (s.grouped){ var ex = el("button", null, Object.keys(state.open).length ? "Collapse all" : "Expand all"); ex.onclick = function(){ var all = Object.keys(state.open).length > 0;
+      state.open = {}; if (!all) for (var r = 0; r < s.rows.length; r++) if (!s.lvl[r]) state.open[r] = 1; render(); }; tools.appendChild(ex); }
+    var dl = el("button", null, "CSV"); dl.title = "Download the rows shown as CSV"; dl.onclick = function(){ download(s, rows); }; tools.appendChild(dl);
+  }
+  tools.appendChild(nav("< Previous", state.i - 1)); tools.appendChild(nav("Next >", state.i + 1));
+  head.appendChild(tools); box.appendChild(head);
+  var wrap = el("div", "wrap"), table = el("table", "grid" + (s.data ? " data" : " report"));
+  if (s.data && s.header.length){
+    var thead = el("thead"), tr = el("tr");
+    s.header.forEach(function(h, k){ var th = el("th", null, h);
+      if (state.sort === k) th.appendChild(el("span", "dir", state.dir > 0 ? "\u25B2" : "\u25BC"));
+      th.onclick = function(){ if (state.sort === k) state.dir = -state.dir; else { state.sort = k; state.dir = 1; } state.page = 0; render(); };
+      tr.appendChild(th); });
+    thead.appendChild(tr); table.appendChild(thead);
+  }
+  var tb = el("tbody");
+  var shown = rows;
+  if (s.grouped && !state.q && state.sort < 0) shown = rows.filter(function(r){ return !s.lvl[r] || state.open[groupOf(s, r)]; });
+  var start = s.data ? state.page * PAGE : 0, end = s.data ? Math.min(shown.length, start + PAGE) : shown.length;
+  for (var n = start; n < end; n++){
+    var r = shown[n], row = s.rows[r], tr2 = el("tr");
+    if (!row.length){ tr2.className = "blank"; tr2.appendChild(el("td")); tb.appendChild(tr2); continue; }
+    if (s.grouped && !s.lvl[r] && r + 1 < s.rows.length && s.lvl[r + 1]){
+      tr2.classList.add("grp"); if (state.open[r]) tr2.classList.add("open");
+      (function(rr){ tr2.onclick = function(ev){ if (ev.target.tagName === "A") return; if (state.open[rr]) delete state.open[rr]; else state.open[rr] = 1; render(); }; })(r);
+    }
+    if (s.num[r] === state.hitRow) tr2.classList.add("hit");
+    var w = s.data ? Math.max(s.header.length, row.length) : row.length;
+    for (var c = 0; c < w; c++) tr2.appendChild(cellNode(row[c], s));
+    tb.appendChild(tr2);
+  }
+  table.appendChild(tb); wrap.appendChild(table); box.appendChild(wrap);
+  if (s.data && shown.length > PAGE){
+    var pg = el("div", "pager"), pages = Math.ceil(shown.length / PAGE);
+    var prev = el("button", null, "\u2039"); prev.disabled = state.page === 0; prev.onclick = function(){ state.page--; render(); };
+    var next = el("button", null, "\u203A"); next.disabled = state.page >= pages - 1; next.onclick = function(){ state.page++; render(); };
+    pg.appendChild(prev); pg.appendChild(el("span", null, "Page " + (state.page + 1) + " of " + pages)); pg.appendChild(next);
+    box.appendChild(pg);
+  }
+  var hit = document.querySelector("tr.hit"); if (hit) hit.scrollIntoView({block: "center"});
+  document.querySelectorAll("nav.side a.sheet").forEach(function(a){ a.classList.toggle("on", +a.dataset.i === state.i); });
+}
+function download(s, rows){
+  var q = function(v){ v = String(v); if (/^[=+\-@\t\r]/.test(v)) v = "'" + v; return '"' + v.replace(/"/g, '""') + '"'; };
+  var lines = [s.header.map(q).join(",")];
+  rows.forEach(function(r){ lines.push(s.rows[r].map(function(c){ return q(cv(c)); }).join(",")); });
+  var a = el("a"); a.href = URL.createObjectURL(new Blob([lines.join("\r\n")], {type: "text/csv"}));
+  a.download = s.name.replace(/[^A-Za-z0-9 ._-]/g, "") + ".csv"; document.body.appendChild(a); a.click(); a.remove();
+}
+var pendingQ = "";
+function showSheet(i, row){
+  if (i !== state.i){ state = {i: i, q: "", sort: -1, dir: 1, page: 0, open: {}, hitRow: 0}; }
+  if (pendingQ){ state.q = pendingQ; state.page = 0; pendingQ = ""; }
+  state.hitRow = row || 0;
+  var s = S[i];
+  if (row){
+    var r = s.num.indexOf(row);
+    if (r < 0){ for (var k = 0; k < s.num.length; k++) if (s.num[k] >= row){ r = k; break; } }
+    if (r >= 0){
+      state.hitRow = s.num[r];
+      if (s.grouped && s.lvl[r]) state.open[groupOf(s, r)] = 1;
+      if (s.data){ state.q = ""; state.sort = -1;
+        var shown = visibleRows(s); if (s.grouped) shown = shown.filter(function(x){ return !s.lvl[x] || state.open[groupOf(s, x)]; });
+        var pos = shown.indexOf(r); state.page = pos < 0 ? 0 : Math.floor(pos / PAGE); }
+    }
+  }
+  $("dash").classList.add("hidden"); $("sheet").classList.remove("hidden"); render();
+  if (!row) window.scrollTo(0, 0);
+}
+function route(){
+  var h = decodeURIComponent(location.hash.slice(1)); $("results").classList.add("hidden");
+  var m = /^sheet=(.*?)(?:&row=(\d+))?$/.exec(h);
+  if (m && idx(m[1]) >= 0){ showSheet(idx(m[1]), m[2] ? +m[2] : 0); return; }
+  state.i = -1; $("sheet").classList.add("hidden"); $("dash").classList.remove("hidden");
+  document.querySelectorAll("nav.side a.sheet").forEach(function(a){ a.classList.remove("on"); });
+}
+window.addEventListener("hashchange", route);
+
+// ---- search every sheet
+var timer = null;
+$("q").addEventListener("input", function(){ clearTimeout(timer); timer = setTimeout(globalSearch, 200); });
+function globalSearch(){
+  var q = $("q").value.trim().toLowerCase(), box = $("results"); box.textContent = "";
+  if (q.length < 2){ box.classList.add("hidden"); return; }
+  var total = 0, list = el("ul");
+  S.forEach(function(s, i){
+    var hits = 0, first = 0;
+    for (var r = 0; r < s.rows.length; r++){ var row = s.rows[r];
+      for (var c = 0; c < row.length; c++) if (String(cv(row[c])).toLowerCase().indexOf(q) >= 0){ hits++; if (!first) first = s.num[r]; break; } }
+    if (!hits) return; total += hits;
+    var li = el("li"), a = el("a", null, s.name);
+    a.href = "#sheet=" + encodeURIComponent(s.name) + (s.data ? "" : "&row=" + first);
+    a.onclick = function(){ if (s.data) pendingQ = $("q").value.trim(); };
+    li.appendChild(a); li.appendChild(document.createTextNode(" - " + hits + " row" + (hits > 1 ? "s" : ""))); list.appendChild(li);
+  });
+  box.appendChild(el("strong", null, total ? total + " matching rows for \u201C" + $("q").value.trim() + "\u201D" : "No matches"));
+  box.appendChild(list); box.classList.remove("hidden");
+}
+route();
+})();
+</script>
+</body>
+</html>
+"""

@@ -43,8 +43,8 @@ def build_parser() -> argparse.ArgumentParser:
                         "'us' = enabled US regions only. Can be mixed: us,eu-west-1")
     s.add_argument("-s", "--services", type=_csv_list, default=["all"],
                    help=f"comma-separated groups ({', '.join(GROUPS)}) and/or collector keys; default all")
-    s.add_argument("-f", "--format", type=_csv_list, default=["xlsx"],
-                   help=f"comma-separated output formats: {', '.join(FORMATS)} (default xlsx)")
+    s.add_argument("-f", "--format", type=_csv_list, default=["xlsx", "html"],
+                   help=f"comma-separated output formats: {', '.join(FORMATS)} (default xlsx,html)")
     s.add_argument("-o", "--output", type=Path, default=Path("output"), help="output directory")
     s.add_argument("-n", "--account-name", default="", help="friendly account name for the report")
     s.add_argument("-w", "--workers", type=int, default=8, help="parallel API workers (default 8)")
@@ -69,6 +69,10 @@ def build_parser() -> argparse.ArgumentParser:
                    help="handling banner on every report. Default: COMPANY CONFIDENTIAL (or <ORGANIZATION> "
                         "CONFIDENTIAL) in commercial and GovCloud; required in other partitions. Use 'CUI' when "
                         "the information is CUI - that is your call, not the partition's. 'none' turns it off")
+    s.add_argument("--jira-issues", type=Path, default=None,
+                   help="your Jira CSV export of CloudSitrep issues (search labels = cloudsitrep, Export CSV), so "
+                        "existing issues go to the Jira update file instead of being created again. "
+                        "Default: <output>/jira-issues.csv if it exists")
     s.add_argument("--organization", default=os.environ.get("CLOUDSITREP_ORGANIZATION", ""),
                    help='company or organization name for the banner: "ACME CORP CONFIDENTIAL"; with '
                         '--marking CUI it becomes the "Controlled by" line unless --cui-designation is set')
@@ -412,6 +416,8 @@ def main(argv: list[str] | None = None) -> int:
                                      "Action": ["organizations:ListAccounts"], "Resource": "*"})
         print(json.dumps(pol, indent=2))
         return 0
+    if getattr(args, "jira_issues", None):
+        os.environ["CLOUDSITREP_JIRA_ISSUES"] = str(args.jira_issues)
     return do_scan(args.profile, args.regions, args.services, args.format, args.output,
                    args.account_name, args.workers, args.fips, args.quiet, args.audit_log, args.zip,
                    args.boundary, args.accounts, args.org, args.role_name, args.marking, args.cui_designation,

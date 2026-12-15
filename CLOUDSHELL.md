@@ -44,6 +44,8 @@ Go to **Actions -> Download file**, paste that path (it contains spaces; copy ev
 
 | Folder | File(s) | Contains |
 |---|---|---|
+| `Report/` | `<name> - AWS Sitrep - <Mon YYYY>.html` | The whole sitrep as one HTML page with dashboards: double-click it after downloading; it opens offline in any browser |
+| `Report/` | `... - Fix Commands.txt` and `... Tickets/` | Ready-to-run fix commands (never run by CloudSitrep), and Jira / ServiceNow import files with a how-to for each |
 | `Report/` | `<name> - AWS Sitrep - <Mon YYYY>.xlsx` and `... CSV/` | The report: **Briefing**, Summary, **Operations Checks**, **Patch Dashboard**, **Patch Compliance**, **Missing Patches**, OS and Software summaries, then one sheet per resource type (EC2 with OS and installed software, Patch Details, Patch Baselines, Patch Schedules, Security Group Rules, ...) |
 | `Scan Errors/` | `... - Scan Errors.xlsx` | Only present if something could not be read |
 
@@ -51,6 +53,7 @@ Go to **Actions -> Download file**, paste that path (it contains spaces; copy ev
 
 - **Integrity:** every run first checks all bundle files against `SHA256SUMS` and stops (exit 5) if anything was altered. That catches accidents. To catch tampering, compare the zip's SHA-256 and the manifest digest from `./run.sh verify` with the values in the GitHub Release notes or your own record.
 - **Marking:** reports are marked COMPANY CONFIDENTIAL (`<your organization> CONFIDENTIAL` with `--organization`) in commercial and GovCloud. If the information is CUI, say so: `--marking CUI`, or yes to the menu's CUI question. Handle the download accordingly.
+- **Jira:** before a run, save your Jira export of CloudSitrep issues as `~/cloudsitrep-output/jira-issues.csv` (upload it with Actions -> Upload file, then `mv`), so existing issues are updated instead of created again.
 - **History:** `~/cloudsitrep-output/.cloudsitrep-history` keeps the last sitrep so the next one can show what changed and how long patches have been missing. Don't delete it between runs.
 - **Exit codes:** 0 complete, 3 partial (see Scan Errors), 4 failed, 2 usage error, 5 integrity check failed.
 - **Audit log:** each run appends a JSON record to `~/cloudsitrep-output/audit.log` (who, when, account, regions, FIPS mode, endpoints, output hashes). It's a local convenience. CloudTrail is the authoritative record.

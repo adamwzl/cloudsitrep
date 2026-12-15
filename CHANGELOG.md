@@ -4,6 +4,18 @@ All notable changes to CloudSitrep (named CloudCensus before 0.6.0). Dates are U
 
 Builds delivered between 0.1.0 and 0.2.0 still reported version 0.1.0; they are grouped here as 0.1.1.
 
+## [0.9.0] - 2026-12-15
+
+### Added
+- **HTML report with dashboards** (`-f html`, on by default): one self-contained file that opens offline in any browser. A dashboard (bottom line, KPI tiles with change since the last sitrep, Fix these 5 first, patch status, compliance by OS, schedule coverage, findings by category and severity, image age, compliance trend, top actions, changes), then every sheet of the workbook in the same sections and colours, with sorting, filtering, paging, +/- instance groups, the same cross-sheet links, search across every sheet, CSV download of any view, light/dark themes and a print layout. Marking banners stay fixed at the top and bottom.
+- **Jira import is now map-and-go**: a new-issues file and an updates file keyed on Issue Key, split using your Jira export of CloudSitrep issues (`jira-issues.csv` in the output folder, or `--jira-issues`). Updates keep the team's status and priority, fixed findings move to Done, returning findings reopen, nothing is duplicated. Columns are named after Jira fields; a how-to comes with the files.
+
+### Changed
+- Default output formats are now `xlsx,html` (menu: Enter for both).
+
+### Security
+- The HTML report has a Content-Security-Policy that blocks all loading, embeds AWS data as escaped JSON and renders it only as text (tested against markup and formula payloads).
+
 ## [0.8.1] - 2026-12-15
 
 ### Changed

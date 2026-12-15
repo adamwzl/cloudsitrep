@@ -12,7 +12,7 @@ from typing import Any
 
 from .runner import ScanResult
 
-FORMATS = ("xlsx", "csv", "json")
+FORMATS = ("xlsx", "html", "csv", "json")
 
 
 def _cell(v: Any) -> Any:
@@ -1376,9 +1376,24 @@ def write_all(res: ScanResult, out_dir: Path, formats: list[str], account_name: 
     enrich_findings(res, ops[0])       # finding IDs, first seen, due dates, fix commands
     inv = split_inventory(res)
     written = []
-    for fmt in formats:
+    xlsx_path = None
+    for fmt in sorted(formats, key=lambda f: f != "xlsx"):        # the HTML is built from the workbook
         if fmt == "xlsx":
-            written.append(write_xlsx(inv, _unique(out_dir / f"{base}.xlsx"), account_name, ops))
+            xlsx_path = write_xlsx(inv, _unique(out_dir / f"{base}.xlsx"), account_name, ops)
+            written.append(xlsx_path)
+        elif fmt == "html":
+            from .htmlreport import write_html
+            src, tmp = xlsx_path, None
+            if src is None:
+                import tempfile
+                tmp = Path(tempfile.mkdtemp(prefix=".cloudsitrep-html-", dir=out_dir))
+                src = write_xlsx(inv, tmp / "report.xlsx", account_name, ops)
+            try:
+                written.append(write_html(inv, _unique(out_dir / f"{base}.html"), account_name, ops, src))
+            finally:
+                if tmp is not None:
+                    import shutil
+                    shutil.rmtree(tmp, ignore_errors=True)
         elif fmt == "csv":
             written.append(write_csv(inv, _unique(out_dir / f"{base} CSV"), ops))
         elif fmt == "json":

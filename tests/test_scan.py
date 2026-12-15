@@ -1686,8 +1686,10 @@ def test_finding_ids_due_dates_fix_commands_and_tickets(tmp_path):
     assert row["due_date"] == kev_row["Due"].split(" ")[0] + " 23:59:59"
     assert (tdir / "ServiceNow - transform script (onBefore).js").read_text().count("ignore = true") == 2
     assert "Auto Map Matching Fields" in (tdir / "ServiceNow - how to import.txt").read_text()
-    jira = list(_csv.reader(open(next(tdir.glob("*Jira*.csv")), encoding="utf-8")))
+    jira = list(_csv.reader(open(next(tdir.glob("*Jira 1 - new issues.csv")), encoding="utf-8")))
+    assert jira[0] == ["Summary", "Issue Type", "Priority", "Due Date", "Labels", "Labels", "Labels", "Description"]
     assert any(kev_row["Finding ID"] in r for r in jira[1:])
+    assert "No Jira export found" in (tdir / "Jira - how to import.txt").read_text()
     assert all(not str(v).startswith("=") for r in snow for v in r.values())
 
 
@@ -1741,3 +1743,88 @@ def test_servicenow_settings_and_resolved_rows(tmp_path, monkeypatch):
     assert done and all(r["state"] == "6" and r["close_code"] == "Resolved by change" and r["close_notes"]
                         for r in done)
     assert all(r["assignment_group"] == "Cloud Ops" for r in rows if r["cloudsitrep_status"] == "Open")
+
+
+
+def test_jira_updates_existing_issues_from_export(tmp_path, monkeypatch):
+    """With the team's Jira export, known findings become updates keyed on Issue Key (keeping the
+    team's status), fixed ones are moved to Done, and only genuinely new findings are created."""
+    import csv as _csv
+    from cloudsitrep.history import apply_history
+    from cloudsitrep.opschecks import run_ops_checks
+    from cloudsitrep.output import write_all
+    from cloudsitrep.tickets import enrich_findings
+    hist = tmp_path / "hist"
+    first = _ops_res(extra_finding=True)
+    apply_history(first, hist)
+    write_all(first, tmp_path / "a", ["xlsx"], "T")
+    f1 = run_ops_checks(first)[0]
+    enrich_findings(first, f1)
+    # the team imported them; i-2's issue was moved to In Progress. Jira export puts labels in columns.
+    export = tmp_path / "out" / "jira-issues.csv"
+    export.parent.mkdir()
+    with open(export, "w", newline="", encoding="utf-8") as fh:
+        w = _csv.writer(fh)
+        w.writerow(["Summary", "Issue key", "Issue id", "Status", "Priority", "Labels", "Labels"])
+        for n, f in enumerate(f1, 1):
+            w.writerow([f.check, f"OPS-{n}", 1000 + n, "In Progress" if f.resource == "i-2" else "To Do", "High",
+                        "cloudsitrep", f.finding_id])
+    keys = {f.finding_id: f"OPS-{n}" for n, f in enumerate(f1, 1)}
+    # next run: i-2 is gone (terminated), i-1 still has its findings
+    second = _ops_res(day_offset=3)
+    apply_history(second, hist)
+    monkeypatch.setenv("CLOUDSITREP_JIRA_ISSUES", str(export))
+    out = write_all(second, tmp_path / "b", ["xlsx"], "T")
+    tdir = next(p for p in out if p.name.endswith("Tickets"))
+    new = list(_csv.reader(open(next(tdir.glob("*Jira 1 - new issues.csv")), encoding="utf-8")))
+    upd = list(_csv.DictReader(open(next(tdir.glob("*Jira 2 - updates.csv")), encoding="utf-8")))
+    assert len(new) == 1                                                   # header only: nothing duplicated
+    assert upd and all(r["Issue Key"] in keys.values() for r in upd)
+    i2 = [f for f in f1 if f.resource == "i-2"]
+    done = {r["Issue Key"]: r for r in upd if r["Status"] == "Done"}
+    assert {keys[f.finding_id] for f in i2} <= set(done) and all(r["Resolution"] == "Done" for r in done.values())
+    still = [r for r in upd if r["Status"] != "Done"]
+    assert still and all(r["Status"] == "To Do" and r["Priority"] == "High" for r in still)
+    assert "Matched against your Jira export" in (tdir / "Jira - how to import.txt").read_text()
+
+
+def test_html_report_is_complete_offline_and_safe(tmp_path):
+    """The HTML holds every sheet of the workbook, loads nothing from outside, and shows hostile AWS
+    data (tags with markup or formulas) as text only."""
+    import re as _re
+    from openpyxl import load_workbook as _lw
+    from cloudsitrep.output import write_all
+    res = _ops_res(extra_finding=True)
+    evil = '</script><script>alert(1)</script><img src=x onerror=alert(2)>'
+    res.rows["ec2_instances"][0]["Name"] = evil
+    res.rows["ec2_instances"][1]["Name"] = '=HYPERLINK("http://evil.example","x")'
+    res.marking = "COMPANY CONFIDENTIAL"
+    out = write_all(res, tmp_path, ["xlsx", "html"], "T")
+    page = next(p for p in out if p.suffix == ".html").read_text(encoding="utf-8")
+    assert "Content-Security-Policy" in page and "default-src 'none'" in page
+    assert not _re.search(r'(src|href)\s*=\s*"(https?:)?//', page)          # nothing external
+    assert "<script>alert" not in page and "<img src=x" not in page        # markup never lands as HTML
+    data = page.split('<script id="sitrep-data" type="application/json">', 1)[1].split("</script>", 1)[0]
+    assert "<" not in data and ">" not in data
+    import json as _json
+    doc = _json.loads(data)
+    names = [s["name"] for s in doc["sheets"]]
+    assert names == _lw(next(p for p in out if p.suffix == ".xlsx")).sheetnames   # every sheet, same order
+    ec2 = next(s for s in doc["sheets"] if s["name"] == "EC2 Instances")
+    flat = [c["v"] if isinstance(c, dict) else c for r in ec2["rows"] for c in r]
+    assert evil in flat                                                      # shown, as text
+    assert page.count("COMPANY CONFIDENTIAL") >= 2                           # top and bottom banners
+    assert "Fix these" in page and "Patch status" in page                    # dashboards
+    # links survive: Patch Compliance instance IDs point at EC2 Instances rows
+    pc = next(s for s in doc["sheets"] if s["name"] == "Patch Compliance")
+    ec2_i = names.index("EC2 Instances")
+    assert any(isinstance(c, dict) and c.get("l", [None])[0] == ec2_i for r in pc["rows"] for c in r)
+
+
+def test_html_without_xlsx_and_default_formats(tmp_path):
+    from cloudsitrep.cli import build_parser
+    from cloudsitrep.output import write_all
+    out = write_all(_ops_res(), tmp_path, ["html"], "T")
+    assert [p.suffix for p in out if p.is_file()][:1] == [".html"]
+    assert not list(tmp_path.glob(".cloudsitrep-html-*"))                    # temp workbook cleaned up
+    assert build_parser().parse_args(["scan"]).format == ["xlsx", "html"]

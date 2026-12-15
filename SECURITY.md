@@ -1,6 +1,6 @@
 # CloudSitrep security review
 
-Reviewed 2026-12-15 for v0.8.0 (CloudSitrep code, `run.sh`, the release pipeline, and every bundled third-party package).
+Reviewed 2026-12-15 for v0.9.0 (CloudSitrep code, `run.sh`, the release pipeline, and every bundled third-party package).
 
 ## What CloudSitrep can and cannot do
 
@@ -9,6 +9,7 @@ Reviewed 2026-12-15 for v0.8.0 (CloudSitrep code, `run.sh`, the release pipeline
 - **No outbound traffic except AWS APIs**, over TLS with certificate verification on (boto3's default; it's never turned off).
 - **No shell execution, `eval`, `exec` or pickle**, and no downloads or installs at runtime.
 - **Writes only** to the output folder (`~/cloudsitrep-output` by default). Every scan runs with `umask 077` and sets each output owner-only (files 600, folders 700), including `pip install` + `--no-zip` runs.
+- **HTML report is inert outside the browser and sealed inside it.** It loads nothing (Content-Security-Policy `default-src 'none'`, no external URLs, tested), and AWS data is embedded as JSON with `<`, `>` and `&` escaped and put on screen only with `textContent`, so a tag such as `</script><script>...` or `=HYPERLINK(...)` is displayed, never run (tested). Its CSV download prefixes formula characters with `'`, like the report CSVs.
 - **Shows fixes, never runs them.** Fix commands (`aws ssm send-command`, `aws ec2 modify-instance-metadata-options`, ...) are text in the report for an operator to review. CloudSitrep has no code path that executes them, and its read-only role couldn't.
 - **Signed, pinned releases.** Release bundles are signed with Sigstore in GitHub Actions. Every third-party action in the CI and release workflows is pinned by commit SHA (Dependabot proposes updates), so a moved tag can't change what runs with `id-token: write`.
 

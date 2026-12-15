@@ -126,10 +126,10 @@ case "${1:-}" in
   *)
     mkdir -p "$OUT_ROOT"
     if [ "$#" -eq 0 ]; then
-      set -- -f xlsx,csv            # default: everything, all enabled regions
+      set -- -f xlsx,html,csv           # default: everything, all enabled regions
     fi
     has_fmt=0; for a in "$@"; do case "$a" in -f|--format|--format=*) has_fmt=1;; esac; done
-    [ "$has_fmt" -eq 1 ] || set -- "$@" -f xlsx,csv
+    [ "$has_fmt" -eq 1 ] || set -- "$@" -f xlsx,html,csv
     rc=0
     cc scan -o "$OUT_ROOT" --audit-log "$OUT_ROOT/audit.log" "$@" || rc=$?
     exit "$rc" ;;

@@ -71,7 +71,8 @@ def run_menu() -> int:
         else:
             regions = ["us"]
 
-    fmts = _pick_many("Output formats:", [(f, f) for f in FORMATS], default_all=False) or ["xlsx"]
+    fmts = _pick_many("Output formats (Enter = xlsx + html):", [(f, f) for f in FORMATS], default_all=False) \
+        or ["xlsx", "html"]
     out = Path(_ask("Output directory", os.environ.get("CLOUDSITREP_OUTPUT", "output")))
     name = _ask("Friendly account name for the report (optional)", "")
     org = _ask("Company or organization name for the report banner - reports are marked "
