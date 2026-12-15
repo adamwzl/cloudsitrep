@@ -127,15 +127,15 @@ def _unique(path: Path) -> Path:
         n += 1
 
 
-# Extended properties as Excel itself writes them (replaces openpyxl's "Openpyxl x.y" stamp).
-_EXCEL_APP_XML = (
-    '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n'
-    '<Properties xmlns="http://schemas.openxmlformats.org/officeDocument/2006/extended-properties" '
-    'xmlns:vt="http://schemas.openxmlformats.org/officeDocument/2006/docPropsVTypes">'
-    "<Application>Microsoft Excel</Application><DocSecurity>0</DocSecurity><ScaleCrop>false</ScaleCrop>"
-    "<LinksUpToDate>false</LinksUpToDate><SharedDoc>false</SharedDoc>"
-    "<HyperlinksChanged>false</HyperlinksChanged><AppVersion>16.0300</AppVersion></Properties>"
-)
+def _app_xml() -> str:
+    """Extended properties naming the real producing application (never a false one)."""
+    from . import __version__
+    return ('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n'
+            '<Properties xmlns="http://schemas.openxmlformats.org/officeDocument/2006/extended-properties" '
+            'xmlns:vt="http://schemas.openxmlformats.org/officeDocument/2006/docPropsVTypes">'
+            f"<Application>CloudCensus {__version__}</Application><DocSecurity>0</DocSecurity>"
+            "<ScaleCrop>false</ScaleCrop><LinksUpToDate>false</LinksUpToDate><SharedDoc>false</SharedDoc>"
+            "<HyperlinksChanged>false</HyperlinksChanged></Properties>")
 
 
 def _rewrite_app_props(path: Path) -> None:
@@ -143,7 +143,7 @@ def _rewrite_app_props(path: Path) -> None:
     tmp = path.with_suffix(".tmp")
     with zipfile.ZipFile(path) as src, zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as dst:
         for item in src.infolist():
-            data = _EXCEL_APP_XML.encode() if item.filename == "docProps/app.xml" else src.read(item.filename)
+            data = _app_xml().encode() if item.filename == "docProps/app.xml" else src.read(item.filename)
             dst.writestr(item, data)
     tmp.replace(path)
 
@@ -287,6 +287,11 @@ def write_xlsx(res: ScanResult, path: Path, account_name: str = "") -> Path:
             if row[1].value:
                 for cell in row:
                     cell.fill = warn
+        from .osinfo import support_table_as_of
+        sh.append(())
+        sh.append((f"End-of-support dates as of {support_table_as_of()}, from vendor lifecycle pages "
+                   "(cloudcensus/data/os_support.csv, one source per row). Versions not listed are not flagged.",))
+        sh.cell(row=sh.max_row, column=1).font = Font(italic=True, color="666666")
         if os_link_row:
             cell = ws.cell(row=os_link_row, column=2)
             internal_link(cell, "OS Summary")
@@ -409,11 +414,29 @@ def _save_workbook(wb, res: ScanResult, path: Path, title: str, neutralise: bool
     props.lastModifiedBy = author
     props.title = title
     props.created = props.modified = res.started.astimezone(timezone.utc).replace(tzinfo=None)
+    _provenance(wb, res)
     if neutralise:
         _neutralise_formulas(wb)
     wb.save(path)
     _rewrite_app_props(path)
     return path
+
+
+def _provenance(wb, res: ScanResult) -> None:
+    """Custom document properties an assessor can check (File > Info > Properties > Custom)."""
+    from openpyxl.packaging.custom import StringProperty
+    from . import __version__
+    from .audit import build_manifest_digest
+    from .runner import scan_status
+    values = {"CloudCensus version": __version__,
+              "Build manifest SHA-256": build_manifest_digest() or "(not run from a verified bundle)",
+              "Scan status": scan_status(res),
+              "Scanned by": res.arn,
+              "Scan started (UTC)": res.started.strftime("%Y-%m-%d %H:%M:%S")}
+    existing = {p.name for p in wb.custom_doc_props.props}
+    for name, value in values.items():
+        if name not in existing:
+            wb.custom_doc_props.append(StringProperty(name=name, value=str(value)))
 
 
 def errors_title(res: ScanResult, account_name: str = "") -> str:

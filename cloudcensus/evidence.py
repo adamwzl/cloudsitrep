@@ -37,7 +37,6 @@ CONTROLS = {
     "SC-7": "Boundary Protection",
     "SC-8": "Transmission Confidentiality and Integrity",
     "SC-12": "Cryptographic Key Establishment and Management",
-    "SC-13": "Cryptographic Protection",
     "SC-17": "Public Key Infrastructure Certificates",
     "SC-28": "Protection of Information at Rest",
     "SI-2": "Flaw Remediation",
@@ -52,9 +51,9 @@ CONTROL_SOURCES = {
     "CP-9": ["rds_instances", "rds_clusters"], "IA-2(1)": ["iam_account_settings", "iam_users"],
     "IA-2(2)": ["iam_users"], "IA-5": ["iam_users"], "IA-5(1)": ["iam_account_settings"],
     "SA-22": ["ec2_instances"],
-    "SC-7": ["security_group_rules", "rds_instances", "s3_buckets", "opensearch_domains", "eks_clusters"],
+    "SC-7": ["security_group_rules", "rds_instances", "s3_buckets", "opensearch_domains", "eks_clusters",
+             "lambda_functions"],
     "SC-8": ["load_balancers", "opensearch_domains"], "SC-12": ["kms_keys"],
-    "SC-13": ["opensearch_domains"],
     "SC-17": ["acm_certificates"],
     "SC-28": ["ebs_volumes", "ebs_snapshots", "rds_instances", "rds_clusters", "s3_buckets",
               "opensearch_domains", "eks_clusters"],
@@ -122,9 +121,16 @@ def run_checks(res: ScanResult) -> tuple[list[Finding], dict[str, int]]:
         count(ctl, len(users))
     for u in users:
         name = u.get("UserName")
+        if _truthy(u.get("Privileged")):
+            count("IA-2(1)", 1)
         if _truthy(u.get("ConsoleAccess")) and u.get("MFAEnabled") is False:
-            add("IA-2(2)", "High", "IAM User", name, "global", "Console password enabled without MFA",
-                "Require MFA for all console users (IAM policy condition aws:MultiFactorAuthPresent).")
+            if _truthy(u.get("Privileged")):
+                add("IA-2(1)", "High", "IAM User", name, "global",
+                    f"Privileged user ({u.get('PrivilegedVia')}) has a console password without MFA",
+                    "Require MFA now; consider moving admins to IAM Identity Center or roles.")
+            else:
+                add("IA-2(2)", "High", "IAM User", name, "global", "Console password enabled without MFA",
+                    "Require MFA for all console users (IAM policy condition aws:MultiFactorAuthPresent).")
         age = u.get("OldestActiveKeyAgeDays")
         if isinstance(age, int) and age > KEY_AGE_DAYS:
             add("IA-5", "Moderate", "IAM User", name, "global",
@@ -221,7 +227,7 @@ def run_checks(res: ScanResult) -> tuple[list[Finding], dict[str, int]]:
             add("CM-6", "Moderate", "EC2 Instance", i.get("InstanceId"), i.get("Region"),
                 "IMDSv2 is not required (IMDSv1 allowed)", "Set HttpTokens=required on the instance.")
         sup = i.get("OSSupport") or ""
-        if sup and not sup.startswith("Extended support ends"):
+        if sup and not sup.startswith("Support ends"):
             add("SA-22", "High", "EC2 Instance", i.get("InstanceId"), i.get("Region"),
                 f"{i.get('OS')} - {sup}",
                 "Upgrade or replace the OS; if not possible, document the risk and compensating controls.")
@@ -282,9 +288,10 @@ def run_checks(res: ScanResult) -> tuple[list[Finding], dict[str, int]]:
                 "Database is publicly accessible", "Set PubliclyAccessible=false.")
     for b in R.get("s3_buckets", []):
         count("SC-7", 1)
-        if b.get("PolicyIsPublic") is True:
+        if b.get("PolicyIsPublic") is True or b.get("AclPublic") is True:
+            via = "policy" if b.get("PolicyIsPublic") is True else "ACL"
             add("SC-7", "High", "S3 Bucket", b.get("Bucket"), b.get("BucketRegion"),
-                "Bucket policy makes the bucket public", "Remove public access unless explicitly authorized.")
+                f"Bucket {via} makes the bucket public", "Remove public access unless explicitly authorized.")
         elif b.get("PublicAccessBlock") not in ("all blocked",):
             add("SC-7", "Low", "S3 Bucket", b.get("Bucket"), b.get("BucketRegion"),
                 f"S3 Block Public Access not fully enabled ({b.get('PublicAccessBlock')})",
@@ -294,6 +301,12 @@ def run_checks(res: ScanResult) -> tuple[list[Finding], dict[str, int]]:
         if o.get("VpcId") == "(public)":
             add("SC-7", "Moderate", "OpenSearch Domain", o.get("DomainName"), o.get("Region"),
                 "Domain has a public endpoint (not in a VPC)", "Deploy the domain inside a VPC.")
+    for fn in R.get("lambda_functions", []):
+        count("SC-7", 1)
+        if "NONE" in str(fn.get("FunctionUrlAuth", "")).split(", "):
+            add("SC-7", "Moderate", "Lambda Function", fn.get("FunctionName"), fn.get("Region"),
+                "Function URL with AuthType NONE is reachable by anyone on the internet",
+                "Use AuthType AWS_IAM, or front it with API Gateway/CloudFront and authentication.")
     for e in R.get("eks_clusters", []):
         count("SC-7", 1)
         if _truthy(e.get("PublicEndpoint")) and "0.0.0.0/0" in str(e.get("PublicAccessCidrs")):
@@ -303,13 +316,13 @@ def run_checks(res: ScanResult) -> tuple[list[Finding], dict[str, int]]:
     # ---- Cryptography -----------------------------------------------------------------------------
     for lb in R.get("load_balancers", []):
         count("SC-8", 1)
-        protos = str(lb.get("Listeners", ""))
-        if lb.get("Scheme") == "internet-facing" and "HTTP:" in protos.replace("HTTPS:", ""):
+        plain = str(lb.get("HTTPWithoutRedirect") or "")
+        if lb.get("Scheme") == "internet-facing" and plain and not plain.startswith("<"):
             add("SC-8", "Moderate", "Load Balancer", lb.get("Name"), lb.get("Region"),
-                "Internet-facing listener accepts plain HTTP", "Redirect HTTP to HTTPS or remove the listener.")
+                f"Internet-facing HTTP listener on port {plain} serves plain text (no redirect to HTTPS)",
+                "Redirect HTTP to HTTPS or remove the listener.")
     for o in R.get("opensearch_domains", []):
         count("SC-8", 1)
-        count("SC-13", 1)
         if not _truthy(o.get("EnforceHTTPS")):
             add("SC-8", "Moderate", "OpenSearch Domain", o.get("DomainName"), o.get("Region"),
                 "HTTPS is not enforced", "Enable EnforceHTTPS.")
@@ -318,7 +331,7 @@ def run_checks(res: ScanResult) -> tuple[list[Finding], dict[str, int]]:
                 "Node-to-node encryption is off", "Enable node-to-node encryption.")
         tls = str(o.get("TLSPolicy") or "")
         if tls and "TLS-1-2" not in tls:
-            add("SC-13", "Moderate", "OpenSearch Domain", o.get("DomainName"), o.get("Region"),
+            add("SC-8", "Moderate", "OpenSearch Domain", o.get("DomainName"), o.get("Region"),
                 f"TLS policy {tls} allows TLS versions below 1.2",
                 "Use Policy-Min-TLS-1-2-2019-07 or Policy-Min-TLS-1-2-PFS-2023-10.")
     for k in R.get("kms_keys", []):

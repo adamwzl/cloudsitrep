@@ -21,19 +21,45 @@ WINDOWS_BUILDS = {
     "10.0.14393": "2016", "10.0.17763": "2019", "10.0.20348": "2022", "10.0.26100": "2025",
 }
 
-# Releases past the end of their vendor's standard/extended support.
-END_OF_SUPPORT = {
-    "Windows Server 2003": "End of support", "Windows Server 2008": "End of support",
-    "Windows Server 2008 R2": "End of support", "Windows Server 2012": "End of support",
-    "Windows Server 2012 R2": "End of support",
-    "Windows Server 2016": "Extended support ends 2027-01-12",
-    "RHEL 5": "End of support", "RHEL 6": "End of maintenance (ELS only)",
-    "RHEL 7": "End of maintenance (ELS only)",
-    "CentOS 6": "End of life", "CentOS 7": "End of life", "CentOS 8": "End of life",
-    "Amazon Linux 1": "End of support",
-    "Ubuntu 14.04": "End of standard support", "Ubuntu 16.04": "End of standard support",
-    "Ubuntu 18.04": "End of standard support", "Ubuntu 20.04": "End of standard support",
-}
+# End-of-support dates live in a dated reference file with a source per row
+# (cloudcensus/data/os_support.csv), never hard-coded. Point CLOUDCENSUS_OS_SUPPORT_CSV at your
+# own copy to update it without a new release. Versions not listed get no flag.
+WARN_DAYS = 365   # flag releases whose support ends within this many days
+
+
+def load_support_table(path: str | None = None) -> list[dict]:
+    import csv
+    import os
+    from pathlib import Path
+    src = path or os.environ.get("CLOUDCENSUS_OS_SUPPORT_CSV") or str(Path(__file__).parent / "data" / "os_support.csv")
+    with open(src, newline="", encoding="utf-8") as fh:
+        return list(csv.DictReader(fh))
+
+
+def support_status(os_name: str, today=None, table: list[dict] | None = None) -> str:
+    """'' if supported/unknown; otherwise e.g. 'End of support (2026-06-30)' or 'Support ends 2027-01-12'."""
+    import datetime as dt
+    today = today or dt.date.today()
+    for row in table if table is not None else _TABLE:
+        if row["os"] == os_name:
+            ends = dt.date.fromisoformat(row["support_ends"])
+            if today > ends:
+                return f"{row['meaning']} ({row['support_ends']})"
+            if (ends - today).days <= WARN_DAYS:
+                return f"Support ends {row['support_ends']}"
+            return ""
+    return ""
+
+
+def support_table_as_of(table: list[dict] | None = None) -> str:
+    rows = table if table is not None else _TABLE
+    return max((r.get("checked", "") for r in rows), default="")
+
+
+try:
+    _TABLE = load_support_table()
+except OSError:   # missing/unreadable file: no flags rather than a crash
+    _TABLE = []
 
 _PATTERNS: list[tuple[re.Pattern, callable]] = [
     (re.compile(r"windows[\s_-]*server[\s_-]*(20\d\d)(?:[\s_-]*(r2))?"),
@@ -145,7 +171,7 @@ def classify(instance: dict, ssm: dict | None, ami: dict | None, ssm_note: str =
     return {
         "OS": name,
         "OSVersion": version,
-        "OSSupport": END_OF_SUPPORT.get(base, ""),
+        "OSSupport": support_status(base),
         "OSSource": source,
         "OSDetail": detail,
         "SSMAgent": agent,

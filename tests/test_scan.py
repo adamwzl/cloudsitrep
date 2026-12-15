@@ -251,7 +251,9 @@ def test_file_names_and_properties(tmp_path):
     assert p2[0].name.endswith(f"{month} (2).xlsx")
     with zipfile.ZipFile(p1[0]) as z:
         blob = (z.read("docProps/core.xml") + z.read("docProps/app.xml")).decode().lower()
-    assert "openpyxl" not in blob and "microsoft excel" in blob
+    assert "openpyxl" not in blob and "microsoft excel" not in blob and "cloudcensus" in blob
+    custom = {p.name: p.value for p in load_workbook(p1[0]).custom_doc_props.props}
+    assert custom["Scan status"] == "Complete" and custom["CloudCensus version"]
     wb = load_workbook(p1[0])
     assert wb.properties.creator == wb.properties.lastModifiedBy == res.arn.split("/")[-1]
 
@@ -850,3 +852,86 @@ def test_scan_timeout_reports_unfinished_tasks():
     slow = Collector("slow", "Slow", "core", "ec2", lambda ctx: _t.sleep(3) or [])
     res = run_scan(AwsContext(), [slow], [REGION], quiet=True, timeout_minutes=1 / 60)
     assert any(e["Code"] == "Timeout" and e["Severity"] == "error" for e in res.errors)
+
+
+def test_support_status_from_dated_table(tmp_path, monkeypatch):
+    import datetime as dt
+    from cloudcensus.osinfo import load_support_table, support_status
+    day = dt.date(2026, 12, 14)
+    assert support_status("Amazon Linux 2", day) == "End of support (2026-06-30)"
+    assert support_status("Windows Server 2016", day) == "Support ends 2027-01-12"
+    assert support_status("RHEL 7", day).startswith("End of maintenance (ELS available until 2028-06-30)")
+    assert support_status("RHEL 9", day) == ""                     # not listed -> no flag
+    assert all(r["source"].startswith("https://") and r["checked"] for r in load_support_table())
+    own = tmp_path / "eos.csv"
+    own.write_text("os,support_ends,meaning,source,checked\nRHEL 9,2026-01-01,End of test,https://x,2026-12-14\n")
+    assert support_status("RHEL 9", day, load_support_table(str(own))) == "End of test (2026-01-01)"
+
+
+def _res(rows):
+    from datetime import datetime, timezone
+    from cloudcensus.runner import ScanResult
+    return ScanResult(account="123456789012", partition="aws", arn="arn:aws:iam::123456789012:user/jdoe",
+                      regions=[REGION], started=datetime.now(timezone.utc), rows=rows)
+
+
+def test_privileged_users_detected_and_mapped_to_ia2_1():
+    from cloudcensus.collectors.iam import _privilege
+    from cloudcensus.evidence import run_checks
+    admin_doc = {"Statement": [{"Effect": "Allow", "Action": "*", "Resource": "*"}]}
+    details = {
+        "Policies": [{"Arn": "arn:aws:iam::1:policy/Custom", "PolicyVersionList": [
+            {"IsDefaultVersion": True, "Document": {"Statement": [{"Effect": "Allow", "NotAction": "iam:*", "Resource": "*"}]}}]}],
+        "GroupDetailList": [{"GroupName": "ops", "AttachedManagedPolicies": [
+            {"PolicyName": "AdministratorAccess", "PolicyArn": "arn:aws:iam::aws:policy/AdministratorAccess"}]}],
+        "UserDetailList": [
+            {"UserName": "viaGroup", "GroupList": ["ops"]},
+            {"UserName": "inline", "UserPolicyList": [{"PolicyName": "god", "PolicyDocument": admin_doc}]},
+            {"UserName": "custom", "AttachedManagedPolicies": [{"PolicyName": "Custom", "PolicyArn": "arn:aws:iam::1:policy/Custom"}]},
+            {"UserName": "reader", "AttachedManagedPolicies": [
+                {"PolicyName": "ReadOnlyAccess", "PolicyArn": "arn:aws:iam::aws:policy/ReadOnlyAccess"}]},
+        ]}
+    p = _privilege(details)
+    assert p["viaGroup"] == "AdministratorAccess via group ops"
+    assert p["inline"] == "god (inline)" and p["custom"] == "Custom" and p["reader"] == ""
+    users = [{"UserName": "admin", "Privileged": True, "PrivilegedVia": "AdministratorAccess",
+              "ConsoleAccess": True, "MFAEnabled": False},
+             {"UserName": "dev", "Privileged": False, "ConsoleAccess": True, "MFAEnabled": False}]
+    findings, checked = run_checks(_res({"iam_users": users}))
+    by_ctl = {f.control: f.resource for f in findings if f.resource in ("admin", "dev")}
+    assert by_ctl == {"IA-2(1)": "admin", "IA-2(2)": "dev"}
+
+
+def test_iiw_public_flags():
+    from cloudcensus.iiw import build_rows
+    rows = build_rows(_res({
+        "lambda_functions": [{"FunctionName": "open", "Region": REGION, "FunctionUrlAuth": "NONE"},
+                             {"FunctionName": "iam", "Region": REGION, "FunctionUrlAuth": "AWS_IAM"}],
+        "rds_instances": [{"DBInstanceIdentifier": "m1", "Region": REGION, "ClusterIdentifier": "c1",
+                           "PubliclyAccessible": True}],
+        "rds_clusters": [{"DBClusterIdentifier": "c1", "Region": REGION},
+                         {"DBClusterIdentifier": "c2", "Region": REGION}],
+        "s3_buckets": [{"Bucket": "acl", "AclPublic": True, "PolicyIsPublic": False},
+                       {"Bucket": "private", "AclPublic": False, "PolicyIsPublic": False}],
+    }))
+    pub = {r["Asset Type"] + ":" + str(r["UNIQUE ASSET IDENTIFIER"]).split(":")[-1]: r["Public"] for r in rows}
+    assert pub["AWS Lambda Function:open"] == "Yes" and pub["AWS Lambda Function:iam"] == "No"
+    assert [v for k, v in pub.items() if k.endswith(":c1")] == ["Yes"]
+    assert [v for k, v in pub.items() if k.endswith(":c2")] == ["No"]
+    assert pub["AWS S3 Bucket:acl"] == "Yes" and pub["AWS S3 Bucket:private"] == "No"
+
+
+def test_multi_region_trail_deduped_to_home_region():
+    from cloudcensus.registry import Collector
+    from cloudcensus.runner import run_scan as rs
+
+    def trails(ctx):
+        return [{"TrailARN": "arn:t/org", "HomeRegion": "us-west-2", "Name": "org"}]
+    col = Collector("cloudtrail_trails", "CloudTrail", "security", "cloudtrail", trails, dedupe="TrailARN")
+
+    class Aws:
+        account, partition, arn, fips, home_region = "1", "aws", "arn:aws:iam::1:user/x", False, "us-east-1"
+        def service_regions(self, service): return []
+        def client(self, *a, **k): return None
+    res = rs(Aws(), [col], ["us-east-1", "us-west-2", "us-east-2"], quiet=True)
+    assert [r["Region"] for r in res.rows["cloudtrail_trails"]] == ["us-west-2"]

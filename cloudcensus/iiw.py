@@ -173,10 +173,13 @@ def build_rows(res: ScanResult) -> list[dict]:
                "Comments": f"Multi-AZ: {r.get('MultiAZ')}; Encrypted: {r.get('StorageEncrypted')}",
                "Serial No. /Asset Tag": r.get("DBInstanceIdentifier"), "VLAN/Network ID": r.get("VpcId")}))
 
+    public_dbs = {d.get("ClusterIdentifier") for d in R.get("rds_instances", [])
+                  if d.get("ClusterIdentifier") and _yn(d.get("PubliclyAccessible")) == "Yes"}
     for r in R.get("rds_clusters", []):
         rows.append(_common(
             res, r,
-            **{"UNIQUE ASSET IDENTIFIER": r.get("DBClusterIdentifier"), "Public": "No",
+            **{"UNIQUE ASSET IDENTIFIER": r.get("DBClusterIdentifier"),
+               "Public": "Yes" if r.get("DBClusterIdentifier") in public_dbs else "No",
                "DNS Name or URL": r.get("Endpoint"), "Location": _location(res, r.get("Region", "")),
                "Asset Type": "AWS RDS Cluster", "Software/Database Vendor": _vendor(r.get("Engine")),
                "Software/Database Name & Version": f"{r.get('Engine', '')} {r.get('EngineVersion', '')}".strip(),
@@ -198,7 +201,8 @@ def build_rows(res: ScanResult) -> list[dict]:
     for r in R.get("lambda_functions", []):
         rows.append(_common(
             res, r,
-            **{"UNIQUE ASSET IDENTIFIER": r.get("_arn") or r.get("FunctionName"), "Public": "No",
+            **{"UNIQUE ASSET IDENTIFIER": r.get("_arn") or r.get("FunctionName"),
+               "Public": "Yes" if "NONE" in str(r.get("FunctionUrlAuth", "")).split(", ") else "No",
                "Location": _location(res, r.get("Region", "")), "Asset Type": "AWS Lambda Function",
                "Software/Database Vendor": "Amazon Web Services",
                "Software/Database Name & Version": f"AWS Lambda {r.get('Runtime', '')}".strip(),
@@ -233,7 +237,7 @@ def build_rows(res: ScanResult) -> list[dict]:
         rows.append(_common(
             res, r,
             **{"UNIQUE ASSET IDENTIFIER": f"arn:{res.partition}:s3:::{r.get('Bucket')}",
-               "Public": _yn(r.get("PolicyIsPublic") is True),
+               "Public": _yn(r.get("PolicyIsPublic") is True or r.get("AclPublic") is True),
                "DNS Name or URL": f"{r.get('Bucket')}.s3.{region}.amazonaws.com" if region else "",
                "Location": _location(res, region), "Asset Type": "AWS S3 Bucket",
                "Software/Database Vendor": "Amazon Web Services", "Software/Database Name & Version": "Amazon S3",

@@ -47,12 +47,49 @@ def _as_list(x):
     return x if isinstance(x, list) else [x] if x is not None else []
 
 
+# AWS-managed policies that grant administrative / privilege-escalation rights by name.
+PRIVILEGED_AWS_POLICIES = {"AdministratorAccess", "IAMFullAccess", "AWSOrganizationsFullAccess"}
+
+
 def _is_admin(doc) -> bool:
+    """Broad administrative grant: Allow on Resource '*' of Action '*', 'iam:*', or any
+    NotAction (allow-everything-except), which are equivalent to full admin in practice."""
     for st in _as_list(_doc(doc).get("Statement")):
-        if st.get("Effect") == "Allow" and "*" in _as_list(st.get("Action")) \
-                and "*" in _as_list(st.get("Resource")):
+        if st.get("Effect") != "Allow" or "*" not in _as_list(st.get("Resource", "*")):
+            continue
+        actions = [str(a).lower() for a in _as_list(st.get("Action"))]
+        if "*" in actions or "iam:*" in actions or st.get("NotAction") is not None:
             return True
     return False
+
+
+def _privilege(details: dict) -> dict:
+    """User name -> human-readable reasons the user is privileged ('' if not)."""
+    policy_docs = {}
+    for p in details["Policies"]:
+        default = next((v for v in p.get("PolicyVersionList", []) if v.get("IsDefaultVersion")), {})
+        policy_docs[p["Arn"]] = default.get("Document")
+
+    def managed_reasons(attached, via=""):
+        out = []
+        for a in attached:
+            name, arn = a.get("PolicyName", ""), a.get("PolicyArn", "")
+            if name in PRIVILEGED_AWS_POLICIES and ":aws:policy/" in arn or _is_admin(policy_docs.get(arn)):
+                out.append(f"{name}{via}")
+        return out
+
+    groups = {g["GroupName"]: g for g in details["GroupDetailList"]}
+    result = {}
+    for u in details["UserDetailList"]:
+        reasons = managed_reasons(u.get("AttachedManagedPolicies", []))
+        reasons += [f"{p['PolicyName']} (inline)" for p in u.get("UserPolicyList", []) if _is_admin(p.get("PolicyDocument"))]
+        for gname in u.get("GroupList", []):
+            g = groups.get(gname, {})
+            reasons += managed_reasons(g.get("AttachedManagedPolicies", []), f" via group {gname}")
+            reasons += [f"{p['PolicyName']} (inline, group {gname})" for p in g.get("GroupPolicyList", [])
+                        if _is_admin(p.get("PolicyDocument"))]
+        result[u["UserName"]] = ", ".join(reasons)
+    return result
 
 
 def _val(v):
@@ -69,6 +106,7 @@ def iam_users(ctx):
         ctx.note(error_code(exc), f"IAM credential report not readable - MFA, console and key data missing: {exc}")
     else:
         note = ""
+    privileged = _privilege(_auth_details(ctx))
     rows = []
     for u in _auth_details(ctx)["UserDetailList"]:
         r = report.get(u["UserName"], {})
@@ -86,6 +124,8 @@ def iam_users(ctx):
             "OldestActiveKeyAgeDays": max((a for a in key_ages if a is not None), default=""),
             "AccessKey1LastUsed": _val(r.get("access_key_1_last_used_date")),
             "AccessKey2LastUsed": _val(r.get("access_key_2_last_used_date")),
+            "Privileged": bool(privileged.get(u["UserName"])),
+            "PrivilegedVia": privileged.get(u["UserName"], ""),
             "Groups": join(u.get("GroupList", [])),
             "AttachedPolicies": join(p["PolicyName"] for p in u.get("AttachedManagedPolicies", [])),
             "InlinePolicies": join(p["PolicyName"] for p in u.get("UserPolicyList", [])),

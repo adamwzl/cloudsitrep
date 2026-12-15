@@ -88,11 +88,17 @@ def ebs_snapshots(ctx):
     return rows
 
 
-@collector("lambda_functions", "Lambda Functions", "stack", "lambda", actions=["lambda:ListFunctions"])
+@collector("lambda_functions", "Lambda Functions", "stack", "lambda",
+           actions=["lambda:ListFunctions", "lambda:ListFunctionUrlConfigs"])
 def lambda_functions(ctx):
+    lam = ctx.client("lambda")
     rows = []
-    for f in paginate(ctx.client("lambda"), "list_functions", "Functions"):
+    for f in paginate(lam, "list_functions", "Functions"):
         vpc = f.get("VpcConfig") or {}
+        urls = ctx.try_call(f"lambda:ListFunctionUrlConfigs {f['FunctionName']}",
+                            lambda: list(paginate(lam, "list_function_url_configs", "FunctionUrlConfigs",
+                                                  FunctionName=f["FunctionName"])), default=None)
+        url_auth = "<not readable>" if urls is None else ", ".join(sorted({u.get("AuthType", "") for u in urls}))
         rows.append({
             "FunctionName": f["FunctionName"],
             "Runtime": f.get("Runtime", f.get("PackageType")),
@@ -105,6 +111,7 @@ def lambda_functions(ctx):
             "Subnets": join(vpc.get("SubnetIds", [])),
             "KmsKeyArn": f.get("KMSKeyArn", ""),
             "TracingMode": (f.get("TracingConfig") or {}).get("Mode"),
+            "FunctionUrlAuth": url_auth,   # NONE = public URL, no authentication
             "LastModified": f.get("LastModified"),
             "Description": f.get("Description"),
             "_arn": f.get("FunctionArn", ""),

@@ -25,3 +25,6 @@ cloudcensus = "cloudcensus.cli:main"
 
 [tool.setuptools.packages.find]
 include = ["cloudcensus*"]
+
+[tool.setuptools.package-data]
+cloudcensus = ["data/*.csv"]

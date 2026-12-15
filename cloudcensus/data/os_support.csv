@@ -1,0 +1,16 @@
+os,support_ends,meaning,source,checked
+Windows Server 2008,2020-01-14,End of extended support (ESU ended 2023/2024),https://techcommunity.microsoft.com/t5/windows-server-news-and-best/windows-server-end-of-support-key-dates/ba-p/3074148,2026-12-14
+Windows Server 2008 R2,2020-01-14,End of extended support (ESU ended 2023/2024),https://techcommunity.microsoft.com/t5/windows-server-news-and-best/windows-server-end-of-support-key-dates/ba-p/3074148,2026-12-14
+Windows Server 2012,2023-10-10,End of extended support (ESU ended 2026-10-13),https://learn.microsoft.com/windows-server/get-started/extended-security-updates-overview,2026-12-14
+Windows Server 2012 R2,2023-10-10,End of extended support (ESU ended 2026-10-13),https://learn.microsoft.com/en-us/lifecycle/products/windows-server-2012-r2,2026-12-14
+Windows Server 2016,2027-01-12,End of extended support,https://learn.microsoft.com/en-us/lifecycle/end-of-support/end-of-support-2027,2026-12-14
+RHEL 6,2020-11-30,End of maintenance (ELS ended 2024-06-30),https://access.redhat.com/node/4038291,2026-12-14
+RHEL 7,2024-06-30,End of maintenance (ELS available until 2028-06-30),https://access.redhat.com/errata/RHBA-2023:4632,2026-12-14
+CentOS 7,2024-06-30,End of life,https://www.redhat.com/en/technologies/linux-platforms/enterprise-linux/rhel-7-end-of-maintenance,2026-12-14
+Amazon Linux 1,2023-12-31,End of life,https://aws.amazon.com/amazon-linux-ami/faqs/,2026-12-14
+Amazon Linux 2,2026-06-30,End of support,https://aws.amazon.com/blogs/aws/amazon-linux-2023-a-cloud-optimized-linux-distribution-with-long-term-support/,2026-12-14
+Ubuntu 14.04,2019-04-30,End of standard support (Ubuntu Pro extends),https://ubuntu.com/about/release-cycle,2026-12-14
+Ubuntu 16.04,2021-04-30,End of standard support (Ubuntu Pro extends),https://ubuntu.com/about/release-cycle,2026-12-14
+Ubuntu 18.04,2023-05-31,End of standard support (Ubuntu Pro extends),https://ubuntu.com/about/release-cycle,2026-12-14
+Ubuntu 20.04,2025-05-31,End of standard support (Ubuntu Pro extends),https://ubuntu.com/about/release-cycle,2026-12-14
+Ubuntu 22.04,2027-05-31,End of standard support,https://ubuntu.com/about/release-cycle,2026-12-14
