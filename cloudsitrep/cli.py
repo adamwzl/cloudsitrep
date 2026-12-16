@@ -74,15 +74,15 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--role-name", default=os.environ.get("CLOUDSITREP_ROLE_NAME", "CloudSitrepReadOnly"),
                    help="read-only role to assume in each account (default CloudSitrepReadOnly)")
     s.add_argument("--marking", default=None,
-                   help="handling banner on every report. Default: COMPANY CONFIDENTIAL (or <ORGANIZATION> "
-                        "CONFIDENTIAL) in commercial and GovCloud; required in other partitions. Use 'CUI' when "
+                   help="handling banner on every report. Default: FOR INTERNAL USE ONLY in commercial, "
+                        "COMPANY CONFIDENTIAL (or <ORGANIZATION> CONFIDENTIAL) in GovCloud; required in other partitions. Use 'CUI' when "
                         "the information is CUI - that is your call, not the partition's. 'none' turns it off")
     s.add_argument("--jira-issues", type=Path, default=None,
                    help="your Jira CSV export of CloudSitrep issues (search labels = cloudsitrep, Export CSV), so "
                         "existing issues go to the Jira update file instead of being created again. "
                         "Default: <output>/jira-issues.csv if it exists")
     s.add_argument("--organization", default=os.environ.get("CLOUDSITREP_ORGANIZATION", ""),
-                   help='company or organization name for the banner: "ACME CORP CONFIDENTIAL"; with '
+                   help='company or organization name for the GovCloud banner: "ACME CORP CONFIDENTIAL"; with '
                         '--marking CUI it becomes the "Controlled by" line unless --cui-designation is set')
     s.add_argument("--cui-designation", default=os.environ.get("CLOUDSITREP_CUI_DESIGNATION", ""),
                    help='CUI designation indicator printed under the banner, e.g. '

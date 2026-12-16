@@ -46,6 +46,7 @@ def menu_env(tmp_path, monkeypatch):
     monkeypatch.setenv("AWS_CONFIG_FILE", str(tmp_path / "no-config"))
     monkeypatch.setenv("AWS_SHARED_CREDENTIALS_FILE", str(tmp_path / "no-credentials"))
     monkeypatch.setenv("CLOUDSITREP_OUTPUT_ROOT", str(tmp_path / "root"))
+    monkeypatch.setenv("AWS_EC2_METADATA_DISABLED", "true")     # no credentials: fail at once, not after IMDS retries
     return tmp_path / "root"
 
 
@@ -369,8 +370,8 @@ def test_region_shortcut_govcloud(monkeypatch):
 @mock_aws
 def test_menu_us_regions(tmp_path, monkeypatch, capsys, menu_env):
     # 4 = custom; groups=1 (core), no per-type pick, regions choice 1 (US), format 1 (xlsx), folder, name,
-    # organization, CUI? (n), FIPS=n, start? (Enter = yes)
-    answers = iter(["4", "1", "n", "1", "1", str(tmp_path), "TestSystem", "Acme Corp", "n", "n", ""])
+    # classification (commercial: 1 = FOR INTERNAL USE ONLY), FIPS=n, start? (Enter = yes)
+    answers = iter(["4", "1", "n", "1", "1", str(tmp_path), "TestSystem", "1", "n", ""])
     monkeypatch.setattr("builtins.input", lambda *_: next(answers))
     import cloudsitrep.cli as cli
     seen = {}
@@ -384,8 +385,8 @@ def test_menu_us_regions(tmp_path, monkeypatch, capsys, menu_env):
     with zipfile.ZipFile(zpath) as z:
         z.extractall(tmp_path / "x")
     wb = load_workbook(next((tmp_path / "x").rglob("*Situation Report*.xlsx")))
-    assert wb["Summary"]["A1"].value == "ACME CORP CONFIDENTIAL"
-    assert wb["Summary"].oddFooter.center.text == "ACME CORP CONFIDENTIAL"
+    assert wb["Summary"]["A1"].value == "FOR INTERNAL USE ONLY"
+    assert wb["Summary"].oddFooter.center.text == "FOR INTERNAL USE ONLY"
 
 
 @mock_aws
@@ -1091,15 +1092,16 @@ def test_marking_neutral_default_cui_opt_in(monkeypatch):
     from cloudsitrep.marking import MarkingRequired, handling_note, resolve
     monkeypatch.delenv("CLOUDSITREP_MARKING", raising=False)
     monkeypatch.delenv("CLOUDSITREP_ORGANIZATION", raising=False)
-    assert resolve("aws", organization="Acme Corp\n") == "ACME CORP CONFIDENTIAL"
-    # the partition never decides CUI: GovCloud gets the same neutral banner as commercial
+    assert resolve("aws", organization="Acme Corp\n") == "FOR INTERNAL USE ONLY"   # no organization on it
+    # the partition never decides CUI: GovCloud gets the neutral company banner
     assert resolve("aws-us-gov", organization="Acme Corp") == "ACME CORP CONFIDENTIAL"
     assert resolve("aws-us-gov") == "COMPANY CONFIDENTIAL"
     assert resolve("aws-us-gov", "cui", organization="Acme Corp") == "CUI"   # opt-in; never renamed
     assert resolve("aws", "CUI") == "CUI"                                     # a federal system in commercial
     assert resolve("aws", "proprietary", organization="Acme") == "PROPRIETARY"  # --marking still wins
     assert handling_note("ACME CORP CONFIDENTIAL").startswith("Internal use only")
-    assert resolve("aws") == "COMPANY CONFIDENTIAL"           # never the bare classification word
+    assert resolve("aws") == "FOR INTERNAL USE ONLY" and resolve("aws-cn") == "COMPANY CONFIDENTIAL"
+    assert handling_note("FOR INTERNAL USE ONLY").startswith("For internal use only")
     from cloudsitrep.marking import cui_hint
     assert "--marking CUI" in cui_hint("aws-us-gov", "COMPANY CONFIDENTIAL") and not cui_hint("aws-us-gov", "CUI")
     assert resolve("aws", "proprietary") == "PROPRIETARY" and resolve("aws-us-gov", "none") == ""
@@ -1207,7 +1209,7 @@ def test_multi_account_sitrep(tmp_path, capsys):
     doc = json.loads(Path(next(o for o in out if o.endswith(".json"))).read_text())
     accounts = {r["Account"] for r in doc["resources"]["vpcs"]}
     assert accounts == {"123456789012", "111111111111"} and rc in (0, 3)
-    assert doc["marking"] == "COMPANY CONFIDENTIAL"
+    assert doc["marking"] == "FOR INTERNAL USE ONLY"
 
 
 def test_generic_partition_home_region():
@@ -1417,8 +1419,8 @@ def test_patch_compliance_matches_aws_states():
 
 @mock_aws
 def test_menu_cui_opt_in(tmp_path, monkeypatch, menu_env):
-    """Saying yes to the menu's CUI question marks the report CUI, in any partition."""
-    answers = iter(["4", "1", "n", "1", "1", str(tmp_path), "TestSystem", "Acme Corp", "y", "n", ""])
+    """Choosing CUI in the menu's classification question marks the report CUI."""
+    answers = iter(["4", "1", "n", "1", "1", str(tmp_path), "TestSystem", "2", "Acme Corp", "n", ""])
     monkeypatch.setattr("builtins.input", lambda *_: next(answers))
     import cloudsitrep.cli as cli
     real = cli.run_scan
@@ -2759,7 +2761,7 @@ def test_menu_presets_remember_answers_and_repeat(tmp_path, monkeypatch, capsys,
     import cloudsitrep.cli as cli
     calls = []
     monkeypatch.setattr(cli, "do_scan", lambda *a, **k: calls.append((a, k)) or 0)
-    answers = iter(["2", "1", "Prod", "Acme Corp", "n", "n", ""])
+    answers = iter(["2", "1", "Prod", "2", "Acme Corp", "n", ""])
     monkeypatch.setattr("builtins.input", lambda *_: next(answers))
     assert main(["menu"]) == 0
     (profile, regions, services, formats, out), kw = calls[0]
@@ -2767,10 +2769,11 @@ def test_menu_presets_remember_answers_and_repeat(tmp_path, monkeypatch, capsys,
     assert kw["account_name"] == "Prod" and kw["organization"] == "Acme Corp" and kw["fips"] is False
     assert out == menu_env                                  # one default folder, whichever way it starts
     printed = capsys.readouterr().out
-    assert "./run.sh -s core,ssm,patching -r us -f xlsx,html -n Prod --organization 'Acme Corp' --no-fips" in printed \
+    assert "./run.sh -s core,ssm,patching -r us -f xlsx,html -n Prod --organization 'Acme Corp' --marking CUI --no-fips" in printed \
         or os.name == "nt"
     saved = json.loads((menu_env / ".cloudsitrep-menu.json").read_text())
-    assert saved["services"] == ["core", "ssm", "patching"]
+    assert saved["services"] == ["core", "ssm", "patching"] and saved["classification"] == "cui" and "cui" not in saved
+    assert kw["marking"] == "CUI"
     assert POSIX_MODES is False or oct((menu_env / ".cloudsitrep-menu.json").stat().st_mode)[-3:] == "600"
     # repeat: Enter (default = 3, repeat last scan), Enter (start)
     prompts = []
@@ -2785,8 +2788,8 @@ def test_menu_validates_and_cancels_cleanly(tmp_path, monkeypatch, capsys, menu_
     import cloudsitrep.cli as cli
     monkeypatch.setattr(cli, "do_scan", lambda *a, **k: 0)
     # custom; groups "9,x" (invalid) then "1-2"; no types; regions 3 with a bad name, then a good one;
-    # formats default; folder default; name, org blank; CUI y; FIPS n; answer "n" at Start -> nothing runs
-    answers = iter(["4", "9,x", "1-2", "n", "3", "us-east-1,us-moon-1", "us-east-1", "", "", "", "", "y", "n", "n"])
+    # formats default; folder default; name blank; classification 2 (CUI), org blank; FIPS n; answer "n" at Start -> nothing runs
+    answers = iter(["4", "9,x", "1-2", "n", "3", "us-east-1,us-moon-1", "us-east-1", "", "", "", "2", "", "n", "n"])
     monkeypatch.setattr("builtins.input", lambda *_: next(answers))
     assert main(["menu"]) == 1
     out = capsys.readouterr().out
@@ -3046,7 +3049,7 @@ def test_export_from_saved_scan_data(tmp_path, capsys):
     assert path.parent == (out / "exports").resolve() and path.suffix == ".xlsx" and "stopped" in path.name
     top, rows = _export_rows(path)
     assert [r["Name"] for r in rows] == ["web-stop"]
-    assert top[0][0] == "COMPANY CONFIDENTIAL" and top[2][0].startswith("Account: ") and "Rows:" not in top[2][0]
+    assert top[0][0] == "FOR INTERNAL USE ONLY" and top[2][0].startswith("Account: ") and "Rows:" not in top[2][0]
     wb = load_workbook(path)
     assert wb.sheetnames == ["EC2 Instances"] and wb["EC2 Instances"].auto_filter.ref
     if POSIX_MODES:
@@ -3057,7 +3060,7 @@ def test_export_from_saved_scan_data(tmp_path, capsys):
     folder = Path(capsys.readouterr().out.strip().splitlines()[-1])
     text = (folder / "EC2 Instances.csv").read_text(encoding="utf-8").splitlines()
     assert text == ["Name,State", "web-run,running"]
-    assert (folder / "_COMPANY CONFIDENTIAL - READ FIRST.txt").exists()
+    assert (folder / "_FOR INTERNAL USE ONLY - READ FIRST.txt").exists()
 
 
 @mock_aws
@@ -3152,8 +3155,8 @@ def test_menu_export_scan_now(tmp_path, monkeypatch, menu_env):
     import cloudsitrep.cli as cli
     calls = []
     monkeypatch.setattr(cli, "do_scan", lambda *a, **k: calls.append((a, k)) or 0)
-    # sheet EC2 Instances; regions 1 (US); name, org, CUI n, FIPS n; start
-    answers = iter(["6", _sheet_no("ec2_instances"), "1", "Prod", "", "n", "n", ""])
+    # sheet EC2 Instances; regions 1 (US); name, classification 1 (no credentials: all three offered), FIPS n; start
+    answers = iter(["6", _sheet_no("ec2_instances"), "1", "Prod", "1", "n", ""])
     monkeypatch.setattr("builtins.input", lambda *_: next(answers))
     assert main(["menu"]) == 0
     (profile, regions, services, formats, out, name), kw = calls[0]
@@ -3221,7 +3224,7 @@ def test_menu_back_steps_and_returns_to_main_menu(monkeypatch, capsys, menu_env)
     assert "b at any question = go back" in capsys.readouterr().out
     # back from regions, change the groups, and carry on to a scan; 'back' also works, and b at the
     # main menu itself is harmless
-    answers = iter(["b", "4", "1", "n", "back", "b", "1,2", "n", "1", "", "", "", "", "n", "n", ""])
+    answers = iter(["b", "4", "1", "n", "back", "b", "1,2", "n", "1", "", "", "", "", "n", ""])
     assert main(["menu"]) == 0
     assert calls[0][0][2] == ["core", "ssm"] and calls[0][0][1] == ["us"]
 
@@ -3252,7 +3255,7 @@ def test_menu_export_lists_every_sheet_and_marks_those_not_in_last_scan(monkeypa
     import cloudsitrep.cli as cli
     calls = []
     monkeypatch.setattr(cli, "do_scan", lambda *a, **k: calls.append((a, k)) or 0)
-    answers = iter(["6", "1", s3, "y", "1", "Prod", "", "n", "n", ""])
+    answers = iter(["6", "1", s3, "y", "1", "Prod", "1", "n", ""])
     assert main(["menu"]) == 0
     assert calls[0][0][2] == ["s3_buckets"] and callable(calls[0][1]["on_result"])
 
@@ -3347,3 +3350,104 @@ def test_export_os_end_of_life_for_old_snapshot_without_it(tmp_path):
 def test_export_title_without_friendly_name_is_just_the_sheet(tmp_path):
     cells, *_ = _eol_export(tmp_path, "", [{"InstanceId": "i-1", "OS": "Unknown"}])
     assert cells[0][0] == "EC2 Instances" and cells[1][0] == "Account: 123456789012"
+
+
+def _classification_run(monkeypatch, menu_env, partition, answers, saved=None):
+    """Menu run with the partition detection patched; returns (printed classification prompts, do_scan calls)."""
+    import cloudsitrep.cli as cli
+    import cloudsitrep.menu as menu
+    calls, prompts = [], []
+    monkeypatch.setattr(cli, "do_scan", lambda *a, **k: calls.append((a, k)) or 0)
+    monkeypatch.setattr(menu, "_partition", lambda s: partition)
+    if saved is not None:
+        menu_env.mkdir(parents=True, exist_ok=True)
+        (menu_env / ".cloudsitrep-menu.json").write_text(json.dumps(saved))
+    it = iter(answers)
+    monkeypatch.setattr("builtins.input", lambda p="": prompts.append(p) or next(it))
+    return prompts, calls
+
+
+def test_menu_classification_commercial_offers_internal_and_cui(monkeypatch, capsys, menu_env):
+    prompts, calls = _classification_run(monkeypatch, menu_env, "aws", ["1", "1", "", "1", "n", ""])
+    assert main(["menu"]) == 0
+    out = capsys.readouterr().out
+    assert "(commercial account)" in out and "1. FOR INTERNAL USE ONLY" in out and "2. CUI" in out
+    assert "CONFIDENTIAL" not in out.split("Classification of this report")[1].split("Use FIPS")[0].replace(
+        "Organization", "") and not any(p.startswith("Organization") for p in prompts)
+    assert calls[0][1]["marking"] == "FOR INTERNAL USE ONLY"
+    assert json.loads((menu_env / ".cloudsitrep-menu.json").read_text())["classification"] == "internal"
+
+
+def test_menu_classification_govcloud_offers_cui_and_confidential(monkeypatch, capsys, menu_env):
+    prompts, calls = _classification_run(monkeypatch, menu_env, "aws-us-gov",
+                                         ["1", "1", "Prod", "2", "Acme Corp", "n", ""])
+    assert main(["menu"]) == 0
+    out = capsys.readouterr().out
+    assert "(GovCloud account)" in out and "1. CUI" in out and "2. COMPANY CONFIDENTIAL" in out
+    assert "INTERNAL" not in out.split("Classification of this report")[1].split("Use FIPS")[0]
+    assert calls[0][1]["marking"] == "ACME CORP CONFIDENTIAL" and calls[0][1]["organization"] == "Acme Corp"
+    assert "--marking 'ACME CORP CONFIDENTIAL'" in out
+
+
+def test_menu_classification_unknown_partition_offers_all_three(monkeypatch, capsys, menu_env):
+    prompts, calls = _classification_run(monkeypatch, menu_env, None, ["1", "1", "", "3", "", "n", ""])
+    assert main(["menu"]) == 0
+    out = capsys.readouterr().out
+    assert "every choice is offered" in out
+    assert "1. FOR INTERNAL USE ONLY" in out and "2. CUI" in out and "3. COMPANY CONFIDENTIAL" in out
+    assert calls[0][1]["marking"] == "COMPANY CONFIDENTIAL"
+
+
+def test_menu_classification_default_is_saved_choice_and_old_cui_migrates(monkeypatch, capsys, menu_env):
+    # an old settings file with cui=true defaults to CUI (Enter at the question), organization asked for the line
+    prompts, calls = _classification_run(monkeypatch, menu_env, "aws", ["1", "1", "", "", "Acme", "n", ""],
+                                         saved={"cui": True, "organization": "Acme"})
+    assert main(["menu"]) == 0
+    assert calls[0][1]["marking"] == "CUI" and calls[0][1]["organization"] == "Acme"
+    assert any(p.startswith("Choose 1-2 [2]") for p in prompts)
+    # a saved choice that this partition doesn't offer falls back to the first option
+    prompts, calls = _classification_run(monkeypatch, menu_env, "aws-us-gov", ["1", "1", "", "", "", "n", ""],
+                                         saved={"classification": "internal"})
+    assert main(["menu"]) == 0
+    assert calls[0][1]["marking"] == "CUI" and any(p.startswith("Choose 1-2 [1]") for p in prompts)
+
+
+def test_menu_classification_back_and_repeat(monkeypatch, capsys, menu_env):
+    # b at the classification question -> the friendly name again; then CUI, back from the organization
+    # question -> the classification again (internal), no organization asked
+    prompts, calls = _classification_run(monkeypatch, menu_env, "aws",
+                                         ["1", "1", "Prod", "b", "Prod2", "2", "b", "1", "n", ""])
+    assert main(["menu"]) == 0
+    assert sum(p.startswith("Friendly") for p in prompts) == 2
+    assert sum(p.startswith("Choose 1-2") for p in prompts) == 3
+    assert calls[0][1]["marking"] == "FOR INTERNAL USE ONLY" and calls[0][1]["account_name"] == "Prod2"
+    # repeat last scan (3) reuses the saved classification
+    it = iter(["3", ""])
+    monkeypatch.setattr("builtins.input", lambda p="": next(it))
+    assert main(["menu"]) == 0
+    assert calls[1][1]["marking"] == "FOR INTERNAL USE ONLY"
+    assert "FOR INTERNAL USE ONLY" in capsys.readouterr().out
+
+
+def test_menu_saved_classification_is_checked_against_the_partition(monkeypatch, capsys, menu_env):
+    saved = {"classification": "internal", "organization": "", "name": "Prod", "services": ["core"],
+             "regions": ["us"], "formats": ["xlsx"], "fips": True}
+    # export scan: saved internal + GovCloud -> no "keep these?", the question is asked (CUI / Confidential)
+    prompts, calls = _classification_run(monkeypatch, menu_env, "aws-us-gov",
+                                         ["6", _sheet_no("ec2_instances"), "1", "", "2", "Acme", "n", ""], saved=saved)
+    assert main(["menu"]) == 0
+    out = capsys.readouterr().out
+    assert not any("keep these?" in p for p in prompts)
+    assert "1. CUI" in out and "2. COMPANY CONFIDENTIAL" in out
+    assert "INTERNAL" not in out.split("Classification of this report")[1].split("Use FIPS")[0]
+    assert calls[0][1]["marking"] == "ACME CONFIDENTIAL"
+    # the same saved choice on a commercial account is still offered "keep these?"
+    saved["classification"] = "internal"
+    prompts, calls = _classification_run(monkeypatch, menu_env, "aws",
+                                         ["6", _sheet_no("ec2_instances"), "1", "", ""], saved=saved)
+    assert main(["menu"]) == 0
+    assert any("keep these?" in p for p in prompts) and calls[0][1]["marking"] == "FOR INTERNAL USE ONLY"
+    # repeat last scan: saved internal, profile now resolves to GovCloud -> classification asked again
+    prompts, calls = _classification_run(monkeypatch, menu_env, "aws-us-gov", ["3", "1", "", ""], saved=saved)
+    assert main(["menu"]) == 0
+    assert any(p.startswith("Choose 1-2") for p in prompts) and calls[0][1]["marking"] == "CUI"

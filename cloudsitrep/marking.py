@@ -4,11 +4,13 @@ Whether information is CUI is the information owner's decision, based on what it
 AWS partition it was read from: GovCloud also hosts non-government workloads, and a federal system
 in a commercial region can produce CUI. So the partition never chooses CUI.
 
-* Commercial, GovCloud and China partitions -> a neutral handling banner, "COMPANY CONFIDENTIAL"
-  (or "<ORGANIZATION> CONFIDENTIAL"). The bare word CONFIDENTIAL is deliberately not used: in U.S.
-  government use it is a national security classification level.
-* CUI is an explicit operator choice: --marking CUI (plus --cui-designation), or "yes" to the menu's
-  CUI question. A CUI banner on information that isn't CUI is itself a marking error.
+* Commercial -> "FOR INTERNAL USE ONLY". GovCloud and China -> a neutral handling banner,
+  "COMPANY CONFIDENTIAL" (or "<ORGANIZATION> CONFIDENTIAL"). The bare word CONFIDENTIAL is
+  deliberately not used: in U.S. government use it is a national security classification level.
+* CUI is an explicit operator choice: --marking CUI (plus --cui-designation), or CUI in the menu's
+  classification question. A CUI banner on information that isn't CUI is itself a marking error.
+  The menu offers commercial accounts INTERNAL USE ONLY or CUI, and GovCloud accounts CUI or
+  CONFIDENTIAL (company-named); --marking still takes any text.
 * Any other partition (for example aws-iso / aws-iso-b) -> no default. The operator must give the
   marking with --marking, because only they know the correct classification banner.
 
@@ -19,9 +21,12 @@ from __future__ import annotations
 import os
 
 NEUTRAL = "COMPANY CONFIDENTIAL"
-DEFAULTS = {"aws-us-gov": NEUTRAL, "aws": NEUTRAL, "aws-cn": NEUTRAL}
+INTERNAL = "FOR INTERNAL USE ONLY"
+DEFAULTS = {"aws-us-gov": NEUTRAL, "aws": INTERNAL, "aws-cn": NEUTRAL}
 
 HANDLING = {
+    INTERNAL: "For internal use only. Describes the organization's AWS environment; do not share "
+              "outside the organization.",
     "CUI": "Controlled Unclassified Information. Handle, store and share according to your "
            "organization's CUI program; do not post to public sites.",
     "COMPANY CONFIDENTIAL": "Internal use only. Describes the organization's AWS environment; "
@@ -42,8 +47,9 @@ def clean_org(name: str | None) -> str:
 def resolve(partition: str, override: str | None = None, organization: str | None = None) -> str:
     """The banner for this partition, or the operator's override ('' = unmarked).
 
-    With an organization name, the neutral banner names it: "ACME CORP CONFIDENTIAL" instead of
-    "COMPANY CONFIDENTIAL". CUI is only ever the operator's choice and is never renamed (the
+    With an organization name, the neutral banner (GovCloud, China) names it: "ACME CORP CONFIDENTIAL"
+    instead of "COMPANY CONFIDENTIAL"; the commercial FOR INTERNAL USE ONLY never takes a name. CUI is
+    only ever the operator's choice and is never renamed (the
     organization goes in the designation line)."""
     override = override if override is not None else os.environ.get("CLOUDSITREP_MARKING")
     if override is not None and override.strip():

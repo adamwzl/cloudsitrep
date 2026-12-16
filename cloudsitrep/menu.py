@@ -17,6 +17,7 @@ from pathlib import Path
 
 import boto3
 
+from .marking import INTERNAL, clean_org
 from .output import FORMATS
 from .registry import COLLECTORS, GROUPS, load_all
 
@@ -44,9 +45,7 @@ def _ask(prompt: str, default: str = "") -> str:
     suffix = f" [{default}]" if default else ""
     try:
         val = input(f"{prompt}{suffix}: ").strip()
-    except EOFError:
-        val = ""
-    except KeyboardInterrupt:
+    except (EOFError, KeyboardInterrupt):   # end of input (piped, closed terminal) would otherwise loop forever
         raise _Cancel from None
     if val.lower() in ("b", "back"):
         raise _Back
@@ -122,14 +121,17 @@ def _settings_path() -> Path:
 
 def load_settings() -> dict:
     try:
-        return json.loads(_settings_path().read_text(encoding="utf-8"))
+        s = json.loads(_settings_path().read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return {}
+    if isinstance(s, dict) and "classification" not in s and s.pop("cui", False) is True:
+        s["classification"] = "cui"                 # settings from before the classification question
+    return s if isinstance(s, dict) else {}
 
 
 def save_settings(s: dict) -> None:
     keep = {k: s[k] for k in ("profile", "services", "regions", "formats", "output", "name", "organization",
-                              "cui", "fips", "export_views", "export_formats", "export_regions") if k in s}
+                              "classification", "fips", "export_views", "export_formats", "export_regions") if k in s}
     path = _settings_path()
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -168,10 +170,10 @@ def command_line(s: dict) -> str:
     args += ["-s", ",".join(s["services"]), "-r", ",".join(s["regions"]), "-f", ",".join(s["formats"])]
     if s.get("name"):
         args += ["-n", s["name"]]
-    if s.get("organization"):
+    if s.get("organization") and s.get("classification") != "internal":
         args += ["--organization", s["organization"]]
-    if s.get("cui"):
-        args += ["--marking", "CUI"]
+    if banner(s):
+        args += ["--marking", banner(s)]
     if s.get("fips") is not None and not os.environ.get("CLOUDSITREP_FIPS", "").strip():
         args.append("--fips" if s["fips"] else "--no-fips")
     from .cli import default_output
@@ -230,18 +232,103 @@ def _regions(last: dict) -> list[str]:
             default = "3"                           # back from the list = back to this choice, not further
 
 
-def _details(s: dict, last: dict) -> None:
-    s["name"] = _ask("Friendly account name for the report (optional)", last.get("name", ""))
-    s["organization"] = _ask("Organization name for the banner - '<NAME> CONFIDENTIAL' (blank = COMPANY "
-                             "CONFIDENTIAL)", os.environ.get("CLOUDSITREP_ORGANIZATION") or last.get("organization", ""))
-    s["cui"] = False
-    if not os.environ.get("CLOUDSITREP_MARKING", "").strip():
-        s["cui"] = _yes("Is the information in this report CUI? Your organization decides that, not the "
-                        "AWS partition", bool(last.get("cui")))
-    s["fips"] = None
-    if os.environ.get("CLOUDSITREP_FIPS", "").strip().lower() in ("", "auto"):
+CLASSES = {"internal": INTERNAL, "cui": "CUI", "confidential": "CONFIDENTIAL"}
+CLASS_OPTIONS = {"aws": ["internal", "cui"], "aws-us-gov": ["cui", "confidential"]}
+
+
+def banner(s: dict) -> str:
+    """The report banner for the chosen classification ('' = the partition's default applies)."""
+    cls = s.get("classification")
+    if cls == "confidential":
+        org = clean_org(s.get("organization"))
+        return f"{org} CONFIDENTIAL" if org else "COMPANY CONFIDENTIAL"
+    return {"internal": INTERNAL, "cui": "CUI"}.get(cls, "")
+
+
+def _org(s: dict) -> str:
+    """The organization name to pass on: none for FOR INTERNAL USE ONLY, which doesn't name one."""
+    return "" if s.get("classification") == "internal" else s.get("organization", "")
+
+
+def _partition(s: dict) -> str | None:
+    """Partition of the chosen credentials, or None when it can't be told (no credentials yet, no
+    network). Goes through AwsContext, so FIPS, VPC endpoints and the wrong-partition retry apply."""
+    from .session import AwsContext
+    regions = s.get("export_regions") if s.get("_scan_export") else s.get("regions")
+    region = next((r for r in regions or [] if r not in ("us", "all")), None)
+    seen = s.setdefault("_partitions", {})
+    key = (s.get("profile"), region)
+    if key not in seen:
+        try:
+            seen[key] = AwsContext(profile=s.get("profile"), region=region).partition
+        except Exception:  # noqa: BLE001 - the menu never fails over this; it offers every choice instead
+            return None
+    return seen[key]
+
+
+def _class_valid(s: dict) -> bool:
+    """Is the saved classification one this account's partition offers? (Unknown partition: yes.)"""
+    cls = s.get("classification")
+    if not cls or os.environ.get("CLOUDSITREP_MARKING", "").strip():
+        return True
+    part = _partition(s)
+    return part not in CLASS_OPTIONS or cls in CLASS_OPTIONS[part]
+
+
+def _details(s: dict, last: dict, only: tuple = ()) -> None:
+    """Name, classification, organization (only when the banner or CUI line uses it), FIPS - each a
+    step, so 'b' goes back one question; backing out of the first one goes back to the caller's step.
+    `only` limits it to the named steps (e.g. just the classification)."""
+    env_marking = bool(os.environ.get("CLOUDSITREP_MARKING", "").strip())
+
+    def name(s):
+        s["name"] = _ask("Friendly account name for the report (optional)", last.get("name", ""))
+
+    def classification(s):
+        previous = last.get("classification")       # read first: in the export menu `last` is `s`
+        s["classification"] = None
+        if env_marking:
+            return False                            # CLOUDSITREP_MARKING decides the banner
+        part = _partition(s)
+        keys = CLASS_OPTIONS.get(part) or list(CLASSES)
+        if part in CLASS_OPTIONS:
+            print(f"\nClassification of this report ({'GovCloud' if part == 'aws-us-gov' else 'commercial'} account):")
+        else:
+            print("\nClassification of this report (" + (f"partition {part}" if part else "could not tell which "
+                  "AWS partition these credentials are in") + ", so every choice is offered):")
+        org = clean_org(s.get("organization") or last.get("organization"))
+        labels = {"internal": INTERNAL, "cui": "CUI  (Controlled Unclassified Information - your organization decides)",
+                  "confidential": f"{org or 'COMPANY'} CONFIDENTIAL"}
+        for i, k in enumerate(keys, 1):
+            print(f"  {i:>2}. {labels[k]}")
+        default = str(keys.index(previous) + 1) if previous in keys else "1"
+        while True:
+            raw = _ask(f"Choose 1-{len(keys)}", default)
+            if raw.isdigit() and 1 <= int(raw) <= len(keys):
+                s["classification"] = keys[int(raw) - 1]
+                return
+            print(f"  Choose 1 to {len(keys)}.")
+
+    def organization(s):
+        cls = s.get("classification")
+        if cls == "internal":
+            return False                            # the banner has no organization name
+        if cls == "cui":
+            ask = "Organization name for the 'Controlled by' line (optional)"
+        else:
+            ask = "Organization name for the banner - '<NAME> CONFIDENTIAL' (blank = COMPANY CONFIDENTIAL)"
+        s["organization"] = _ask(ask, os.environ.get("CLOUDSITREP_ORGANIZATION") or last.get("organization", ""))
+
+    def fips(s):
+        s["fips"] = None
+        if os.environ.get("CLOUDSITREP_FIPS", "").strip().lower() not in ("", "auto"):
+            return False
         s["fips"] = _yes("Use FIPS endpoints? Say yes for any federal system, Commercial or GovCloud",
                          last.get("fips", True) is not False)
+
+    steps = {"name": name, "classification": classification, "organization": organization, "fips": fips}
+    if _run_steps([f for k, f in steps.items() if not only or k in only], s) is False:
+        raise _Back
 
 
 def _summary(s: dict) -> None:
@@ -252,9 +339,7 @@ def _summary(s: dict) -> None:
     print(f"  Regions:    {_describe_regions(s['regions'])}")
     print(f"  Account:    {s.get('profile') or 'default credentials'}"
           + (f"  (report name: {s['name']})" if s.get("name") else ""))
-    banner = "CUI" if s.get("cui") else (f"{s['organization'].upper()} CONFIDENTIAL" if s.get("organization")
-                                         else "COMPANY CONFIDENTIAL")
-    print(f"  Marking:    {banner}" + ("" if s.get("fips") is None else f"    FIPS: {'on' if s['fips'] else 'off'}"))
+    print(f"  Marking:    {banner(s) or 'the default for the account'}" + ("" if s.get("fips") is None else f"    FIPS: {'on' if s['fips'] else 'off'}"))
     print(f"  Formats:    {', '.join(s['formats'])}")
     print(f"  Report to:  {out}")
     print(f"  Same scan from the command line:\n    {command_line(s)}")
@@ -323,7 +408,7 @@ def _scan_steps(mode: str, last: dict, b: str) -> list:
         raise _Done(do_scan(s.get("profile"), s["regions"], s["services"], s["formats"], out,
                             account_name=s.get("name", ""), fips=s.get("fips"),
                             audit_log=Path(audit) if audit else None, boundary=Path(b) if b else None,
-                            organization=s.get("organization", ""), marking="CUI" if s.get("cui") else None))
+                            organization=_org(s), marking=banner(s) or None))
 
     def preflight(s):
         from .preflight import run_preflight
@@ -338,8 +423,15 @@ def _scan_steps(mode: str, last: dict, b: str) -> list:
             return False
         return step
 
+    def recheck(s):
+        # the saved profile may now be a different partition than the saved classification suits
+        if _class_valid(s):
+            return False
+        print("\nThe saved classification isn't offered for this account's partition.")
+        _details(s, prior(s), only=("classification", "organization"))
+
     if mode == "3":
-        return [confirm, run]
+        return [recheck, confirm, run]
     if mode == "5":
         return [profile, regions, preflight]
     if mode == "1":
@@ -355,7 +447,7 @@ def _scan_flow(mode: str, last: dict) -> int | None:
     s: dict = {"formats": last.get("formats") or ["xlsx", "html"], "output": last.get("output", "")}
     if mode == "3":
         s.update({k: last[k] for k in ("profile", "services", "regions", "formats", "output", "name",
-                                       "organization", "cui", "fips") if k in last})
+                                       "organization", "classification", "fips") if k in last})
     try:
         if _run_steps(_scan_steps(mode, last, b), s) is False:
             return None
@@ -563,11 +655,10 @@ def _export_menu(last: dict) -> int | None:
     def marking(s):
         if not s["_scan"]:
             return False
-        if last.get("organization") is not None and "cui" in last:
-            banner = "CUI" if s.get("cui") else (f"{s['organization'].upper()} CONFIDENTIAL"
-                                                 if s.get("organization") else "COMPANY CONFIDENTIAL")
+        s["_scan_export"] = True                    # the regions to read the partition from
+        if last.get("organization") is not None and last.get("classification") and _class_valid(s):
             fips = "" if s.get("fips") is None else f", FIPS {'on' if s['fips'] else 'off'}"
-            if _yes(f"Marking {banner}{fips}, name '{s.get('name', '')}' - keep these?", True):
+            if _yes(f"Marking {banner(s)}{fips}, name '{s.get('name', '')}' - keep these?", True):
                 return
         else:
             print()
@@ -617,8 +708,8 @@ def _export_menu(last: dict) -> int | None:
                                source=str(newest.path) if not scan and newest.path else None,
                                scan=scan, profile=s.get("profile"), regions=regions,
                                account_name=s.get("name", ""), fips=s.get("fips"),
-                               marking="CUI" if s.get("cui") else None,
-                               organization=s.get("organization", ""), interactive=pick_filters))
+                               marking=banner(s) or None,
+                               organization=_org(s), interactive=pick_filters))
 
     try:
         if _run_steps([source, sheets, profile, regions, marking, confirm, run], s) is False:

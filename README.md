@@ -11,7 +11,7 @@ A read-only AWS **situation report** (sitrep) with **Patch Manager status front 
 - **What needs doing?** An Operations Checks sheet: unpatched or unmanaged instances, end-of-support OSes, missing backups, alarms firing, expiring certificates, open security groups, idle resources costing money.
 - **What do we have?** One sheet per resource type: EC2 with OS and installed software, EBS, VPCs, security groups, load balancers, RDS, S3, IAM, NAT/endpoints/TGW, Auto Scaling, containers, databases, queues, backups, alarms and more.
 
-It works the same in both partitions: GovCloud is detected automatically and uses FIPS endpoints by default (`--fips` turns them on in commercial too), and reports carry a neutral **COMPANY CONFIDENTIAL** handling banner in both; **CUI** is your explicit choice (`--marking CUI`, or yes to the menu's CUI question), because whether information is CUI depends on what it is, not on the partition. One run can cover a single account or a whole AWS Organization. Nothing is ever changed: every call is Describe/List/Get.
+It works the same in both partitions: GovCloud is detected automatically and uses FIPS endpoints by default (`--fips` turns them on in commercial too), and reports carry a handling banner: **FOR INTERNAL USE ONLY** in commercial and a neutral **COMPANY CONFIDENTIAL** in GovCloud; **CUI** is your explicit choice (`--marking CUI`, or in the menu's classification question), because whether information is CUI depends on what it is, not on the partition. One run can cover a single account or a whole AWS Organization. Nothing is ever changed: every call is Describe/List/Get.
 
 **Portable and offline:** `cloudsitrep-portable.zip` (attached to every release, or `python3 tools/make_bundle.py dist/`) is the whole tool in one file. Unzip it anywhere with Python 3.9+ (AWS CloudShell, a Linux host, Windows) and run `./run.sh` or `run.cmd`: nothing is downloaded or installed, and on a network with no internet it works through VPC endpoints (`preflight` lists the ones you need). See [docs/PORTABLE.md](docs/PORTABLE.md) and, for CloudShell, [CLOUDSHELL.md](CLOUDSHELL.md). Release history is in [CHANGELOG.md](CHANGELOG.md).
 
@@ -62,8 +62,8 @@ Each scan ends with a banner showing the **full path** of the download and, in C
 | `--fips / --no-fips` | FIPS endpoints on/off. Default `CLOUDSITREP_FIPS=auto`: on in GovCloud, off in commercial. There's never a fallback to a non-FIPS endpoint |
 | `--accounts IDS`, `--org` | Also scan other accounts (comma-separated IDs), or every active account in the Organization, by assuming `--role-name` in each. One combined report; every row and finding has an Account column |
 | `--role-name NAME` | Read-only role assumed in each account (default `CloudSitrepReadOnly`) |
-| `--marking TEXT` | Handling banner on every report. Default `COMPANY CONFIDENTIAL` in commercial and GovCloud; required in other partitions (for example aws-iso). `CUI` when the information is CUI (your organization's decision). `none` turns it off |
-| `--organization NAME` | Company or organization name for the banner: reports are marked `NAME CONFIDENTIAL` (default `COMPANY CONFIDENTIAL`). With `--marking CUI` the banner stays `CUI` and the name becomes the "Controlled by" line, unless `--cui-designation` is given. Also `CLOUDSITREP_ORGANIZATION`, and asked in the menu |
+| `--marking TEXT` | Handling banner on every report. Default `FOR INTERNAL USE ONLY` in commercial and `COMPANY CONFIDENTIAL` in GovCloud; required in other partitions (for example aws-iso). `CUI` when the information is CUI (your organization's decision). `none` turns it off |
+| `--organization NAME` | Company or organization name for the GovCloud banner: reports are marked `NAME CONFIDENTIAL` (default `COMPANY CONFIDENTIAL`); commercial `FOR INTERNAL USE ONLY` takes no name. With `--marking CUI` the banner stays `CUI` and the name becomes the "Controlled by" line, unless `--cui-designation` is given. Also `CLOUDSITREP_ORGANIZATION`, and asked in the menu |
 | `--cui-designation TEXT` | CUI designation indicator under the banner, e.g. `"Controlled by: ACME IT \| CUI Category: CRIT \| POC: ops@example.mil"` |
 | `--history DIR`, `--no-history` | Where the sitrep history is kept (default `<output>/.cloudsitrep-history`), or turn it off |
 | `--no-resume` | Start over instead of resuming an interrupted scan of the same account and selection (finished tasks are kept 12 hours, so a CloudShell session timeout loses only the task in progress; see CLOUDSHELL.md) |
@@ -301,8 +301,9 @@ Whether a report is CUI is the information owner's decision, based on what it co
 
 | Partition | Default marking |
 |---|---|
-| AWS commercial and GovCloud (US) | `COMPANY CONFIDENTIAL`, or `ACME CORP CONFIDENTIAL` with `--organization "Acme Corp"` (the bare word CONFIDENTIAL is avoided because it's a U.S. classification level). GovCloud runs print a reminder to use `--marking CUI` if the information is CUI |
-| CUI (any partition, your choice) | `--marking CUI` (or yes to the menu's CUI question), with an optional designation indicator from `--cui-designation` (or `Controlled by: <organization>` from `--organization`) |
+| AWS commercial | `FOR INTERNAL USE ONLY`. The menu offers that or CUI |
+| AWS GovCloud (US) | `COMPANY CONFIDENTIAL`, or `ACME CORP CONFIDENTIAL` with `--organization "Acme Corp"` (the bare word CONFIDENTIAL is avoided because it's a U.S. classification level). The menu offers that or CUI; runs print a reminder to use `--marking CUI` if the information is CUI |
+| CUI (any partition, your choice) | `--marking CUI` (or CUI in the menu's classification question), with an optional designation indicator from `--cui-designation` (or `Controlled by: <organization>` from `--organization`) |
 | Other partitions (aws-iso, aws-iso-b, ...) | None: `--marking` is required, because only you know the correct classification banner |
 
 The marking appears as a banner at the top of the Briefing, Summary, Operations Checks, Patch Dashboard, Changes and Scan Errors sheets, in the print header and footer of every sheet, in the file properties, as `marking` in the JSON, and as a `_<MARKING> - READ FIRST.txt` file in the CSV folder.

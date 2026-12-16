@@ -9,14 +9,19 @@ Builds delivered between 0.1.0 and 0.2.0 still reported version 0.1.0; they are 
 ## [0.15.0] - 2026-12-16
 
 ### Added
+- **Menu classification question** replaces the CUI yes/no. The menu reads the account's partition (STS GetCallerIdentity through the same session, FIPS and VPC-endpoint handling as a scan) and offers commercial accounts **FOR INTERNAL USE ONLY** or **CUI**, GovCloud accounts **CUI** or **Confidential** (`<ORGANIZATION> CONFIDENTIAL`, or COMPANY CONFIDENTIAL). If the partition can't be determined, all three are offered. The organization name is asked only where it's used (the Confidential banner, the CUI "Controlled by" line). The choice is remembered (earlier saved CUI answers carry over) and used by Repeat last scan and Export.
 - **Back at every menu question.** Type `b` (or `back`) at any question to return to the previous one; at the first question it returns to the main menu. Ctrl+C still cancels everything. In Export / drill-down, once the scan has run you can go back between the filters and the format only.
 - **Export / drill-down lists every sheet.** One numbered list under the usual area headings (no "Which areas?" step), also when exporting from saved data: each sheet shows its row count from the last scan, or "(not in last scan)". Picking sheets that scan did not collect offers to scan just those now.
 - **New exportable sheets:** OS Summary, Software Summary and Fix Commands (`cloudsitrep export -s os_summary,software_summary,fix_commands`; shown by `export --list`).
 - **OS end-of-life in exports.** Every export sheet with an OS column (EC2 Instances, SSM Managed, SSM Not Managed, Software Inventory, OS Summary) now has an `OSEndOfLife` column: the date vendor support ends, from the bundled OS support table (a real date in Excel, `yyyy-mm-dd` in CSV; blank when the OS is unknown or not in the table). It replaces `OSSupport` in exports only, works on older saved scans too, and can be filtered on.
 
 ### Changed
+- **Default banner on commercial accounts is now FOR INTERNAL USE ONLY** (was COMPANY CONFIDENTIAL); GovCloud and China keep COMPANY CONFIDENTIAL / `<ORGANIZATION> CONFIDENTIAL`. `--marking` still takes any text. `--organization` no longer changes the commercial banner.
 - **Export sheet header.** The title row reads "<friendly name> - <sheet title>" (for example "Prod - EC2 Instances"; just the sheet title when no name was entered) and the line under it is only "Account: 123456789012". The Filter, Rows and Scanned text is gone (the file name still shows the filter).
 - The menu is a list of steps per choice, so going back keeps your earlier answers as the defaults.
+
+### Fixed
+- The menu no longer loops forever when its input ends (piped answers run out, terminal closed): it cancels like Ctrl+C.
 
 ## [0.14.0] - 2026-12-16
 
