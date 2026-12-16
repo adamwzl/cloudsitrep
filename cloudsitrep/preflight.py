@@ -26,6 +26,7 @@ PREFIX_SERVICES = {
     "elasticloadbalancing": ["elbv2", "elb"],
     "es": ["opensearch"],
     "apigateway": ["apigateway", "apigatewayv2"],
+    "servicequotas": ["service-quotas"],
 }
 
 
@@ -41,7 +42,7 @@ def partition_of(region: str) -> str:
     return "aws"
 
 
-GLOBAL = ("iam", "route53", "cloudfront", "organizations", "ce", "cost-optimization-hub")
+GLOBAL = ("iam", "route53", "cloudfront", "organizations", "ce", "cost-optimization-hub", "savingsplans")
 
 
 def needed(collectors, regions: list[str], home: str, offered, sts_region: str | None = None) -> list[tuple[str, str]]:

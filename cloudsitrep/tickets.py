@@ -73,6 +73,21 @@ def _run_patch(ids, region, operation="Install") -> str:
             f"--comment {_q('CloudSitrep fix: ' + operation.lower())}")
 
 
+def replacement_command(replaced_by: str, region: str) -> str:
+    """For instances an Auto Scaling group or Beanstalk environment replaces: fix the source, not the copy."""
+    kind, _, name = replaced_by.partition(":")
+    if kind == "asg":
+        return ("# after publishing a launch template version with a patched AMI:\n"
+                f"aws autoscaling start-instance-refresh --auto-scaling-group-name {_q(name)} --region {_q(region)}")
+    if kind == "eb":
+        return (f"aws elasticbeanstalk apply-environment-managed-action --environment-name {_q(name)} "
+                f"--action-id <ACTION-ID from describe-environment-managed-actions> --region {_q(region)}\n"
+                "# or update the environment to the latest platform version of its branch:\n"
+                f"aws elasticbeanstalk update-environment --environment-name {_q(name)} "
+                f"--platform-arn <LATEST-PLATFORM-ARN> --region {_q(region)}")
+    return ""
+
+
 def command_for(check: str, rtype: str, ids: list[str], region: str, name: str = "") -> str:
     """The CLI command that fixes `check` for these resources ('' when there is no safe one-liner)."""
     if not ids:
@@ -109,6 +124,28 @@ def command_for(check: str, rtype: str, ids: list[str], region: str, name: str =
     if check == "gp2 volume (gp3 is cheaper)":
         return "\n".join(f"aws ec2 modify-volume --volume-id {_q(i)} --volume-type gp3 --region {_q(region)}"
                          for i in ids)
+    if check == "Elastic Beanstalk environment without managed platform updates":
+        return "\n".join(
+            f"aws elasticbeanstalk update-environment --environment-name {_q(i)} --option-settings "
+            "Namespace=aws:elasticbeanstalk:managedactions,OptionName=ManagedActionsEnabled,Value=true "
+            "Namespace=aws:elasticbeanstalk:managedactions,OptionName=PreferredStartTime,Value=Sun:03:00 "
+            "Namespace=aws:elasticbeanstalk:managedactions:platformupdate,OptionName=UpdateLevel,Value=minor "
+            f"--region {_q(region)}" for i in ids)
+    if check.startswith("Log group never expires"):
+        return "\n".join(f"aws logs put-retention-policy --log-group-name {_q(i)} --retention-in-days 365 "
+                          f"--region {_q(region)}" for i in ids)
+    if check == "Unattached network interface":
+        return "\n".join(f"aws ec2 delete-network-interface --network-interface-id {_q(i)} --region {_q(region)}"
+                          for i in ids)
+    if check == "Security group not used":
+        return "\n".join(f"aws ec2 delete-security-group --group-id {_q(i)} --region {_q(region)}" for i in ids)
+    if check == "KMS key scheduled for deletion":
+        return "\n".join(f"aws kms cancel-key-deletion --key-id {_q(i)} --region {_q(region)}  # only if still needed"
+                          for i in ids)
+    if check == "VPC without flow logs":
+        return "\n".join(f"aws ec2 create-flow-logs --resource-type VPC --resource-ids {_q(i)} --traffic-type ALL "
+                          f"--log-destination-type s3 --log-destination arn:<PARTITION>:s3:::<FLOW-LOG-BUCKET> "
+                          f"--region {_q(region)}" for i in ids)
     if check == "ECR repository without scan on push":
         return (f"aws ecr put-image-scanning-configuration --repository-name {_q(one)} "
                 f"--image-scanning-configuration scanOnPush=true --region {_q(region)}")
@@ -136,7 +173,10 @@ def enrich_findings(res: ScanResult, findings) -> None:
             f.due = (start + timedelta(days=days.get(f.severity, 180))).isoformat()
             f.due_basis = f"first seen + {days.get(f.severity, 180)} days ({f.severity})"
         f.overdue = f.due < today.isoformat()
-        f.fix = command_for(f.check, f.resource_type, [str(f.resource)], f.region, f.name)
+        if getattr(f, "replaced_by", "") and command_for(f.check, f.resource_type, [str(f.resource)], f.region):
+            f.fix = replacement_command(f.replaced_by, f.region)
+        else:
+            f.fix = command_for(f.check, f.resource_type, [str(f.resource)], f.region, f.name)
 
 
 def fix_command_rows(findings) -> list[dict]:
@@ -145,7 +185,8 @@ def fix_command_rows(findings) -> list[dict]:
     for f in findings:
         if not getattr(f, "fix", ""):
             continue
-        g = groups.setdefault((f.account, f.region, f.check, f.resource_type),
+        rb = getattr(f, "replaced_by", "")
+        g = groups.setdefault((f.account, f.region, f.check, f.resource_type, rb),
                               {"severity": f.severity, "ids": [], "due": f.due, "fids": []})
         g["ids"].append(str(f.resource))
         g["fids"].append(f.finding_id)
@@ -153,11 +194,11 @@ def fix_command_rows(findings) -> list[dict]:
         if {"High": 0, "Medium": 1, "Low": 2}.get(f.severity, 9) < {"High": 0, "Medium": 1, "Low": 2}.get(g["severity"], 9):
             g["severity"] = f.severity
     rows = []
-    for (acct, region, check, rtype), g in groups.items():
+    for (acct, region, check, rtype, rb), g in groups.items():
         ids = sorted(dict.fromkeys(g["ids"]))
-        batches = [ids[n:n + 50] for n in range(0, len(ids), 50)]
+        batches = [ids[n:n + 50] for n in range(0, len(ids), 50)] if not rb else [ids]
         for b in batches:
-            cmd = command_for(check, rtype, b, region)
+            cmd = replacement_command(rb, region) if rb else command_for(check, rtype, b, region)
             rows.append({"Severity": g["severity"], "Due": g["due"], "Check": check, "Account": acct,
                          "Region": region, "Resources": len(b), "Command": cmd,
                          "ResourceIds": ", ".join(b), "FindingIds": ", ".join(sorted(set(g["fids"])))[:2000]})

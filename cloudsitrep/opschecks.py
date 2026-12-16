@@ -48,6 +48,7 @@ class OpsFinding:
     due_basis: str = ""
     overdue: bool = False
     fix: str = ""
+    replaced_by: str = ""   # "asg:<name>" / "eb:<name>": replaced from an image, so patch the image, not the instance
 
 
 @dataclass
@@ -646,6 +647,10 @@ def run_ops_checks(res: ScanResult) -> tuple[list[OpsFinding], list[CheckResult]
             add(cr, "Low", "S3 Bucket", b.get("Bucket"), "", b.get("BucketRegion"), "No default encryption",
                 "Set default encryption.", acct=b.get("Account"))
 
+    from .morechecks import mark_replaced, run_more
+    run_more(res, check, add, R, instances)
+    mark_replaced(findings, instances, res.account)
+
     # Checks whose source collector was not part of this scan at all are not listed.
     results = [c for c in summary.values() if not c.not_checked.startswith("not scanned")]
     # Within a severity and category: known-exploited first, then overdue, then checks in the order defined
@@ -662,7 +667,7 @@ def run_ops_checks(res: ScanResult) -> tuple[list[OpsFinding], list[CheckResult]
 
 NOT_COVERED = (
     "Not covered by these checks: utilisation and right-sizing (needs CloudWatch metrics over time), "
-    "Savings Plans/Reserved Instance coverage, costs in dollars, application-level health, "
+    "Savings Plans/Reserved Instance utilisation, costs in dollars, application-level health, "
     "backup restore testing, and resources in services CloudSitrep does not inventory."
 )
 

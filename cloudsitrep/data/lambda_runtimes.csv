@@ -1,0 +1,55 @@
+runtime,name,deprecation,block_create,block_update,source,checked
+nodejs26.x,Node.js 26,2029-04-30,2029-06-01,2029-07-01,https://docs.aws.amazon.com/lambda/latest/dg/lambda-runtimes.html,2026-12-15
+nodejs24.x,Node.js 24,2028-04-30,2028-06-01,2028-07-01,https://docs.aws.amazon.com/lambda/latest/dg/lambda-runtimes.html,2026-12-15
+nodejs22.x,Node.js 22,2027-05-30,2027-07-29,2027-08-31,https://docs.aws.amazon.com/lambda/latest/dg/lambda-runtimes.html,2026-12-15
+nodejs20.x,Node.js 20,2026-04-30,2027-07-29,2027-08-31,https://docs.aws.amazon.com/lambda/latest/dg/runtime-support-policy.html,2026-12-15
+nodejs18.x,Node.js 18,2025-09-01,2027-07-29,2027-08-31,https://docs.aws.amazon.com/lambda/latest/dg/runtime-support-policy.html,2026-12-15
+nodejs16.x,Node.js 16,2024-06-12,2027-07-29,2027-08-31,https://docs.aws.amazon.com/lambda/latest/dg/runtime-support-policy.html,2026-12-15
+nodejs14.x,Node.js 14,2023-12-04,2024-01-09,2027-08-31,https://docs.aws.amazon.com/lambda/latest/dg/runtime-support-policy.html,2026-12-15
+nodejs12.x,Node.js 12,2023-03-31,2023-03-31,2023-04-30,https://docs.aws.amazon.com/lambda/latest/dg/runtime-support-policy.html,2026-12-15
+nodejs10.x,Node.js 10,2021-07-30,2021-07-30,2022-02-14,https://docs.aws.amazon.com/lambda/latest/dg/runtime-support-policy.html,2026-12-15
+nodejs8.10,Node.js 8.10,2020-03-06,2020-02-04,2020-03-06,https://docs.aws.amazon.com/lambda/latest/dg/runtime-support-policy.html,2026-12-15
+nodejs6.10,Node.js 6.10,2019-08-12,2019-07-12,2019-08-12,https://docs.aws.amazon.com/lambda/latest/dg/runtime-support-policy.html,2026-12-15
+nodejs4.3,Node.js 4.3,2020-03-05,2020-02-03,2020-03-05,https://docs.aws.amazon.com/lambda/latest/dg/runtime-support-policy.html,2026-12-15
+nodejs4.3-edge,Node.js 4.3 edge,2020-03-05,2019-03-31,2019-04-30,https://docs.aws.amazon.com/lambda/latest/dg/runtime-support-policy.html,2026-12-15
+nodejs,Node.js 0.10,2016-08-30,2016-09-30,2016-10-31,https://docs.aws.amazon.com/lambda/latest/dg/runtime-support-policy.html,2026-12-15
+python3.15,Python 3.15,2029-06-30,2029-07-31,2029-08-31,https://docs.aws.amazon.com/lambda/latest/dg/lambda-runtimes.html,2026-12-15
+python3.14,Python 3.14,2029-06-30,2029-07-31,2029-08-31,https://docs.aws.amazon.com/lambda/latest/dg/lambda-runtimes.html,2026-12-15
+python3.13,Python 3.13,2029-06-30,2029-07-31,2029-08-31,https://docs.aws.amazon.com/lambda/latest/dg/lambda-runtimes.html,2026-12-15
+python3.12,Python 3.12,2028-10-31,2028-11-30,2029-01-10,https://docs.aws.amazon.com/lambda/latest/dg/lambda-runtimes.html,2026-12-15
+python3.11,Python 3.11,2027-06-30,2027-07-29,2027-08-31,https://docs.aws.amazon.com/lambda/latest/dg/lambda-runtimes.html,2026-12-15
+python3.10,Python 3.10,2026-10-31,2027-07-29,2027-08-31,https://docs.aws.amazon.com/lambda/latest/dg/runtime-support-policy.html,2026-12-15
+python3.9,Python 3.9,2025-12-15,2027-07-29,2027-08-31,https://docs.aws.amazon.com/lambda/latest/dg/runtime-support-policy.html,2026-12-15
+python3.8,Python 3.8,2024-10-14,2027-07-29,2027-08-31,https://docs.aws.amazon.com/lambda/latest/dg/runtime-support-policy.html,2026-12-15
+python3.7,Python 3.7,2023-12-04,2024-01-09,2027-08-31,https://docs.aws.amazon.com/lambda/latest/dg/runtime-support-policy.html,2026-12-15
+python3.6,Python 3.6,2022-07-18,2022-07-18,2022-08-29,https://docs.aws.amazon.com/lambda/latest/dg/runtime-support-policy.html,2026-12-15
+python2.7,Python 2.7,2021-07-15,2021-07-15,2022-05-30,https://docs.aws.amazon.com/lambda/latest/dg/runtime-support-policy.html,2026-12-15
+java25,Java 25,2029-06-30,2029-07-31,2029-08-31,https://docs.aws.amazon.com/lambda/latest/dg/lambda-runtimes.html,2026-12-15
+java21,Java 21,2029-06-30,2029-07-31,2029-08-31,https://docs.aws.amazon.com/lambda/latest/dg/lambda-runtimes.html,2026-12-15
+java17.al2023,Java 17 (AL2023),2029-06-30,2029-07-31,2029-08-31,https://docs.aws.amazon.com/lambda/latest/dg/lambda-runtimes.html,2026-12-15
+java11.al2023,Java 11 (AL2023),2029-06-30,2029-07-31,2029-08-31,https://docs.aws.amazon.com/lambda/latest/dg/lambda-runtimes.html,2026-12-15
+java8.al2023,Java 8 (AL2023),2029-06-30,2029-07-31,2029-08-31,https://docs.aws.amazon.com/lambda/latest/dg/lambda-runtimes.html,2026-12-15
+java17,Java 17 (AL2),2027-06-30,2027-07-29,2027-08-31,https://docs.aws.amazon.com/lambda/latest/dg/lambda-runtimes.html,2026-12-15
+java11,Java 11 (AL2),2027-06-30,2027-07-29,2027-08-31,https://docs.aws.amazon.com/lambda/latest/dg/lambda-runtimes.html,2026-12-15
+java8.al2,Java 8 (AL2),2027-06-30,2027-07-29,2027-08-31,https://docs.aws.amazon.com/lambda/latest/dg/lambda-runtimes.html,2026-12-15
+java8,Java 8 (Amazon Linux 1),2024-01-08,2024-02-08,2027-08-31,https://docs.aws.amazon.com/lambda/latest/dg/runtime-support-policy.html,2026-12-15
+dotnet10,.NET 10,2028-11-14,2028-12-14,2029-01-15,https://docs.aws.amazon.com/lambda/latest/dg/lambda-runtimes.html,2026-12-15
+dotnet9,.NET 9 (container only),2026-11-10,,,https://docs.aws.amazon.com/lambda/latest/dg/runtime-support-policy.html,2026-12-15
+dotnet8,.NET 8,2026-11-10,2027-07-29,2027-08-31,https://docs.aws.amazon.com/lambda/latest/dg/runtime-support-policy.html,2026-12-15
+dotnet7,.NET 7 (container only),2024-05-14,,,https://docs.aws.amazon.com/lambda/latest/dg/runtime-support-policy.html,2026-12-15
+dotnet6,.NET 6,2024-12-20,2027-07-29,2027-08-31,https://docs.aws.amazon.com/lambda/latest/dg/runtime-support-policy.html,2026-12-15
+dotnet5.0,.NET 5 (container only),2022-05-10,,,https://docs.aws.amazon.com/lambda/latest/dg/runtime-support-policy.html,2026-12-15
+dotnetcore3.1,.NET Core 3.1,2023-04-03,2023-04-03,2023-05-03,https://docs.aws.amazon.com/lambda/latest/dg/runtime-support-policy.html,2026-12-15
+dotnetcore2.1,.NET Core 2.1,2022-01-05,2022-01-05,2022-04-13,https://docs.aws.amazon.com/lambda/latest/dg/runtime-support-policy.html,2026-12-15
+dotnetcore2.0,.NET Core 2.0,2019-05-30,2019-04-30,2019-05-30,https://docs.aws.amazon.com/lambda/latest/dg/runtime-support-policy.html,2026-12-15
+dotnetcore1.0,.NET Core 1.0,2019-06-27,2019-06-30,2019-07-30,https://docs.aws.amazon.com/lambda/latest/dg/runtime-support-policy.html,2026-12-15
+ruby4.0,Ruby 4.0,2029-03-31,2029-04-30,2029-05-31,https://docs.aws.amazon.com/lambda/latest/dg/lambda-runtimes.html,2026-12-15
+ruby3.4,Ruby 3.4,2028-03-31,2028-04-30,2028-05-31,https://docs.aws.amazon.com/lambda/latest/dg/lambda-runtimes.html,2026-12-15
+ruby3.3,Ruby 3.3,2027-03-31,2027-07-29,2027-08-31,https://docs.aws.amazon.com/lambda/latest/dg/lambda-runtimes.html,2026-12-15
+ruby3.2,Ruby 3.2,2026-03-31,2027-07-29,2027-08-31,https://docs.aws.amazon.com/lambda/latest/dg/runtime-support-policy.html,2026-12-15
+ruby2.7,Ruby 2.7,2023-12-07,2024-01-09,2027-08-31,https://docs.aws.amazon.com/lambda/latest/dg/runtime-support-policy.html,2026-12-15
+ruby2.5,Ruby 2.5,2021-07-30,2021-07-30,2022-03-31,https://docs.aws.amazon.com/lambda/latest/dg/runtime-support-policy.html,2026-12-15
+provided.al2023,OS-only (AL2023),2029-06-30,2029-07-31,2029-08-31,https://docs.aws.amazon.com/lambda/latest/dg/lambda-runtimes.html,2026-12-15
+provided.al2,OS-only (AL2),2026-07-31,2027-07-29,2027-08-31,https://docs.aws.amazon.com/lambda/latest/dg/runtime-support-policy.html,2026-12-15
+provided,OS-only (Amazon Linux 1),2024-01-08,2024-02-08,2027-08-31,https://docs.aws.amazon.com/lambda/latest/dg/runtime-support-policy.html,2026-12-15
+go1.x,Go 1.x,2024-01-08,2024-02-08,2027-08-31,https://docs.aws.amazon.com/lambda/latest/dg/runtime-support-policy.html,2026-12-15

@@ -1,0 +1,205 @@
+"""Did patching actually run, and what does a second opinion (Amazon Inspector) say?
+
+Patch Coverage shows what is scheduled. These collectors show what happened:
+
+- patch_runs: every AWS-RunPatchBaseline Run Command invocation of the last 30 days, per instance
+  (latest run, latest failure, last successful Install), plus State Manager association compliance.
+  Run Command keeps 30 days of history, so that is the window. Patch policies and associations
+  don't create Run Command invocations; their result shows as association compliance.
+- maintenance_window_runs: the last 35 days of executions of every maintenance window.
+- inspector: Amazon Inspector coverage and findings per scanned resource. Inspector finds CVEs from
+  the packages actually installed, independently of Patch Manager's baseline, so where it reports
+  critical/high vulnerabilities on an instance Patch Manager calls compliant, the baseline has a gap.
+"""
+from __future__ import annotations
+
+from datetime import datetime, timedelta, timezone
+
+
+from ..registry import collector
+from ..util import join, paginate
+
+RUN_DAYS = 30            # Run Command keeps 30 days of command history
+WINDOW_DAYS = 35         # a monthly window has run at least once in 35 days
+PATCH_DOCUMENTS = ("AWS-RunPatchBaseline", "AWS-RunPatchBaselineWithHooks")
+FAILED = {"Failed", "TimedOut", "DeliveryTimedOut", "ExecutionTimedOut", "Undeliverable", "InvalidPlatform",
+          "Terminated", "Cancelled", "AccessDenied"}
+INSPECTOR_FINDINGS_CAP = 5000   # critical/high findings read per region (CVE lists per resource)
+
+
+def _iso(dt) -> str:
+    return dt.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ") if isinstance(dt, datetime) else str(dt or "")
+
+
+@collector("patch_runs", "Patch Run Results", "patching", "ssm",
+           actions=["ssm:ListCommandInvocations", "ssm:ListCommands", "ssm:ListResourceComplianceSummaries"])
+def patch_runs(ctx):
+    """One row per instance that ran AWS-RunPatchBaseline (last 30 days) or has association compliance."""
+    ssm = ctx.client("ssm")
+    since = _iso(datetime.now(timezone.utc) - timedelta(days=RUN_DAYS))
+    ops: dict[str, str] = {}
+    inst: dict[str, dict] = {}
+    for doc in PATCH_DOCUMENTS:
+        flt = [{"key": "DocumentName", "value": doc}, {"key": "InvokedAfter", "value": since}]
+        for c in paginate(ssm, "list_commands", "Commands", Filters=flt):
+            ops[c["CommandId"]] = (c.get("Parameters", {}).get("Operation") or ["?"])[0]
+        for inv in paginate(ssm, "list_command_invocations", "CommandInvocations", Filters=flt):
+            iid = inv.get("InstanceId")
+            if not iid:
+                continue
+            r = inst.setdefault(iid, {"InstanceId": iid, "InstanceName": inv.get("InstanceName", ""),
+                                      "Runs30d": 0, "Failed30d": 0, "_last": None, "_fail": None, "_install": None})
+            r["Runs30d"] += 1
+            when = inv.get("RequestedDateTime")
+            op = ops.get(inv.get("CommandId"), "?")
+            status = inv.get("Status", "")
+            item = (when, status, op, (inv.get("StatusDetails") or "")[:200], inv.get("CommandId", ""), doc)
+            if r["_last"] is None or (when and when > r["_last"][0]):
+                r["_last"] = item
+            if status in FAILED:
+                r["Failed30d"] += 1
+                if r["_fail"] is None or (when and when > r["_fail"][0]):
+                    r["_fail"] = item
+            if status == "Success" and op == "Install" and (r["_install"] is None or (when and when > r["_install"][0])):
+                r["_install"] = item
+
+    assoc = ctx.try_call("ssm:ListResourceComplianceSummaries (Association)", lambda: list(paginate(
+        ssm, "list_resource_compliance_summaries", "ResourceComplianceSummaryItems",
+        Filters=[{"Key": "ComplianceType", "Values": ["Association"], "Type": "EQUAL"}])), default=[])
+    for a in assoc:
+        iid = a.get("ResourceId")
+        if not iid or a.get("ResourceType") not in ("ManagedInstance", None):
+            continue
+        r = inst.setdefault(iid, {"InstanceId": iid, "InstanceName": "", "Runs30d": 0, "Failed30d": 0,
+                                  "_last": None, "_fail": None, "_install": None})
+        r["AssociationStatus"] = a.get("Status", "")
+        r["AssociationsFailing"] = (a.get("NonCompliantSummary") or {}).get("NonCompliantCount", 0)
+        r["AssociationLastRun"] = (a.get("ExecutionSummary") or {}).get("ExecutionTime")
+
+    rows = []
+    for iid, r in sorted(inst.items()):
+        last, fail, inst_ok = r.pop("_last"), r.pop("_fail"), r.pop("_install")
+        rows.append({
+            "InstanceId": iid, "InstanceName": r.get("InstanceName", ""),
+            "LastRun": last[0] if last else None, "LastRunStatus": last[1] if last else "",
+            "LastRunOperation": last[2] if last else "", "LastRunDetail": last[3] if last else "",
+            "LastRunCommandId": last[4] if last else "",
+            "LastSuccessfulInstall": inst_ok[0] if inst_ok else None,
+            "Runs30d": r["Runs30d"], "Failed30d": r["Failed30d"],
+            "LastFailure": fail[0] if fail else None, "LastFailureStatus": fail[1] if fail else "",
+            "LastFailureCommandId": fail[4] if fail else "",
+            "AssociationStatus": r.get("AssociationStatus", ""),
+            "AssociationsFailing": r.get("AssociationsFailing", ""),
+            "AssociationLastRun": r.get("AssociationLastRun"),
+        })
+    return rows
+
+
+@collector("maintenance_window_runs", "Maintenance Window Runs", "patching", "ssm",
+           actions=["ssm:DescribeMaintenanceWindows", "ssm:DescribeMaintenanceWindowExecutions"])
+def maintenance_window_runs(ctx):
+    """One row per maintenance window: its runs in the last 35 days, the last result and last success."""
+    ssm = ctx.client("ssm")
+    since = _iso(datetime.now(timezone.utc) - timedelta(days=WINDOW_DAYS))
+    rows = []
+    for w in paginate(ssm, "describe_maintenance_windows", "WindowIdentities"):
+        wid = w["WindowId"]
+        runs = ctx.try_call(f"ssm:DescribeMaintenanceWindowExecutions {wid}", lambda: list(paginate(
+            ssm, "describe_maintenance_window_executions", "WindowExecutions", WindowId=wid,
+            Filters=[{"Key": "ExecutedAfter", "Values": [since]}])), default=None)
+        if runs is None:
+            continue
+        runs.sort(key=lambda e: e.get("StartTime") or datetime.min.replace(tzinfo=timezone.utc), reverse=True)
+        last = runs[0] if runs else {}
+        ok = next((e for e in runs if e.get("Status") == "SUCCESS"), {})
+        rows.append({
+            "WindowId": wid, "Name": w.get("Name", ""), "Enabled": w.get("Enabled"),
+            "Schedule": w.get("Schedule", ""), "Runs35d": len(runs),
+            "Failed35d": sum(e.get("Status") in ("FAILED", "TIMED_OUT") for e in runs),
+            "LastRunStart": last.get("StartTime"), "LastRunStatus": last.get("Status", ""),
+            "LastRunDetail": (last.get("StatusDetails") or "")[:200],
+            "LastRunExecutionId": last.get("WindowExecutionId", ""),
+            "LastSuccess": ok.get("StartTime"),
+            "NextRun": w.get("NextExecutionTime", ""),
+        })
+    return rows
+
+
+def _inspector_enabled(ctx, insp) -> dict | None:
+    """{'ec2': bool, 'ecr': bool, 'lambda': bool} for this account, or None when Inspector is off here.
+    Off is a state, not an error: CloudTrail, Config and GuardDuty shows it per region (Inspector column)."""
+    st = insp.batch_get_account_status(accountIds=[ctx.account]).get("accounts", [])
+    if not st or (st[0].get("state") or {}).get("status") not in ("ENABLED", "ENABLING"):
+        return None
+    rs = st[0].get("resourceState") or {}
+    return {k: (rs.get(k) or {}).get("status") == "ENABLED" for k in ("ec2", "ecr", "lambda")}
+
+
+@collector("inspector", "Inspector Findings", "patching", "inspector2",
+           actions=["inspector2:BatchGetAccountStatus", "inspector2:ListCoverage",
+                    "inspector2:ListFindingAggregations", "inspector2:ListFindings"])
+def inspector(ctx):
+    """One row per resource Inspector covers (EC2 instances, Lambda functions, ECR repositories):
+    scan status, severity counts and the critical/high CVEs with a fix available."""
+    insp = ctx.client("inspector2")
+    enabled = _inspector_enabled(ctx, insp)
+    if enabled is None:
+        return []
+    rows: dict[str, dict] = {}
+    for c in paginate(insp, "list_coverage", "coveredResources",
+                      filterCriteria={"resourceType": [{"comparison": "EQUALS", "value": t} for t in
+                                                       ("AWS_EC2_INSTANCE",)]}):
+        rid = c.get("resourceId", "")
+        st = c.get("scanStatus") or {}
+        rows[rid] = {"ResourceType": "EC2 Instance", "ResourceId": rid, "ScanStatus": st.get("statusCode", ""),
+                     "ScanReason": st.get("reason", ""), "ScanMode": c.get("scanMode", ""),
+                     "LastScanned": c.get("lastScannedAt"), "Critical": 0, "High": 0, "Medium": 0,
+                     "CriticalHighCVEs": "", "FixAvailable": 0, "ExploitAvailable": 0, "_cves": set()}
+    for agg_type, key, label in (("AWS_EC2_INSTANCE", "ec2InstanceAggregation", "EC2 Instance"),
+                                 ("AWS_LAMBDA_FUNCTION", "lambdaFunctionAggregation", "Lambda Function"),
+                                 ("REPOSITORY", "repositoryAggregation", "ECR Repository")):
+        for resp in ctx.try_call(f"inspector2:ListFindingAggregations {agg_type}", lambda: list(paginate(
+                insp, "list_finding_aggregations", "responses", aggregationType=agg_type)), default=[]):
+            a = next(iter(resp.values()), {}) if key not in resp else resp[key]
+            rid = a.get("instanceId") or a.get("functionName") or a.get("repository") or a.get("resourceId", "")
+            if not rid:
+                continue
+            sc = a.get("severityCounts") or {}
+            r = rows.setdefault(rid, {"ResourceType": label, "ResourceId": rid, "ScanStatus": "", "ScanReason": "",
+                                      "ScanMode": "", "LastScanned": None, "Critical": 0, "High": 0, "Medium": 0,
+                                      "CriticalHighCVEs": "", "FixAvailable": 0, "ExploitAvailable": 0,
+                                      "_cves": set()})
+            r.update({"Critical": sc.get("critical", 0), "High": sc.get("high", 0), "Medium": sc.get("medium", 0)})
+            if label == "EC2 Instance":
+                r["OperatingSystem"] = a.get("operatingSystem", "")
+    flt = {"findingStatus": [{"comparison": "EQUALS", "value": "ACTIVE"}],
+           "findingType": [{"comparison": "EQUALS", "value": "PACKAGE_VULNERABILITY"}],
+           "severity": [{"comparison": "EQUALS", "value": "CRITICAL"}, {"comparison": "EQUALS", "value": "HIGH"}]}
+    seen = 0
+    for f in paginate(insp, "list_findings", "findings", filterCriteria=flt):
+        seen += 1
+        if seen > INSPECTOR_FINDINGS_CAP:
+            ctx.note("InspectorFindingsCapped", f"more than {INSPECTOR_FINDINGS_CAP} critical/high Inspector findings "
+                     f"in {ctx.region}; CVE lists show the first {INSPECTOR_FINDINGS_CAP}", severity="info")
+            break
+        cve = (f.get("packageVulnerabilityDetails") or {}).get("vulnerabilityId", "")
+        for res in f.get("resources", []):
+            rid = res.get("id", "")
+            if res.get("type") == "AWS_LAMBDA_FUNCTION":
+                rid = rid.split(":function:")[-1].split(":")[0]
+            elif res.get("type") in ("AWS_ECR_CONTAINER_IMAGE",):
+                rid = ((res.get("details") or {}).get("awsEcrContainerImage") or {}).get("repositoryName", rid)
+            r = rows.get(rid)
+            if r is None:
+                continue
+            if cve:
+                r["_cves"].add(cve)
+            r["FixAvailable"] += f.get("fixAvailable") in ("YES", "PARTIAL")
+            r["ExploitAvailable"] += f.get("exploitAvailable") == "YES"
+    out = []
+    for r in rows.values():
+        cves = sorted(r.pop("_cves"))
+        r["CriticalHighCVEs"] = join(cves[:40]) + (f" (+{len(cves) - 40} more)" if len(cves) > 40 else "")
+        r["_cve_list"] = cves
+        out.append(r)
+    return sorted(out, key=lambda r: (-(r["Critical"] or 0), -(r["High"] or 0), r["ResourceId"]))

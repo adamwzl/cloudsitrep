@@ -117,6 +117,9 @@ Sheets, in order. Tabs are grouped by section and coloured by it (Excel can't fo
 | **Missing Patches** | Every missing or failed patch across the fleet, known-exploited first: severity, KEV CVEs and ransomware use, classification, KB, CVEs, oldest days missing, how many and which instances |
 | **Patch Coverage** | Per instance: which maintenance window or association patches it, the next install and scan, whether it reboots, and the gap: **missing patches that no schedule will install** |
 | **Image Age** | Patching at the source: the AMI behind each Auto Scaling group, launch template and set of running instances, its age and whether AWS deprecated it |
+| **Patch Run Results / Maintenance Window Runs** | Whether patching actually ran: last result per instance and per window, last success, failures |
+| **Inspector Findings** | Amazon Inspector per instance, function and repository: scan status, critical/high CVEs |
+| **End of Support** | Everything past, in paid extended support, or within 180 days of end of support, worst first: operating systems, Lambda runtimes, RDS/Aurora engines, EKS versions, Beanstalk platforms, ElastiCache and OpenSearch versions |
 | **Changes** | New findings, resolved findings, findings **not re-checked** (their data couldn't be read this run, so they're carried forward, never shown as resolved) and patch status changes since the last sitrep |
 | OS Summary, Software Summary | Instances per OS (with end-of-support flags); installed software across the fleet |
 | **SSM Managed / SSM Not Managed** | Every server registered with Systems Manager (problem nodes first), and every EC2 instance that isn't, with the likely cause and the fix |
@@ -147,6 +150,15 @@ Columns: critical, security, total missing and failed counts; patches pending re
 
 **Image Age** follows patching back to the source: Auto Scaling replaces instances from its launch template's AMI, so an image older than 90 days (`CLOUDSITREP_AMI_MAX_DAYS`) or deprecated by AWS brings replacements back unpatched. Only the image ID is read from launch template versions.
 
+**Did it run?** Schedules say what should happen; two sheets show what did:
+
+- **Patch Run Results**: per instance, the last `AWS-RunPatchBaseline` run of the last 30 days (Run Command keeps 30 days), its operation and status, the last failure and the last successful Install, plus State Manager association compliance (patch policies run as associations). A failed last run is a High finding with the exact `get-command-invocation` command to read its output.
+- **Maintenance Window Runs**: every window's runs in the last 35 days, the last result and the last success. A patching window whose last run failed is High; an enabled window that hasn't run in 35 days is Medium (wrong time zone, end date or cutoff).
+
+**Amazon Inspector, as a second opinion.** Where Inspector is on, **Inspector Findings** lists every EC2 instance, Lambda function and ECR repository it covers: scan status, critical/high/medium counts and the critical/high CVEs. Inspector reads the packages actually installed, independently of your patch baseline, so an instance with critical/high CVEs that Patch Manager calls **Compliant** means the baseline doesn't approve those fixes: a High finding. Inspector CVEs in the CISA KEV catalog are High; running instances Inspector doesn't scan are Low. Inspector off isn't an error: the **Account Monitoring** sheet shows its status per region.
+
+**Instances that are replaced, not patched.** Instances launched by an Auto Scaling group or an Elastic Beanstalk environment come back from their image at the next replacement, so patching them in place doesn't last. Their patching findings say so, and their fix command is the source's: `start-instance-refresh` for the group (after publishing a patched AMI), or a platform update for the Beanstalk environment, never `AWS-RunPatchBaseline` on the instance. Beanstalk environments without **managed platform updates** are a Medium finding with the command that turns them on.
+
 **Patch setup gaps** are raised in Operations Checks under *Patching*:
 
 | Check | Severity |
@@ -157,6 +169,10 @@ Columns: critical, security, total missing and failed counts; patches pending re
 | Auto Scaling launches from a deprecated image | High (Medium when stale, or a launch template) |
 | Critical or security patch missing over 30 days | High |
 | Running instance with no SSM agent | High |
+| Last patch run failed | High |
+| Maintenance window's last run failed | High |
+| Inspector finds critical/high CVEs that Patch Manager calls compliant | High |
+| Inspector: known-exploited CVE (CISA KEV) present | High |
 | Never scanned by Patch Manager | High |
 | Missing critical or security patches | High |
 | Failed patch installs | High |
@@ -168,6 +184,11 @@ Columns: critical, security, total missing and failed counts; patches pending re
 | Patched but reboot pending | Medium |
 | SSM agent offline | Medium |
 | Patching maintenance window disabled or without targets | Medium |
+| Enabled maintenance window hasn't run in 35 days | Medium |
+| State Manager association failing | Medium |
+| Elastic Beanstalk environment without managed platform updates | Medium |
+| Lambda function or container image with critical vulnerabilities (Inspector) | Medium |
+| Running instance not scanned by Inspector | Low |
 | SSM agent out of date | Low |
 | Running instances on a deprecated image | Low |
 
@@ -269,12 +290,14 @@ The marking appears as a banner at the top of the Briefing, Summary, Operations 
 
 | Category | Checks |
 |---|---|
-| Lifecycle | OS past or near end of support · previous-generation instance types · Auto Scaling group on a launch configuration |
-| Reliability & backup | RDS backups off · no deletion protection · DynamoDB PITR off · EC2/RDS/EFS/DynamoDB not in AWS Backup · stale recovery points · load balancer with no healthy targets · unhealthy Auto Scaling group · certificates expired or expiring within 45 days |
+| Lifecycle | OS past or near end of support · Lambda runtime deprecated or ending · database engine past standard support (RDS Extended Support charges) · EKS version past or near end of standard support · Beanstalk platform branch deprecated or retired · ElastiCache and OpenSearch versions past or near end of standard support · previous-generation instance types · Auto Scaling group on a launch configuration |
+| Reliability & backup | RDS backups off · no deletion protection · DynamoDB PITR off · EC2/RDS/EFS/DynamoDB not in AWS Backup · stale recovery points · load balancer with no healthy targets · unhealthy Auto Scaling group · certificates expired or expiring within 45 days · EC2 scheduled events (retirement, reboot) · EC2 status checks failing · unhealthy Beanstalk environment · VPN tunnel down · Direct Connect down · pending RDS maintenance and ElastiCache service updates · OpenSearch software update · KMS key scheduled for deletion · service quota 80%+ used · subnet running out of IP addresses |
 | Security | Security groups open to the internet (SSH/RDP High) · public RDS, S3, Lambda URLs, OpenSearch, EKS endpoints · plain-HTTP load balancers · IMDSv1 allowed · IAM console users without MFA (admins High) · old or unused access keys · root without MFA or with keys · unencrypted EBS, RDS and S3 |
-| Monitoring | CloudWatch alarms in ALARM · alarms with no actions |
-| Cost | Unattached EBS volumes · gp2 volumes · snapshots over a year old · unattached Elastic IPs · instances stopped over 30 days |
-| Housekeeping | Secrets without rotation or unread for 90 days · ECR without scan on push · SQS queues without a dead-letter queue |
+| Monitoring | CloudWatch alarms in ALARM · alarms with no actions · CloudTrail not logging a region · AWS Config not recording · GuardDuty off or holding high-severity findings · VPC without flow logs |
+| Cost | Unattached EBS volumes · gp2 volumes · snapshots over a year old · unattached Elastic IPs · instances stopped over 30 days · Reserved Instance or Savings Plan ending within 60 days · log group kept forever (1 GB+) |
+| Housekeeping | Secrets without rotation or unread for 90 days · ECR without scan on push · SQS queues without a dead-letter queue · unattached network interfaces · security groups nothing uses |
+
+Lambda runtime, ElastiCache and OpenSearch dates have no AWS API: they're bundled in `cloudsitrep/data/lambda_runtimes.csv` and `engine_support.csv` with the AWS page and check date for each row (override with `CLOUDSITREP_LAMBDA_RUNTIMES_CSV` / `CLOUDSITREP_ENGINE_SUPPORT_CSV`). RDS, Aurora and EKS dates come live from AWS (`DescribeDBMajorEngineVersions`, `DescribeClusterVersions`), Beanstalk from the platform branch lifecycle.
 
 A check only reports on data that was actually read. If a call was denied in a region, that check is marked *Partly checked* and raises no findings from the missing data. Thresholds are constants at the top of `cloudsitrep/opschecks.py` and `cloudsitrep/patching.py`.
 
@@ -282,12 +305,13 @@ A check only reports on data that was actually read. If a call was denied in a r
 
 | Group | Resource types |
 |---|---|
-| `core` | EC2 instances (OS and version, end-of-support status, SSM agent, installed software, IMDSv2), EBS volumes and snapshots, VPCs, subnets, security group rules, load balancers (listeners, TLS policy, target health), RDS instances and clusters, S3 buckets |
+| `core` | EC2 instances (OS and version, end-of-support status, SSM agent, installed software, IMDSv2), EC2 status checks and scheduled events, EBS volumes and snapshots, VPCs, subnets, security group rules, load balancers (listeners, TLS policy, target health), RDS instances and clusters, RDS/Aurora engine support dates, S3 buckets |
 | `ssm` | Systems Manager nodes: the **SSM Managed** and **SSM Not Managed** sheets (with likely cause and fix for each unmanaged instance) |
-| `patching` | Patch compliance per instance, patch details, patch baselines, patch schedules (maintenance windows and associations) |
-| `ops` | NAT gateways, VPC endpoints, Transit Gateways, Elastic IPs, Auto Scaling groups, ECS, ECR, DynamoDB, ElastiCache, EFS, SQS, SNS, Secrets Manager (names and rotation only, never values), CloudFront, API Gateway, AWS Backup plans and protected resources, CloudWatch alarms |
+| `patching` | Patch compliance per instance, patch details, patch baselines, patch schedules (maintenance windows and associations), patch run results, maintenance window runs, Amazon Inspector coverage and findings, image age |
+| `ops` | NAT gateways, VPC endpoints, Transit Gateways, Site-to-Site VPN, Direct Connect, Elastic IPs, network interfaces, Auto Scaling groups, ECS, ECR, DynamoDB, ElastiCache, EFS, SQS, SNS, Secrets Manager (names and rotation only, never values), KMS keys (customer-managed), CloudFront, API Gateway, AWS Backup plans and protected resources, CloudWatch alarms and log groups, pending maintenance (RDS, ElastiCache), service quotas with usage, CloudTrail / Config / GuardDuty / Inspector status per region |
 | `iam` | Users (MFA, console access, key age and last use, admin flag), roles, customer-managed policies, account settings |
-| `stack` | OpenSearch, EKS, Lambda, Route 53, ACM certificates |
+| `stack` | Elastic Beanstalk environments (health, platform lifecycle, managed updates), OpenSearch (including service software updates), EKS and Kubernetes version support dates, Lambda, Route 53, ACM certificates |
+| `cost` | Spend by service, AWS forecast, Cost Optimization Hub, Compute Optimizer, Reserved Instances (EC2, RDS) and Savings Plans |
 
 ## Operating system detection and end of support
 

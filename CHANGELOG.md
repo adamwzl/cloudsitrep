@@ -4,6 +4,34 @@ All notable changes to CloudSitrep (named CloudCensus before 0.6.0). Dates are U
 
 Builds delivered between 0.1.0 and 0.2.0 still reported version 0.1.0; they are grouped here as 0.1.1.
 
+## [0.12.0] - 2026-12-15
+
+### Added - patching: did it run, and a second opinion
+- **Patch Run Results**: per instance, the last `AWS-RunPatchBaseline` run of the last 30 days (operation, status, detail), last failure, last successful Install, and State Manager association compliance. New checks: *Last patch run failed* (High, with the `get-command-invocation` command to read the output) and *State Manager association failing* (Medium).
+- **Maintenance Window Runs**: every window's runs over 35 days, last result, last success. Checks: *Maintenance window's last run failed* (High) and *Enabled maintenance window hasn't run in 35 days* (Medium).
+- **Amazon Inspector** (where enabled): coverage and findings per EC2 instance, Lambda function and ECR repository. Checks: *Inspector finds critical/high CVEs that Patch Manager calls compliant* (High: the baseline has a gap), *known-exploited CVE (CISA KEV) present* (High), *Lambda function or container image with critical vulnerabilities* (Medium), *Running instance not scanned by Inspector* (Low). Inspector off is shown as a status, not an error.
+- **Replaced, not patched**: patching findings on instances owned by an Auto Scaling group or Elastic Beanstalk environment now say so, and their fix command fixes the source (`start-instance-refresh` per group after a patched AMI, or a Beanstalk platform update) instead of `AWS-RunPatchBaseline` on an instance that will be replaced.
+
+### Added - lifecycle
+- **End of Support** sheet (new Lifecycle section): every OS, Lambda runtime, RDS/Aurora engine, EKS version, Beanstalk platform, ElastiCache (Redis OSS) and OpenSearch/Elasticsearch version that is past end of support, on paid extended support, or within 180 days - worst first, with dates and source. RDS/Aurora and EKS dates are live from AWS (`DescribeDBMajorEngineVersions`, `DescribeClusterVersions`); Lambda, ElastiCache and OpenSearch dates are bundled CSVs citing AWS pages (`CLOUDSITREP_LAMBDA_RUNTIMES_CSV`, `CLOUDSITREP_ENGINE_SUPPORT_CSV`).
+- Lifecycle checks for each of those, High when past standard support (extended support costs money), Medium within 180 days.
+- **Elastic Beanstalk environments**: health, platform branch lifecycle, managed platform updates (with the command to turn them on).
+
+### Added - health, connectivity, capacity, monitoring, housekeeping
+- **EC2 Health and Events**: status checks and scheduled events (retirement, stop, reboot, maintenance); events marked [Completed]/[Canceled] are ignored.
+- **VPN Connections** (tunnels up) and **Direct Connect** (connections and virtual interfaces).
+- **Pending Maintenance**: RDS pending maintenance actions (with the `apply-pending-maintenance-action` command) and ElastiCache service updates not applied; OpenSearch Domains gains service-software-update columns.
+- **Service Quotas**: EC2 quotas with a CloudWatch usage metric (24-hour peak) and the VPC, network interface and Elastic IP quotas (counted from the inventory); 80%+ used is Medium, 95%+ High.
+- Subnets running out of IP addresses; VPCs without flow logs (data already collected, now checked).
+- **Account Monitoring**: per region, CloudTrail logging, AWS Config recording, GuardDuty status and high/medium findings, Inspector status.
+- **KMS Keys** (customer-managed; scheduled deletion is High), **CloudWatch Log Groups** (kept forever and 1 GB+), **Network Interfaces** (unattached ENIs; security groups nothing uses).
+- **Reserved Instances** (EC2, RDS) and **Savings Plans** ending within 60 days.
+- Fix commands for log retention, unattached ENIs, unused security groups, cancelling a KMS key deletion, VPC flow logs and Beanstalk managed updates.
+
+### Changed
+- 65 collectors (was 48); the read-only policy has 128 actions (was 92), all Describe/List/Get/BatchGet. Redeploy `policies/cloudsitrep-readonly.json` (and the member-role template for multi-account scans) before the first run.
+- `preflight` knows the new endpoints (Inspector, Service Quotas, CloudTrail, Config, GuardDuty, KMS, Logs, Beanstalk, Direct Connect, Savings Plans).
+
 ## [0.11.0] - 2026-12-15
 
 ### Added

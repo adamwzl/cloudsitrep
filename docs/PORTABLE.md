@@ -58,11 +58,12 @@ uses a gateway endpoint. Exit code 0 means everything is reachable, 3 that somet
 What a full scan reaches, per region you scan: `sts`, `ec2`, `ssm`, `autoscaling`, `elasticloadbalancing`,
 `rds`, `resource-groups`, `s3` (gateway), plus, for the `ops` and `stack` groups, `ecs`, `ecr.api`, `dynamodb`,
 `elasticache`, `elasticfilesystem`, `sqs`, `sns`, `secretsmanager`, `backup`, `monitoring`, `apigateway`,
-`es`, `eks`, `lambda`, `acm`, and `compute-optimizer` for the `cost` group. Preflight prints the exact list
+`es`, `eks`, `lambda`, `acm`, `elasticbeanstalk`, `directconnect`, `kms`, `logs`, `cloudtrail`, `config`,
+`guardduty`, `servicequotas`, `inspector2`, and `compute-optimizer` for the `cost` group. Preflight prints the exact list
 for your selection; scan only the groups you need (`-s core,ssm,patching`) to need fewer endpoints.
 
 Global services have one endpoint: IAM, Route 53 and CloudFront in us-east-1 (GovCloud: us-gov-west-1),
-and Cost Explorer and Cost Optimization Hub in us-east-1 (commercial only). IAM's VPC endpoint can only be
+and Cost Explorer, Cost Optimization Hub and Savings Plans in us-east-1 (commercial only). IAM's VPC endpoint can only be
 created in that region; a VPC elsewhere reaches it over Transit Gateway or peering with a shared private
 hosted zone, or leaves the `iam` group out.
 

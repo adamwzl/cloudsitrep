@@ -31,6 +31,10 @@ def opensearch_domains(ctx):
                 "FineGrainedAccessControl": (d.get("AdvancedSecurityOptions") or {}).get("Enabled"),
                 "SAML": ((d.get("AdvancedSecurityOptions") or {}).get("SAMLOptions") or {}).get("Enabled"),
                 "Endpoint": d.get("Endpoint") or join((d.get("Endpoints") or {}).values()),
+                "SoftwareUpdate": "available" if (d.get("ServiceSoftwareOptions") or {}).get("UpdateAvailable")
+                else (d.get("ServiceSoftwareOptions") or {}).get("UpdateStatus", ""),
+                "SoftwareNewVersion": (d.get("ServiceSoftwareOptions") or {}).get("NewVersion", ""),
+                "SoftwareAutoUpdateDate": (d.get("ServiceSoftwareOptions") or {}).get("AutomatedUpdateDate"),
                 "_arn": d.get("ARN", ""),
             })
     return rows

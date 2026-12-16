@@ -1,0 +1,202 @@
+"""End of Support register: everything running a version that is past, or near, the end of support.
+
+One place for all lifecycle dates, worst first:
+
+| Resource | Where the date comes from |
+|---|---|
+| EC2 operating systems | data/os_support.csv (vendor pages) - only the flagged ones; OS Summary has the rest |
+| Lambda runtimes | data/lambda_runtimes.csv (AWS Lambda runtime tables) |
+| RDS and Aurora engines | rds:DescribeDBMajorEngineVersions (live) |
+| EKS clusters | eks:DescribeClusterVersions (live) |
+| Elastic Beanstalk platforms | elasticbeanstalk:DescribePlatformVersion branch lifecycle (live) |
+| ElastiCache (Redis OSS) and OpenSearch / Elasticsearch | data/engine_support.csv (AWS pages) |
+
+Past standard support, RDS, Aurora, EKS, ElastiCache and OpenSearch keep running on paid
+Extended Support (security fixes only), so "Extended support" is both a lifecycle and a cost finding.
+"""
+from __future__ import annotations
+
+import csv
+import os
+from datetime import date, datetime
+from functools import lru_cache
+from pathlib import Path
+
+from .runner import ScanResult
+
+SOON_DAYS = 180          # "ends within" window for planning
+
+PAST = "Past end of support"
+EXTENDED = "Extended support (extra cost)"
+SOON = f"Ends within {SOON_DAYS} days"
+DEPRECATED = "Deprecated (retirement announced)"
+SUPPORTED = "Supported"
+UNKNOWN = "Unknown"
+ORDER = {PAST: 0, EXTENDED: 1, DEPRECATED: 2, SOON: 3, UNKNOWN: 4, SUPPORTED: 5}
+
+DATA = Path(__file__).parent / "data"
+
+
+@lru_cache(maxsize=4)
+def _csv(name: str, env: str) -> tuple:
+    path = os.environ.get(env) or str(DATA / name)
+    with open(path, newline="", encoding="utf-8") as fh:
+        return tuple(csv.DictReader(fh))
+
+
+def lambda_runtimes() -> dict[str, dict]:
+    return {r["runtime"]: r for r in _csv("lambda_runtimes.csv", "CLOUDSITREP_LAMBDA_RUNTIMES_CSV")}
+
+
+def engine_support() -> list[dict]:
+    return list(_csv("engine_support.csv", "CLOUDSITREP_ENGINE_SUPPORT_CSV"))
+
+
+def _d(v) -> date | None:
+    if not v:
+        return None
+    if isinstance(v, datetime):
+        return v.date()
+    if isinstance(v, date):
+        return v
+    try:
+        return date.fromisoformat(str(v)[:10])
+    except ValueError:
+        return None
+
+
+def classify(today: date, std_end, ext_end=None) -> str:
+    std, ext = _d(std_end), _d(ext_end)
+    if std is None:
+        return UNKNOWN
+    if today > std:
+        if ext and today <= ext:
+            return EXTENDED
+        return PAST
+    if (std - today).days <= SOON_DAYS:
+        return SOON
+    return SUPPORTED
+
+
+def rds_major(engine: str, version: str, majors: list[str]) -> str | None:
+    """The major version (as RDS names it) that an engine version belongs to: the longest listed major
+    that equals the version or prefixes it ("8.0" for "8.0.mysql_aurora.3.05.2", "14" for "14.9")."""
+    hits = [m for m in majors if version == m or version.startswith(m + ".")]
+    return max(hits, key=len) if hits else None
+
+
+def support_rows(res: ScanResult, today: date | None = None) -> list[dict]:
+    today = today or res.started.date()
+    R = res.rows
+    out: list[dict] = []
+
+    def add(rtype, rid, name, region, acct, version, status, std, ext, note, source):
+        out.append({"Status": status, "ResourceType": rtype, "Resource": rid, "Name": name or "",
+                    "Version": version or "", "StandardSupportEnds": _d(std), "ExtendedSupportEnds": _d(ext),
+                    "DaysLeft": (_d(std) - today).days if _d(std) else None, "Note": note, "Source": source,
+                    "Account": acct or res.account, "Region": region or ""})
+
+    for i in R.get("ec2_instances", []):
+        sup = str(i.get("OSSupport") or "")
+        if sup:
+            add("EC2 Instance", i.get("InstanceId"), i.get("Name"), i.get("Region"), i.get("Account"),
+                i.get("OS"), SOON if sup.startswith("Support ends") else PAST, None, None, sup, "os_support.csv")
+
+    runtimes = lambda_runtimes()
+    for f in R.get("lambda_functions", []):
+        rt = str(f.get("Runtime") or "")
+        if not rt or rt == "Image":
+            continue
+        info = runtimes.get(rt)
+        if not info:
+            add("Lambda Function", f.get("FunctionName"), f.get("FunctionName"), f.get("Region"), f.get("Account"),
+                rt, UNKNOWN, None, None, "runtime not in lambda_runtimes.csv", "lambda_runtimes.csv")
+            continue
+        status = classify(today, info["deprecation"])
+        note = f"{info['name']}: deprecated {info['deprecation']}"
+        if info.get("block_update"):
+            note += f"; function create blocked from {info['block_create']}, update from {info['block_update']}"
+        add("Lambda Function", f.get("FunctionName"), f.get("FunctionName"), f.get("Region"), f.get("Account"),
+            rt, status, info["deprecation"], None, note, "lambda_runtimes.csv")
+
+    life = {}
+    for r in R.get("rds_engine_lifecycle", []):
+        life.setdefault(r.get("Engine"), {})[str(r.get("MajorVersion"))] = r
+    if life:
+        for kind, key, rows in (("RDS Cluster", "DBClusterIdentifier", R.get("rds_clusters", [])),
+                                ("RDS Instance", "DBInstanceIdentifier", R.get("rds_instances", []))):
+            for d in rows:
+                eng, ver = str(d.get("Engine") or ""), str(d.get("EngineVersion") or "")
+                if kind == "RDS Instance" and (d.get("ClusterIdentifier") or eng.startswith("aurora")):
+                    continue                         # the cluster row covers Aurora / Multi-AZ cluster members
+                majors = life.get(eng)
+                if not majors:
+                    continue                         # commercial engines (Oracle, SQL Server): vendor lifecycle
+                m = rds_major(eng, ver, list(majors))
+                if not m:
+                    add(kind, d.get(key), d.get(key), d.get("Region"), d.get("Account"), f"{eng} {ver}", UNKNOWN,
+                        None, None, "major version not listed by DescribeDBMajorEngineVersions",
+                        "rds:DescribeDBMajorEngineVersions")
+                    continue
+                lc = majors[m]
+                status = classify(today, lc.get("StandardSupportEnds"), lc.get("ExtendedSupportEnds"))
+                note = (f"{eng} {m}: standard support ends {str(lc.get('StandardSupportEnds'))[:10]}"
+                        + (f", RDS Extended Support until {str(lc.get('ExtendedSupportEnds'))[:10]}"
+                           if lc.get("ExtendedSupportEnds") else ""))
+                add(kind, d.get(key), d.get(key), d.get("Region"), d.get("Account"), f"{eng} {ver}", status,
+                    lc.get("StandardSupportEnds"), lc.get("ExtendedSupportEnds"), note,
+                    "rds:DescribeDBMajorEngineVersions")
+
+    eks = {str(v.get("KubernetesVersion")): v for v in R.get("eks_versions", [])}
+    for c in R.get("eks_clusters", []):
+        v = eks.get(str(c.get("Version")))
+        if not eks:
+            break
+        if not v:
+            add("EKS Cluster", c.get("ClusterName"), c.get("ClusterName"), c.get("Region"), c.get("Account"),
+                c.get("Version"), PAST, None, None, "Kubernetes version no longer listed by EKS",
+                "eks:DescribeClusterVersions")
+            continue
+        status = classify(today, v.get("StandardSupportEnds"), v.get("ExtendedSupportEnds"))
+        add("EKS Cluster", c.get("ClusterName"), c.get("ClusterName"), c.get("Region"), c.get("Account"),
+            c.get("Version"), status, v.get("StandardSupportEnds"), v.get("ExtendedSupportEnds"),
+            f"Kubernetes {c.get('Version')}: {v.get('Status') or ''}".strip(), "eks:DescribeClusterVersions")
+
+    for e in R.get("beanstalk_environments", []):
+        branch = str(e.get("BranchLifecycle") or "")
+        status = {"Retired": PAST, "Deprecated": DEPRECATED, "Supported": SUPPORTED, "Beta": SUPPORTED}.get(branch, UNKNOWN)
+        add("Beanstalk Environment", e.get("EnvironmentName"), e.get("Application"), e.get("Region"), e.get("Account"),
+            e.get("Platform"), status, None, None,
+            f"platform branch {e.get('PlatformBranch') or '?'}: {branch or 'lifecycle unknown'}",
+            "elasticbeanstalk:DescribePlatformVersion")
+
+    table = engine_support()
+    seen_cache = set()
+    for c in R.get("elasticache_clusters", []):
+        eng, ver = str(c.get("Engine") or "").lower(), str(c.get("EngineVersion") or "")
+        if eng != "redis" or not ver:
+            continue                                # Valkey and Memcached: no published end dates
+        row = next((t for t in table if t["service"] == "elasticache" and t["engine"] == "redis"
+                    and ver.split(".")[0] == t["version"]), None)
+        rid = c.get("ReplicationGroup") or c.get("CacheClusterId")   # one row per replication group
+        if row and (c.get("Account"), c.get("Region"), rid) not in seen_cache:
+            seen_cache.add((c.get("Account"), c.get("Region"), rid))
+            add("ElastiCache Cluster", rid, rid, c.get("Region"), c.get("Account"), f"Redis OSS {ver}",
+                classify(today, row["standard_support_ends"], row["extended_support_ends"]),
+                row["standard_support_ends"], row["extended_support_ends"], row["note"], "engine_support.csv")
+    for d in R.get("opensearch_domains", []):
+        raw = str(d.get("EngineVersion") or "")
+        eng, _, ver = raw.partition("_")
+        row = next((t for t in table if t["service"] == "opensearch" and t["engine"] == eng and t["version"] == ver),
+                   None)
+        if row:
+            add("OpenSearch Domain", d.get("DomainName"), d.get("DomainName"), d.get("Region"), d.get("Account"),
+                raw, classify(today, row["standard_support_ends"], row["extended_support_ends"]),
+                row["standard_support_ends"], row["extended_support_ends"], row["note"], "engine_support.csv")
+        elif eng:
+            add("OpenSearch Domain", d.get("DomainName"), d.get("DomainName"), d.get("Region"), d.get("Account"),
+                raw, SUPPORTED, None, None, "no end of support announced", "engine_support.csv")
+
+    out.sort(key=lambda r: (ORDER.get(r["Status"], 9), r["DaysLeft"] if r["DaysLeft"] is not None else 99999,
+                            r["ResourceType"], str(r["Resource"])))
+    return out

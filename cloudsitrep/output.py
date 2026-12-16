@@ -157,25 +157,27 @@ SECTIONS = [
     ("Overview", "1F3864", ["Briefing", "Summary", "Fix First", "Operations Checks", "Fix Commands", "Changes"], []),
     ("Systems Manager", "00A3A3", [], ["ssm_managed_nodes", "__SSM Not Managed"]),
     ("Patching", "7030A0", ["Patch Dashboard"],
-     ["patch_compliance", "__Missing Patches", "__Patch Coverage", "patch_details", "patch_baselines",
-      "patch_schedules", "image_age"]),
+     ["patch_compliance", "__Missing Patches", "__Patch Coverage", "patch_runs", "maintenance_window_runs",
+      "inspector", "patch_details", "patch_baselines", "patch_schedules", "image_age"]),
+    ("Lifecycle", "C00000", [], ["__End of Support", "rds_engine_lifecycle", "eks_versions"]),
     ("Cost", "806000", ["Cost Dashboard", "Savings Recommendations", "Delete Candidates"],
-     ["cost_by_service", "cost_forecast", "cost_optimization_hub", "compute_optimizer"]),
+     ["cost_by_service", "cost_forecast", "cost_optimization_hub", "compute_optimizer", "reservations",
+      "savings_plans"]),
     ("Compute", "2E75B6", ["OS Summary", "Software Summary"],
-     ["ec2_instances", "software_inventory", "autoscaling_groups", "lambda_functions", "ecs_clusters",
-      "ecr_repositories", "eks_clusters"]),
+     ["ec2_instances", "ec2_health", "software_inventory", "autoscaling_groups", "beanstalk_environments",
+      "lambda_functions", "ecs_clusters", "ecr_repositories", "eks_clusters"]),
     ("Network", "00B0F0", [],
      ["vpcs", "subnets", "security_group_rules", "load_balancers", "nat_gateways", "vpc_endpoints",
-      "transit_gateways", "elastic_ips", "route53_zones", "cloudfront_distributions", "api_gateways",
-      "acm_certificates"]),
+      "transit_gateways", "vpn_connections", "direct_connect", "elastic_ips", "network_interfaces",
+      "route53_zones", "cloudfront_distributions", "api_gateways", "acm_certificates"]),
     ("Storage & backup", "548235", [],
      ["ebs_volumes", "ebs_snapshots", "s3_buckets", "efs_filesystems", "backup_plans", "backup_protected_resources"]),
     ("Databases & messaging", "C55A11", [],
-     ["rds_instances", "rds_clusters", "dynamodb_tables", "elasticache_clusters", "opensearch_domains",
-      "sqs_queues", "sns_topics"]),
+     ["rds_instances", "rds_clusters", "pending_maintenance", "dynamodb_tables", "elasticache_clusters",
+      "opensearch_domains", "sqs_queues", "sns_topics"]),
     ("Identity & secrets", "BF8F00", [],
-     ["iam_users", "iam_roles", "iam_policies", "iam_account_settings", "secrets"]),
-    ("Monitoring", "7F7F7F", [], ["cloudwatch_alarms"]),
+     ["iam_users", "iam_roles", "iam_policies", "iam_account_settings", "secrets", "kms_keys"]),
+    ("Monitoring", "7F7F7F", [], ["account_monitoring", "cloudwatch_alarms", "log_groups", "service_quotas"]),
 ]
 # Data sheets: row 1 is the navigation bar, row 2 the column headers
 DATA_HEADER_ROW = 2
@@ -183,14 +185,16 @@ DATA_HEADER_ROW = 2
 SECTION_NOTES = {
     "Overview": "Start here: the bottom line, key figures, what needs doing and what changed.",
     "Systems Manager": "Which servers SSM manages and which it doesn't (and why). Patch Manager only sees managed servers.",
-    "Patching": "Patch Manager status: who is compliant, what is missing, and how patching is set up.",
+    "Patching": "Patch Manager status: who is compliant, what is missing, how patching is set up, whether it "
+                "ran, and what Amazon Inspector finds.",
+    "Lifecycle": "Everything past or near end of support: operating systems, runtimes, engines and platforms.",
     "Cost": "What the account costs, what to right-size or delete, and next month if every recommendation is done.",
     "Compute": "What is running: instances, operating systems, installed software, containers and functions.",
     "Network": "How it is connected and exposed: VPCs, firewall rules, load balancers, DNS and certificates.",
     "Storage & backup": "Where data lives and whether it is backed up.",
     "Databases & messaging": "Databases, caches, search domains, queues and topics.",
     "Identity & secrets": "Who and what can sign in or act: users, roles, policies, secrets (metadata only).",
-    "Monitoring": "CloudWatch alarms and their current state.",
+    "Monitoring": "Is anyone watching: CloudTrail, Config, GuardDuty, Inspector, alarms, logs and quota headroom.",
     "Other": "Sheets that don't belong to a section above.",
 }
 # One line per sheet for the Briefing's workbook guide (collector key, or report sheet name)
@@ -209,6 +213,24 @@ SHEET_NOTES = {
     "patch_details": "Each instance's patches, grouped per instance (+/- to expand).",
     "patch_baselines": "Patch baselines in use: approval rules, default per OS, patch groups.",
     "patch_schedules": "When patching runs: maintenance windows and State Manager associations.",
+    "patch_runs": "Did patching run: each instance's last AWS-RunPatchBaseline result (30 days) and association status.",
+    "maintenance_window_runs": "Each maintenance window's runs in the last 35 days: last result and last success.",
+    "inspector": "Amazon Inspector per instance, function and repository: scan status, critical/high CVEs.",
+    "End of Support": "Everything past, in paid extended, or within 180 days of end of support - worst first.",
+    "rds_engine_lifecycle": "RDS and Aurora major versions: end of standard and Extended Support (from AWS).",
+    "eks_versions": "Kubernetes versions on EKS: end of standard and extended support (from AWS).",
+    "ec2_health": "Running instances: status checks and scheduled events (retirement, reboots).",
+    "beanstalk_environments": "Elastic Beanstalk: health, platform branch lifecycle, managed platform updates.",
+    "vpn_connections": "Site-to-Site VPN connections and how many tunnels are up.",
+    "direct_connect": "Direct Connect connections and virtual interfaces, and their state.",
+    "network_interfaces": "Every network interface (ENI): what it is attached to, security groups.",
+    "pending_maintenance": "RDS pending maintenance and ElastiCache service updates not yet applied.",
+    "kms_keys": "Customer-managed KMS keys: state, aliases, scheduled deletion.",
+    "account_monitoring": "Per region: CloudTrail logging, Config recording, GuardDuty and Inspector status.",
+    "log_groups": "CloudWatch log groups: retention and stored size.",
+    "service_quotas": "EC2/VPC quotas: limit, peak usage (CloudWatch) or count, and % used.",
+    "reservations": "Active EC2 and RDS Reserved Instances and when they end.",
+    "savings_plans": "Active Savings Plans and when they end.",
     "image_age": "Patching at the source: age and deprecation of the AMI behind each Auto Scaling group and template.",
     "Patch Coverage": "Per instance: which schedule patches it, next scan and install, reboot - and gaps.",
     "Cost Dashboard": "Last month, this month so far, AWS's forecast, savings found, next month if all are done.",
@@ -260,6 +282,12 @@ SHEET_NOTES = {
     "cloudwatch_alarms": "CloudWatch alarms and their current state.",
 }
 SECTION_OF = {k: name for name, _, _, keys in SECTIONS for k in keys}
+LIFECYCLE_SOURCES = ("ec2_instances", "lambda_functions", "rds_engine_lifecycle", "eks_versions",
+                     "beanstalk_environments", "elasticache_clusters", "opensearch_domains")
+
+
+def _has_lifecycle(res) -> bool:
+    return any(k in res.rows for k in LIFECYCLE_SOURCES)
 _KEY_ORDER = [k for _, _, _, keys in SECTIONS for k in keys if not k.startswith("__")]
 
 
@@ -543,6 +571,26 @@ def write_xlsx(res: ScanResult, path: Path, account_name: str = "", ops=None, ca
         _colour_column(sh, "Coverage", PatternFill, {"Not scheduled": "F8CBAD", "Scan only": "FFE699",
                                                      "Schedule disabled": "F8CBAD", "Installs": "C6EFCE",
                                                      "Unknown (schedule data unreadable)": "EDEDED"})
+
+    # Lifecycle: the End of Support register
+    if _has_lifecycle(res):
+        from .lifecycle import support_rows
+        sup = support_rows(res)
+        sh = wb.create_sheet("End of Support")
+        cols = ["Status", "ResourceType", "Resource", "Name", "Account", "Region", "Version",
+                "StandardSupportEnds", "ExtendedSupportEnds", "DaysLeft", "Note", "Source"]
+        start_table(sh, cols)
+        for r in sup:
+            sh.append([_cell(r[c]) for c in cols])
+        if not sup:
+            sh.append(("", "", "Nothing in this scan has a published end of support date"))
+        style_header(sh, len(cols))
+        if sup:
+            filter_all(sh)
+        autosize(sh, sup, cols)
+        from .lifecycle import DEPRECATED, EXTENDED, PAST, SOON, SUPPORTED
+        _colour_column(sh, "Status", PatternFill, {PAST: "F8CBAD", EXTENDED: "F8CBAD", DEPRECATED: "FFE699",
+                                                   SOON: "FFE699", SUPPORTED: "C6EFCE"})
 
     # Systems Manager: EC2 instances SSM doesn't manage, with the likely cause and the fix
     if "ssm_managed_nodes" in res.rows:
@@ -829,6 +877,9 @@ def sheet_counts(res: ScanResult, sheet_for: dict) -> dict:
     if "patch_schedules" in res.rows and "ec2_instances" in res.rows:
         from .schedule import coverage_rows
         counts["Patch Coverage"] = len(coverage_rows(res))
+    if _has_lifecycle(res):
+        from .lifecycle import support_rows
+        counts["End of Support"] = len(support_rows(res))
     if "patch_compliance" in res.rows:
         from .fixfirst import fix_first_rows
         counts["Fix First"] = len(fix_first_rows(res))
@@ -969,7 +1020,9 @@ def add_navigation(wb, res: ScanResult, link_font) -> None:
                     rows.setdefault(v, r)
         for title, header in (("Patch Compliance", "InstanceId"), ("SSM Managed", "InstanceId"),
                               ("Fix First", "InstanceId"),
-                              ("Patch Coverage", "InstanceId"),
+                              ("Patch Coverage", "InstanceId"), ("Patch Run Results", "InstanceId"),
+                              ("EC2 Health and Events", "InstanceId"), ("Inspector Findings", "ResourceId"),
+                              ("End of Support", "Resource"),
                               ("SSM Not Managed", "InstanceId"), ("Operations Checks", "Resource")):
             if title not in names or not rows:
                 continue
@@ -1184,6 +1237,9 @@ def write_csv(res: ScanResult, directory: Path, ops=None) -> Path:
     if "patch_schedules" in res.rows and "ec2_instances" in res.rows:
         from .schedule import coverage_rows
         extra.append(("Patch Coverage", coverage_rows(res)))
+    if _has_lifecycle(res):
+        from .lifecycle import support_rows
+        extra.append(("End of Support", support_rows(res)))
     if "patch_compliance" in res.rows:
         from .fixfirst import fix_first_rows
         extra.insert(0, ("Fix First", fix_first_rows(res)))
