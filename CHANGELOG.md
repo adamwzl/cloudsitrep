@@ -4,7 +4,7 @@ All notable changes to CloudSitrep (named CloudCensus before 0.6.0). Dates are U
 
 Builds delivered between 0.1.0 and 0.2.0 still reported version 0.1.0; they are grouped here as 0.1.1.
 
-## [Unreleased]
+## [0.12.3] - 2026-12-16
 
 ### Fixed
 - **Patch Run Failures no longer takes 18+ minutes on large accounts.** 0.12.1 asked SSM for failed invocations only (`ListCommandInvocations` filtered by status), but SSM applies those filters while paging through the whole Run Command history, so a big fleet still meant hundreds of calls - one pass per status. It now lists the patch runs themselves (`ListCommands`: one record per run, a few dozen a month, each with its own error counts) and opens only the runs that had errors, by command ID (a direct lookup; newest first, at most 25). Run history is never paged through.
