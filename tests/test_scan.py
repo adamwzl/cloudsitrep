@@ -50,6 +50,8 @@ def fake_creds(monkeypatch):
                  "AWS_SESSION_TOKEN": "testing", "AWS_DEFAULT_REGION": REGION}.items():
         monkeypatch.setenv(k, v)
     monkeypatch.delenv("AWS_PROFILE", raising=False)
+    # moto answers inside botocore, not on the network: no reachability probe unless a test asks
+    monkeypatch.setenv("CLOUDSITREP_PROBE", "off")
 
 
 def seed():
@@ -1977,3 +1979,166 @@ def test_cost_savings_dedupe_and_next_month(tmp_path):
     dc = wb["Delete Candidates"]
     ids = {r[3] for r in dc.iter_rows(min_row=3, values_only=True)}
     assert {"vol-free", "3.3.3.3"} <= ids and "i-mid" not in ids
+
+
+# ---- networks with no internet (VPC endpoints only) --------------------------------------------
+
+@pytest.fixture
+def only_some_routes(monkeypatch):
+    """Probe on, no proxy; hosts whose name contains a blocked word have no route."""
+    from cloudsitrep import session as sess
+    blocked: set[str] = set()
+    tried: list[str] = []
+    for v in ("HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"):
+        monkeypatch.delenv(v, raising=False)
+    monkeypatch.setenv("CLOUDSITREP_PROBE", "on")
+
+    def connect(host, port):
+        tried.append(host)
+        return not any(b in host for b in blocked)
+    monkeypatch.setattr(sess._Probe, "_connect", staticmethod(connect))
+    return blocked, tried
+
+
+def test_vpc_endpoint_names():
+    from cloudsitrep.session import vpc_endpoint_name
+    assert vpc_endpoint_name("ec2.us-west-2.amazonaws.com") == "com.amazonaws.us-west-2.ec2"
+    assert vpc_endpoint_name("iam.amazonaws.com") == "com.amazonaws.iam"
+    assert vpc_endpoint_name("ssm-fips.us-gov-west-1.amazonaws.com") == "com.amazonaws.us-gov-west-1.ssm-fips"
+    assert vpc_endpoint_name("s3.us-east-1.amazonaws.com") == "com.amazonaws.us-east-1.s3 (gateway endpoint)"
+    assert vpc_endpoint_name("s3.amazonaws.com", "us-east-1") == "com.amazonaws.us-east-1.s3 (gateway endpoint)"
+    assert vpc_endpoint_name("iam.amazonaws.com", "us-east-1") == "com.amazonaws.iam"
+    assert vpc_endpoint_name("127.0.0.1", "us-east-1").startswith("custom endpoint 127.0.0.1")
+    assert vpc_endpoint_name("vpce-0abc-xyz.ec2.us-east-1.vpce.amazonaws.com", "us-east-1") \
+        .startswith("existing VPC endpoint vpce-0abc-xyz")
+    assert vpc_endpoint_name("cost-optimization-hub.us-east-1.amazonaws.com") == \
+        "com.amazonaws.us-east-1.cost-optimization-hub"
+
+
+@mock_aws
+def test_no_route_fails_fast_and_region_listed_separately(only_some_routes):
+    import time
+    from botocore.exceptions import EndpointConnectionError
+    from cloudsitrep.runner import no_route_regions, scan_status
+    from cloudsitrep.session import NoNetworkRoute
+    blocked, tried = only_some_routes
+    blocked.add("us-west-2")
+    seed()
+    aws = AwsContext()
+    t = time.monotonic()
+    with pytest.raises(NoNetworkRoute) as err:
+        aws.client("ec2", "us-west-2").describe_instances()
+    assert time.monotonic() - t < 2                      # no retries, no timeouts
+    assert isinstance(err.value, EndpointConnectionError)
+    assert "com.amazonaws.us-west-2.ec2" in str(err.value)
+    with pytest.raises(NoNetworkRoute):                  # paginators fail the same way
+        list(aws.client("ec2", "us-west-2").get_paginator("describe_instances").paginate())
+    assert aws.client("ec2", "us-west-2").meta.region_name == "us-west-2"
+    assert tried.count("ec2.us-west-2.amazonaws.com") == 1   # one probe per host per run
+
+    res = run_scan(aws, select(["core"]), ["us-east-1", "us-west-2"], quiet=True)
+    assert no_route_regions(res) == ["us-west-2"]
+    assert scan_status(res) == "Complete"                # like SCP-blocked regions: listed, not Partial
+    assert res.rows["ec2_instances"]
+    assert "ec2.us-west-2.amazonaws.com" in aws.unreachable
+
+
+@mock_aws
+def test_one_unreachable_service_is_a_real_gap(only_some_routes):
+    from cloudsitrep.runner import no_route_regions, scan_status
+    blocked, _ = only_some_routes
+    blocked.add("rds.")
+    seed()
+    res = run_scan(AwsContext(), select(["core"]), [REGION], quiet=True)
+    assert not no_route_regions(res)
+    errs = [e for e in res.errors if e["Code"] == "NoNetworkRoute"]
+    assert errs and all(e["Severity"] == "error" for e in errs)
+    assert "com.amazonaws.us-east-1.rds" in errs[0]["Message"]
+    assert scan_status(res) == "Partial"
+
+
+@mock_aws
+def test_preflight_lists_vpc_endpoints_to_create(only_some_routes, capsys):
+    blocked, _ = only_some_routes
+    blocked.update({"ssm.us-east-1", "iam.amazonaws.com"})
+    assert main(["preflight", "-s", "core,ssm,iam"]) == 3
+    out = capsys.readouterr().out
+    assert "com.amazonaws.us-east-1.ssm" in out and "com.amazonaws.iam" in out
+    assert "Credentials OK" in out
+    assert "ec2.us-east-1.amazonaws.com" in out
+    blocked.clear()
+    assert main(["preflight", "-s", "core", "-r", "us-east-1,us-west-2"]) == 0
+
+
+@mock_aws
+def test_preflight_fips_and_govcloud_hosts(only_some_routes, capsys, monkeypatch):
+    blocked, tried = only_some_routes
+    blocked.add("us-gov")
+    monkeypatch.setenv("AWS_DEFAULT_REGION", "us-gov-west-1")
+    assert main(["preflight", "-s", "ssm"]) == 3
+    out = capsys.readouterr().out
+    assert "partition aws-us-gov, FIPS on" in out
+    assert any("fips" in h or "us-gov" in h for h in tried)
+
+
+def test_preflight_with_proxy_skips_direct_probe(monkeypatch, capsys):
+    monkeypatch.setenv("HTTPS_PROXY", "http://proxy.example:3128")
+    assert main(["preflight", "-s", "core"]) == 0
+    assert "proxy" in capsys.readouterr().out.lower()
+
+
+def _mini_bundle(tmp_path):
+    """The launcher, the tool and a SHA256SUMS manifest, as make_bundle lays them out (no vendor)."""
+    import hashlib
+    import shutil
+    root = Path(__file__).resolve().parent.parent
+    dest = tmp_path / "cloudsitrep"
+    shutil.copytree(root / "cloudsitrep", dest / "cloudsitrep", ignore=shutil.ignore_patterns("__pycache__"))
+    for f in ("launch.py", "run.sh", "run.cmd"):
+        shutil.copy2(root / f, dest / f)
+    files = sorted(p for p in dest.rglob("*") if p.is_file())
+    (dest / "SHA256SUMS").write_text("".join(
+        f"{hashlib.sha256(p.read_bytes()).hexdigest()}  {p.relative_to(dest).as_posix()}\n" for p in files))
+    return dest
+
+
+def test_portable_launcher_verifies_and_isolates(tmp_path):
+    import subprocess
+    import sys
+    dest = _mini_bundle(tmp_path)
+    work = tmp_path / "work"
+    work.mkdir()
+    (work / "boto3.py").write_text("raise SystemExit('planted boto3 imported')\n")
+    (work / "hashlib.py").write_text("raise SystemExit('planted hashlib imported')\n")
+    env = {k: v for k, v in os.environ.items() if not k.startswith("PYTHON")}
+    env["CLOUDSITREP_OUTPUT_ROOT"] = str(tmp_path / "out")
+
+    def run(*args):
+        return subprocess.run([sys.executable, "-I", "-B", "-X", "utf8", str(dest / "launch.py"), *args],
+                              cwd=work, env=env, capture_output=True, text=True, timeout=120)
+    r = run("verify")
+    assert r.returncode == 0 and "integrity: OK" in r.stdout
+    r = run("list")
+    assert r.returncode == 0 and "ec2_instances" in r.stdout and "planted" not in r.stdout + r.stderr
+    r = run("help")
+    assert r.returncode == 0 and "preflight" in r.stdout and str(tmp_path / "out") in r.stdout
+    assert not list(dest.rglob("__pycache__"))             # -B: nothing written into the bundle
+    with open(dest / "cloudsitrep" / "cli.py", "a") as fh:
+        fh.write("\n# changed\n")
+    r = run("list")
+    assert r.returncode == 5 and "modified: cloudsitrep/cli.py" in r.stderr
+
+
+def test_portable_launcher_files():
+    root = Path(__file__).resolve().parent.parent
+    cmd = (root / "run.cmd").read_bytes()
+    assert cmd.count(b"\n") == cmd.count(b"\r\n")           # cmd.exe needs CRLF
+    assert b"\r" not in (root / "run.sh").read_bytes()
+    text = cmd.decode()
+    # %ERRORLEVEL% is expanded when a ( ) block is parsed, so the launch lines must not be in one
+    for line in text.splitlines():
+        if "launch.py" in line:
+            assert not line.startswith((" ", "\t")) and "(" not in line.split("launch.py")[0]
+    assert "launch.py" in (root / "run.sh").read_text()
+    from tools import make_bundle
+    assert {"launch.py", "run.sh", "run.cmd"} <= set(make_bundle.COPY)

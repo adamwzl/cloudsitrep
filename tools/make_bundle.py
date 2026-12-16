@@ -1,14 +1,16 @@
 #!/usr/bin/env python3
-"""Build the self-contained CloudShell bundle reproducibly.
+"""Build the portable all-in-one bundle reproducibly.
 
     python3 tools/make_bundle.py OUT_DIR
 
 Creates OUT_DIR/cloudsitrep/ with:
-  cloudsitrep/ policies/ run.sh docs        the tool
+  cloudsitrep/ policies/ docs               the tool
+  launch.py run.sh run.cmd                  launchers (launch.py: integrity check + import path, every OS)
   vendor/ vendor-aws/ vendor-urllib3*/      pinned third-party packages (pure Python)
   sbom.cdx.json                             CycloneDX 1.5 SBOM, with SHA-256 of each wheel
   SHA256SUMS                                hash of every file; run.sh verifies it before each run
-and OUT_DIR/cloudsitrep-cloudshell.zip.
+and OUT_DIR/cloudsitrep-portable.zip: upload or copy it anywhere with Python 3.9+ (CloudShell, a
+Linux/macOS/Windows host, an isolated VPC with no internet), unzip, run. Nothing is installed.
 """
 from __future__ import annotations
 
@@ -36,7 +38,7 @@ VENDOR = [
     ("vendor-urllib3", "3.10", ["urllib3==2.8.0"]),          # Python 3.10+: fully patched
     ("vendor-urllib3-py39", "3.9", ["urllib3==1.26.20"]),    # Python 3.9: last line botocore supports
 ]
-COPY = ["cloudsitrep", "policies", "docs", "run.sh", "LICENSE", "README.md", "CLOUDSHELL.md", "SECURITY.md",
+COPY = ["cloudsitrep", "policies", "docs", "launch.py", "run.sh", "run.cmd", "LICENSE", "README.md", "CLOUDSHELL.md", "SECURITY.md",
         "CHANGELOG.md"]
 
 
@@ -64,6 +66,12 @@ def main(out: Path) -> Path:
         elif src.exists():
             shutil.copy2(src, dest / name)
     (dest / "run.sh").chmod(0o755)
+    # Line endings are part of the signed bytes: run.sh must be LF (bash), run.cmd CRLF (cmd.exe).
+    if b"\r" in (dest / "run.sh").read_bytes():
+        sys.exit("run.sh has CRLF line endings (check .gitattributes / core.autocrlf)")
+    cmd = (dest / "run.cmd").read_bytes()
+    if cmd.count(b"\n") != cmd.count(b"\r\n"):
+        sys.exit("run.cmd must have CRLF line endings (check .gitattributes)")
 
     components = []
     with tempfile.TemporaryDirectory() as tmp:
@@ -110,7 +118,7 @@ def main(out: Path) -> Path:
     (dest / "SHA256SUMS").write_text(
         "".join(f"{sha256(p)}  {p.relative_to(dest).as_posix()}\n" for p in files))
 
-    zpath = out / "cloudsitrep-cloudshell.zip"
+    zpath = out / "cloudsitrep-portable.zip"
     zpath.unlink(missing_ok=True)
     with zipfile.ZipFile(zpath, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as z:
         for p in sorted(dest.rglob("*")):
@@ -127,7 +135,7 @@ def main(out: Path) -> Path:
     (out / "requirements-bundled.txt").write_text("\n".join(modern) + "\n")
     (out / "requirements-bundled-py39.txt").write_text("\n".join(legacy) + "\n")
     digests = (f"CloudSitrep {__version__}\n"
-               f"cloudsitrep-cloudshell.zip SHA-256: {sha256(zpath)}\n"
+               f"cloudsitrep-portable.zip SHA-256: {sha256(zpath)}\n"
                f"SHA256SUMS digest (./run.sh verify): {sha256(dest / 'SHA256SUMS')}\n")
     (out / "DIGESTS.txt").write_text(digests)
     print(f"bundle: {zpath}")

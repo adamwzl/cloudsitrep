@@ -3,8 +3,8 @@
 # Signing is Sigstore keyless: the signature is tied to this repository's workflow identity
 # (no long-lived key to protect). Anyone can verify a download with:
 #   python -m pip install sigstore
-#   python -m sigstore verify github cloudsitrep-cloudshell.zip \
-#       --bundle cloudsitrep-cloudshell.zip.sigstore.json \
+#   python -m sigstore verify github cloudsitrep-portable.zip \
+#       --bundle cloudsitrep-portable.zip.sigstore.json \
 #       --cert-identity https://github.com/adamwzl/cloudsitrep/.github/workflows/release.yml@refs/tags/<tag>
 name: release
 
@@ -37,11 +37,11 @@ jobs:
       - name: Sign (Sigstore keyless)
         uses: sigstore/gh-action-sigstore-python@f514d46b907ebcd5bedc05145c03b69c1edd8b46  # v3.0.0
         with:
-          inputs: dist/cloudsitrep-cloudshell.zip dist/sbom.cdx.json dist/DIGESTS.txt
+          inputs: dist/cloudsitrep-portable.zip dist/sbom.cdx.json dist/DIGESTS.txt
       - name: Upload release assets
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release upload "${{ github.event.release.tag_name }}" \
-            dist/cloudsitrep-cloudshell.zip dist/*.sigstore.json dist/sbom.cdx.json \
+            dist/cloudsitrep-portable.zip dist/*.sigstore.json dist/sbom.cdx.json \
             dist/DIGESTS.txt dist/vulnerability-report*.json --clobber

@@ -1,6 +1,6 @@
 # CloudSitrep security review
 
-Reviewed 2026-12-15 for v0.10.0 (CloudSitrep code, `run.sh`, the release pipeline, and every bundled third-party package).
+Reviewed 2026-12-15 for v0.11.0 (CloudSitrep code, `run.sh`, the release pipeline, and every bundled third-party package).
 
 ## What CloudSitrep can and cannot do
 
@@ -32,7 +32,8 @@ Reviewed 2026-12-15 for v0.10.0 (CloudSitrep code, `run.sh`, the release pipelin
 
 ## Limits of the built-in safeguards
 
-- **The integrity check catches accidents, not tampering.** `SHA256SUMS` ships inside the bundle it describes, so anyone who can change a file can also regenerate it. The real control is comparing the bundle and manifest digests with the values recorded when the version was approved. They're published in the GitHub Release notes for each version and printed by `./run.sh verify`.
+- **Portable launcher (0.11.0).** `run.sh` and `run.cmd` now only find Python; the integrity check, import path and defaults are in `launch.py`, run with `python -I -B -X utf8`. Isolated mode keeps the current folder, the bundle folder (until verified), `PYTHON*` variables and the user site off the import path, so planted `boto3.py` / `hashlib.py` files are never imported (tested on every OS in CI). `.cmd .bat .ps1 .pyd .dll` count as code for the unexpected-file check. The only new network activity is one TCP connection to each AWS API host before its first call (`CLOUDSITREP_PROBE=off` disables it); it sends no data and goes nowhere but AWS endpoints.
+- **The integrity check catches accidents, not tampering.** `SHA256SUMS` ships inside the bundle it describes, so anyone who can change a file can also regenerate it. The real control is comparing the bundle and manifest digests with the values recorded when the version was approved. They're published in the GitHub Release notes for each version and printed by `./run.sh verify` (`run.cmd verify` on Windows).
 - **The audit log is a convenience, not a protected audit record.** It's an append-mode file in the CloudShell home directory, so the user can edit it and AWS removes inactive home directories. CloudTrail is the authoritative record of every API call.
 - **Bundled botocore freezes AWS endpoint data** at build time. Regions or FIPS hosts AWS adds later need a newer CloudSitrep release.
 - **Workbook properties name CloudSitrep** as the producing application (with version, manifest digest and scan status). They're informational, not a signature.

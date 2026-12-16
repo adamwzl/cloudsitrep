@@ -5,16 +5,16 @@ It works in both commercial and **GovCloud** CloudShell, and needs nothing insta
 ## 1. Upload and unzip
 
 1. Open CloudShell from the AWS console, in the account you want to scan.
-2. **Actions -> Upload file** -> choose `cloudsitrep-cloudshell.zip`.
+2. **Actions -> Upload file** -> choose `cloudsitrep-portable.zip` (the same zip runs on Linux, macOS and Windows; see [docs/PORTABLE.md](docs/PORTABLE.md)).
 3. Run:
    ```bash
-   unzip -o cloudsitrep-cloudshell.zip && cd cloudsitrep
+   unzip -o cloudsitrep-portable.zip && cd cloudsitrep
    ```
 
 ## 2. Run
 
 ```bash
-./run.sh                                   # everything, all enabled regions, Excel + CSV
+./run.sh                                   # everything, all enabled regions, Excel + HTML + CSV
 ./run.sh menu                              # interactive menu
 ./run.sh --boundary regions.txt --fips      # regions (and account) from a file, FIPS endpoints
 ./run.sh -r us-gov-west-1,us-gov-east-1    # only these regions
@@ -25,6 +25,7 @@ It works in both commercial and **GovCloud** CloudShell, and needs nothing insta
 ./run.sh --organization "Acme Corp"       # commercial reports marked ACME CORP CONFIDENTIAL
 ./run.sh --marking CUI --cui-designation "Controlled by: ACME IT | POC: ops@example.mil"
 ./run.sh -s ec2_instances,security_group_rules -f xlsx,json
+./run.sh preflight -r us-east-1           # can every AWS endpoint be reached? (private CloudShell in a VPC)
 ./run.sh verify                            # check the bundle against SHA256SUMS
 ./run.sh list                              # every collector you can pass to -s
 ./run.sh help                              # all options
@@ -62,6 +63,7 @@ Go to **Actions -> Download file**, paste that path (it contains spaces; copy ev
 
 - **Permissions:** CloudShell runs with the permissions of the console role you're signed in with. A read-only role is enough, such as `ReadOnlyAccess` or `SecurityAudit` + `ViewOnlyAccess`, or the least-privilege policy in `policies/cloudsitrep-readonly.json`. Anything that's denied goes into the separate Scan Errors workbook, and the scan continues.
 - **GovCloud and FIPS:** the partition is detected automatically. FIPS endpoints are on by default in GovCloud. For a federal system in commercial regions, add `--fips` (or `export CLOUDSITREP_FIPS=on`).
+- **CloudShell in a VPC:** a VPC-environment CloudShell with no internet reaches AWS only through the VPC's endpoints. Run `./run.sh preflight` first; it lists any VPC endpoints still needed. See [docs/PORTABLE.md](docs/PORTABLE.md).
 - **Throttling:** in large accounts, add `-w 4` to use fewer parallel API calls.
 - **Storage:** CloudShell's home directory is 1 GB and persists between sessions. Clear old reports with `rm -rf ~/cloudsitrep-output`. Reports contain account data, so delete them from CloudShell once you've downloaded them.
 - **Long scans:** CloudShell disconnects after about 20-30 minutes of inactivity. A scan that's printing progress counts as activity, but keep the tab in the foreground for big accounts.

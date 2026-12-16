@@ -54,6 +54,34 @@ def policy_blocked_regions(result: "ScanResult") -> list[str]:
     return sorted({e["Region"] for e in result.errors if e.get("Severity") == "policy"})
 
 
+def mark_no_route(result: "ScanResult") -> list[str]:
+    """Regions where EVERY regional task failed with NoNetworkRoute and nothing was read: the scan
+    ran on a network with no internet and no VPC endpoints for that region (e.g. from a private VPC
+    that only has endpoints for its own region). Like SCP-blocked regions, their errors become
+    Severity "noroute": still unread, listed separately, but they don't make the scan Partial.
+    A single service without a route in a region that is otherwise reachable stays an error."""
+    by_region: dict[tuple, list[dict]] = {}
+    for e in result.errors:
+        if e.get("Region") not in ("global", "") and e.get("Severity") == "error":
+            by_region.setdefault((e.get("Account"), e["Region"]), []).append(e)
+    tasks_in = result.extras.get("_tasks_per_region", {})
+    regions = []
+    for (acct, region), errs in by_region.items():
+        got_rows = any(r.get("Region") == region and str(r.get("Account")) == str(acct)
+                       for rows in result.rows.values() for r in rows)
+        expected = tasks_in.get(region, 0)
+        if not got_rows and expected and len({e["Collector"] for e in errs}) >= expected \
+                and all(e.get("Code") == "NoNetworkRoute" for e in errs):
+            for e in errs:
+                e["Severity"] = "noroute"
+            regions.append(region)
+    return sorted(set(regions))
+
+
+def no_route_regions(result: "ScanResult") -> list[str]:
+    return sorted({e["Region"] for e in result.errors if e.get("Severity") == "noroute"})
+
+
 @dataclass
 class ScanResult:
     account: str
@@ -114,6 +142,11 @@ def run_scan(aws: AwsContext, collectors: list[Collector], regions: list[str],
         if not quiet:
             print(msg, file=sys.stderr, flush=True)
 
+    per_region: dict[str, int] = {}
+    for c, r in tasks:
+        if not c.is_global:
+            per_region[r] = per_region.get(r, 0) + 1
+    result.extras["_tasks_per_region"] = per_region
     log(f"Scanning account {aws.account} ({aws.partition}{', FIPS' if aws.fips else ''}) "
         f"- {len(collectors)} collectors x {len(regions)} regions = {len(tasks)} tasks")
     t0 = time.monotonic()
@@ -176,6 +209,14 @@ def run_scan(aws: AwsContext, collectors: list[Collector], regions: list[str],
     blocked = mark_policy_blocked(result)
     if blocked:
         log(f"  {len(blocked)} region(s) denied by organization policy (SCP), listed separately: {', '.join(blocked)}")
+    no_route = mark_no_route(result)
+    result.extras.pop("_tasks_per_region", None)
+    if no_route:
+        log(f"  {len(no_route)} region(s) with no network route (no internet, no VPC endpoints), "
+            f"listed separately: {', '.join(no_route)}")
+    if getattr(aws, "unreachable", None):
+        log(f"  No network route to {len(aws.unreachable)} AWS endpoint(s); `cloudsitrep preflight` lists the "
+            "VPC endpoints to create")
     n_err = sum(e["Severity"] == "error" for e in result.errors)
     n_part = sum(e["Severity"] == "partial" for e in result.errors)
     log(f"Done in {time.monotonic() - t0:.1f}s: {sum(map(len, result.rows.values()))} resources - "

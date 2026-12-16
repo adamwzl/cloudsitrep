@@ -1,0 +1,158 @@
+"""`cloudsitrep preflight`: can this machine reach every AWS endpoint a scan needs?
+
+Made for networks with no internet, where AWS is reached only through VPC endpoints. It works out
+the API endpoint of every service the selected collectors call, in every selected region (the
+same FIPS setting the scan would use), tries one TCP connection to each, and lists the VPC
+endpoints to create for the ones with no route. No AWS API is called except, when STS is
+reachable, sts:GetCallerIdentity to confirm the credentials.
+"""
+from __future__ import annotations
+
+import os
+import sys
+from concurrent.futures import ThreadPoolExecutor
+from urllib.parse import urlsplit
+
+import boto3
+from botocore.config import Config
+from botocore.exceptions import BotoCoreError, ClientError
+
+from .registry import select
+from .session import HOME_REGION, _Probe, _proxy_configured, vpc_endpoint_name
+
+# IAM action prefix -> boto3 service names that the collector's actions are called through.
+PREFIX_SERVICES = {
+    "elasticfilesystem": ["efs"],
+    "elasticloadbalancing": ["elbv2", "elb"],
+    "es": ["opensearch"],
+    "apigateway": ["apigateway", "apigatewayv2"],
+}
+
+
+def partition_of(region: str) -> str:
+    if region.startswith("us-gov-"):
+        return "aws-us-gov"
+    if region.startswith("cn-"):
+        return "aws-cn"
+    if region.startswith("us-isob-"):
+        return "aws-iso-b"
+    if region.startswith("us-iso-"):
+        return "aws-iso"
+    return "aws"
+
+
+GLOBAL = ("iam", "route53", "cloudfront", "organizations", "ce", "cost-optimization-hub")
+
+
+def needed(collectors, regions: list[str], home: str, offered, sts_region: str | None = None) -> list[tuple[str, str]]:
+    """(service, region) pairs a scan of these collectors calls, STS first. Global services and
+    global collectors are called in the partition's home region, as the scan does."""
+    pairs: dict[tuple[str, str], None] = {("sts", sts_region or home): None}
+    for col in collectors:
+        services = {col.service}
+        for action in col.actions:
+            prefix = action.split(":")[0]
+            services.update(PREFIX_SERVICES.get(prefix, [prefix]))
+        where = [home] if col.is_global else regions
+        for svc in sorted(services):
+            for region in ([home] if svc in GLOBAL else where):
+                avail = offered(svc)
+                if avail and region not in avail:
+                    continue
+                pairs[(svc, region)] = None
+    return list(pairs)
+
+
+def run_preflight(profile: str | None, regions: list[str], services: list[str], fips: bool | None,
+                  workers: int = 16) -> int:
+    try:
+        collectors = select(services)
+    except ValueError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    session = boto3.Session(profile_name=profile)
+    start = session.region_name or "us-east-1"
+    partition = partition_of(start)
+    home = HOME_REGION.get(partition, start)
+    known = sorted(session.get_available_regions("ec2", partition_name=partition))
+    if not regions or regions == ["default"]:
+        chosen = [start]
+    elif regions == ["all"]:
+        chosen = known
+    elif regions == ["us"]:
+        chosen = [r for r in known if r.startswith(("us-", "us-gov-"))]
+    else:
+        chosen = regions
+    use_fips = (partition == "aws-us-gov") if fips is None else fips
+
+    def offered(svc: str) -> set[str]:
+        try:
+            return set(session.get_available_regions(svc, partition_name=partition))
+        except Exception:  # noqa: BLE001 - unknown service in the SDK's endpoint data
+            return set()
+
+    pairs = needed(collectors, chosen, home, offered, sts_region=start)
+    cfg = Config(use_fips_endpoint=use_fips)
+    hosts: dict[str, list[str]] = {}
+    for svc, region in pairs:
+        try:
+            url = session.client(svc, region_name=region, config=cfg).meta.endpoint_url
+        except (BotoCoreError, ValueError) as exc:   # e.g. no FIPS endpoint for this service here
+            hosts.setdefault(f"(none: {type(exc).__name__})", []).append(f"{svc} {region}")
+            continue
+        hosts.setdefault(urlsplit(url).hostname or url, []).append(f"{svc} {region}")
+
+    proxy = _proxy_configured()
+    print(f"CloudSitrep preflight - partition {partition}, FIPS {'on' if use_fips else 'off'}, "
+          f"{len(chosen)} region(s): {', '.join(chosen)}")
+    if proxy:
+        print("An HTTPS proxy is configured (HTTPS_PROXY): AWS is reached through it, so direct routes "
+              "aren't tested. Run a scan with -r <one region> -s core to test through the proxy.")
+        return 0
+    if any(k == "AWS_ENDPOINT_URL" or k.startswith("AWS_ENDPOINT_URL_") for k in os.environ):
+        print("Note: AWS_ENDPOINT_URL* overrides are set; the endpoints below include them, as the scan "
+              "will use them.")
+
+    probe = _Probe()
+    testable = [h for h in hosts if not h.startswith("(none")]
+    with ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
+        ok = dict(zip(testable, pool.map(lambda h: probe.reachable(f"https://{h}"), testable)))
+
+    missing = [h for h in testable if not ok[h]]
+    width = max([len(h) for h in hosts] + [8])
+    print()
+    print(f"{'Endpoint':<{width}}  {'Route':<9}  Used for")
+    for host in sorted(hosts, key=lambda h: (ok.get(h, False), h)):
+        state = "OK" if ok.get(host) else ("no route" if host in ok else "n/a")
+        uses = ", ".join(sorted(set(hosts[host])))
+        print(f"{host:<{width}}  {state:<9}  {uses[:100]}")
+
+    ident = None
+    sts_host = next((h for h, u in hosts.items() if any(x.startswith("sts ") for x in u)), None)
+    if sts_host and ok.get(sts_host):
+        try:
+            sts = session.client("sts", region_name=start, config=Config(
+                use_fips_endpoint=use_fips, connect_timeout=10, retries={"max_attempts": 2}))
+            ident = sts.get_caller_identity()
+        except (ClientError, BotoCoreError) as exc:
+            print(f"\nSTS is reachable but the credentials didn't work: {exc}")
+    if ident:
+        print(f"\nCredentials OK: {ident['Arn']}")
+
+    print()
+    if not missing:
+        print(f"All {len(testable)} endpoints are reachable. A scan of these regions and services can run here.")
+        return 0
+    print(f"{len(missing)} of {len(testable)} endpoints have no network route. Create these VPC endpoints "
+          "(interface endpoints with private DNS on; S3 as a gateway endpoint) in the VPC you run from, or "
+          "leave those regions/services out of the scan (-r / -s). A scan still runs: unreachable ones are "
+          "skipped in seconds and listed.")
+    by_name = sorted({vpc_endpoint_name(h, hosts[h][0].split(" ")[1]) for h in missing})
+    for name in by_name:
+        print(f"  {name}")
+    if any(n.split(" ")[0] in ("com.amazonaws.iam", "com.amazonaws.route53", "com.amazonaws.cloudfront")
+           for n in by_name):
+        print("Global services (IAM, Route 53, CloudFront) have one endpoint, in us-east-1 (GovCloud: "
+              "us-gov-west-1); a VPC elsewhere reaches it over Transit Gateway or peering with a shared "
+              "private hosted zone.")
+    return 3

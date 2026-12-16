@@ -13,7 +13,7 @@ A read-only AWS **situation report** (sitrep) with **Patch Manager status front 
 
 It works the same in both partitions: GovCloud is detected automatically and uses FIPS endpoints by default (`--fips` turns them on in commercial too), and reports carry a neutral **COMPANY CONFIDENTIAL** handling banner in both; **CUI** is your explicit choice (`--marking CUI`, or yes to the menu's CUI question), because whether information is CUI depends on what it is, not on the partition. One run can cover a single account or a whole AWS Organization. Nothing is ever changed: every call is Describe/List/Get.
 
-**Running it in AWS CloudShell?** Build the self-contained bundle with `python3 tools/make_bundle.py dist/`, upload `dist/cloudsitrep-cloudshell.zip` and follow [CLOUDSHELL.md](CLOUDSHELL.md). Release history is in [CHANGELOG.md](CHANGELOG.md).
+**Portable and offline:** `cloudsitrep-portable.zip` (attached to every release, or `python3 tools/make_bundle.py dist/`) is the whole tool in one file. Unzip it anywhere with Python 3.9+ (AWS CloudShell, a Linux or macOS host, Windows) and run `./run.sh` or `run.cmd`: nothing is downloaded or installed, and on a network with no internet it works through VPC endpoints (`preflight` lists the ones you need). See [docs/PORTABLE.md](docs/PORTABLE.md) and, for CloudShell, [CLOUDSHELL.md](CLOUDSHELL.md). Release history is in [CHANGELOG.md](CHANGELOG.md).
 
 MIT licensed.
 
@@ -76,7 +76,20 @@ Each scan ends with a banner showing the **full path** of the download and, in C
 | 3 | Partial: some calls failed (see the Scan Errors workbook); the report is still written |
 | 4 | Failed: nothing could be collected |
 | 2 | Usage or credentials error |
-| 5 | `run.sh` only: the bundle integrity check failed |
+| 5 | Portable zip only (`run.sh` / `run.cmd`): the bundle integrity check failed |
+
+`cloudsitrep preflight` exits 0 when every AWS endpoint the scan needs is reachable and 3 when some have no network route.
+
+## No internet: VPC endpoints only
+
+CloudSitrep calls nothing but the AWS APIs, so it runs on a network with no internet when the VPC has
+interface endpoints (private DNS on) for the services it reads. `cloudsitrep preflight` (or `./run.sh preflight`,
+`run.cmd preflight`) tests every endpoint the chosen regions and services need and lists the VPC endpoints to
+create, such as `com.amazonaws.us-east-1.ssm`. During a scan, each AWS host gets one quick connection test; a
+host with no route fails at once instead of retrying for minutes, a region with no route at all is listed
+separately (like a region denied by an SCP), and a single unreachable service is reported with the endpoint
+to create. Custom endpoint URLs (`AWS_ENDPOINT_URL_<SERVICE>`, `endpoint_url` in `~/.aws/config`) and
+`HTTPS_PROXY` are honored. Details: [docs/PORTABLE.md](docs/PORTABLE.md).
 
 ## The HTML report
 

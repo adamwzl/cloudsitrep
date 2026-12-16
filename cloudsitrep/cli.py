@@ -100,6 +100,17 @@ def build_parser() -> argparse.ArgumentParser:
     pol.add_argument("--member-role-template", action="store_true",
                      help="print a CloudFormation template (deployable as a StackSet) that creates the read-only "
                           "role in each member account, trusting your hub account")
+    pre = sub.add_parser("preflight",
+                         help="check that every AWS endpoint a scan needs can be reached from here "
+                              "(for networks with no internet, using VPC endpoints)")
+    pre.add_argument("-p", "--profile", default=os.environ.get("AWS_PROFILE"), help="AWS profile name")
+    pre.add_argument("-r", "--regions", type=_csv_list, default=["default"],
+                     help="regions to check: your default region (default), 'all', 'us', or a list")
+    pre.add_argument("-s", "--services", type=_csv_list, default=["all"],
+                     help="groups and/or collector keys, as for scan")
+    pfips = pre.add_mutually_exclusive_group()
+    pfips.add_argument("--fips", dest="fips", action="store_true", default=None, help="check FIPS endpoints")
+    pfips.add_argument("--no-fips", dest="fips", action="store_false", help="check non-FIPS endpoints")
     sub.add_parser("menu", help="interactive menu (same as no arguments)")
     return p
 
@@ -406,6 +417,9 @@ def main(argv: list[str] | None = None) -> int:
         return run_menu()
     if args.command == "list":
         return cmd_list()
+    if args.command == "preflight":
+        from .preflight import run_preflight
+        return run_preflight(args.profile, args.regions, args.services, fips_setting(args.fips))
     if args.command == "policy":
         pol = iam_policy(args.services)
         if args.member_role_template:

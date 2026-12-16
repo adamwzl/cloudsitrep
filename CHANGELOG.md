@@ -4,6 +4,19 @@ All notable changes to CloudSitrep (named CloudCensus before 0.6.0). Dates are U
 
 Builds delivered between 0.1.0 and 0.2.0 still reported version 0.1.0; they are grouped here as 0.1.1.
 
+## [0.11.0] - 2026-12-15
+
+### Added
+- **Portable all-in-one zip, `cloudsitrep-portable.zip`** (replaces `cloudsitrep-cloudshell.zip`; same contents plus Windows support). Unzip it on any machine with Python 3.9+ - AWS CloudShell, Linux, macOS or **Windows** (`run.cmd`, works from cmd and PowerShell, not blocked by execution policy) - and run it with nothing downloaded or installed. Guide: `docs/PORTABLE.md`.
+- **Networks with no internet (VPC endpoints only).** `cloudsitrep preflight` (`./run.sh preflight`, `run.cmd preflight`) finds the API endpoint of every service the chosen regions and groups need (same FIPS setting as the scan), tests each, confirms the credentials through STS and lists the VPC endpoints to create (`com.amazonaws.us-east-1.ssm`, S3 as a gateway endpoint, IAM's global endpoint). Exit 0 all reachable, 3 some not.
+- During a scan, each AWS host gets one quick connection test (5 s, `CLOUDSITREP_PROBE_TIMEOUT`) before its first call. A host with no route fails at once instead of retrying for minutes (10 attempts x 10 s per call before). A region where nothing is reachable is listed separately - Summary, Scan Errors, status line - and doesn't make the run Partial, like a region denied by an SCP; one unreachable service in a reachable region is a real gap (Partial) and names the endpoint to create. Skipped behind `HTTPS_PROXY`, or with `CLOUDSITREP_PROBE=off`.
+- `CLOUDSITREP_BUNDLED_BOTO3=1` always uses the bundled, SBOM-listed boto3 even when one is installed.
+
+### Changed
+- `run.sh` and `run.cmd` only find Python; the integrity check, import path and defaults are in one shared `launch.py`, run isolated (`-I -B -X utf8`), so every OS behaves the same and output is UTF-8 on Windows consoles. `.cmd .bat .ps1 .pyd .dll` count as code in the unexpected-file check. `run.sh verify` exits 5 (was 3) when the check fails, like a normal run.
+- The STS call that verifies credentials uses a 10 s connect timeout and 3 attempts, so a missing route is reported in seconds.
+- CI runs the test suite on Windows too, and unzips and runs the portable zip on Linux (with networking off), Windows and macOS.
+
 ## [0.10.1] - 2026-12-15
 
 ### Fixed

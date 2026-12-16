@@ -1,0 +1,41 @@
+@echo off
+rem CloudSitrep runner for Windows (Linux, macOS and CloudShell: run.sh). Python 3.9 or newer.
+rem
+rem   run.cmd                    full scan: every service, every enabled region, Excel + HTML + CSV, zipped
+rem   run.cmd menu               interactive menu
+rem   run.cmd preflight          can this machine reach every AWS endpoint? (no internet, VPC endpoints)
+rem   run.cmd -r us-east-1 -s patching,ec2_instances     any "cloudsitrep scan" options
+rem   run.cmd list, run.cmd policy, run.cmd verify, run.cmd help
+rem
+rem Exit codes: 0 complete, 3 partial, 4 failed, 2 usage error, 5 integrity check failed.
+rem Nothing is downloaded or installed: boto3 and openpyxl are in this folder. Reports go to
+rem %USERPROFILE%\cloudsitrep-output (set CLOUDSITREP_OUTPUT_ROOT to change it). Works from
+rem cmd.exe and PowerShell (.\run.cmd) and is not affected by PowerShell execution policy.
+rem The Python version and every file of this folder are checked by launch.py before anything runs.
+setlocal EnableExtensions
+set "HERE=%~dp0"
+
+rem Python: %PYTHON% if set, else the py launcher (newest 3.x), else python or python3 on PATH.
+if defined PYTHON goto use_env
+py -3 -c "import sys; sys.exit(0 if sys.version_info >= (3, 9) else 1)" >nul 2>&1
+if not errorlevel 1 goto use_py
+python -c "import sys; sys.exit(0 if sys.version_info >= (3, 9) else 1)" >nul 2>&1
+if not errorlevel 1 goto use_python
+python3 -c "import sys; sys.exit(0 if sys.version_info >= (3, 9) else 1)" >nul 2>&1
+if not errorlevel 1 goto use_python3
+echo CloudSitrep needs Python 3.9 or newer. Install it from python.org or your organizations 1>&2
+echo software center, or set PYTHON to the full path of python.exe. 1>&2
+exit /b 1
+
+:use_env
+"%PYTHON%" -I -B -X utf8 "%HERE%launch.py" %*
+exit /b %ERRORLEVEL%
+:use_py
+py -3 -I -B -X utf8 "%HERE%launch.py" %*
+exit /b %ERRORLEVEL%
+:use_python
+python -I -B -X utf8 "%HERE%launch.py" %*
+exit /b %ERRORLEVEL%
+:use_python3
+python3 -I -B -X utf8 "%HERE%launch.py" %*
+exit /b %ERRORLEVEL%

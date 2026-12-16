@@ -86,12 +86,16 @@ def report_title(res: ScanResult, account_name: str = "") -> str:
 
 def _status_text(res: ScanResult) -> str:
     from .runner import scan_status
-    from .runner import policy_blocked_regions
+    from .runner import policy_blocked_regions, no_route_regions
     st = scan_status(res)
     text = st if st == "Complete" else f"{st} - some data could not be read (see the Scan Errors workbook)"
     blocked = policy_blocked_regions(res)
     if blocked:
         text += f"; {len(blocked)} region(s) denied by organization policy (SCP), not scanned: {', '.join(blocked)}"
+    unrouted = no_route_regions(res)
+    if unrouted:
+        text += (f"; {len(unrouted)} region(s) with no network route (no internet and no VPC endpoints), "
+                 f"not scanned: {', '.join(unrouted)}")
     return text
 
 
@@ -1130,6 +1134,8 @@ def write_errors_xlsx(res: ScanResult, path: Path, account_name: str = "") -> Pa
         ("Errors", real),
         ("Regions denied by organization policy (SCP)",
          ", ".join(sorted({e["Region"] for e in res.errors if e["Severity"] == "policy"})) or "none"),
+        ("Regions with no network route (no internet, no VPC endpoints)",
+         ", ".join(sorted({e["Region"] for e in res.errors if e["Severity"] == "noroute"})) or "none"),
         ("Not enabled / not available", sum(e["Severity"] == "info" for e in res.errors)),
     ):
         ws.append((label, value))

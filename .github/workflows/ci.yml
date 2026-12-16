@@ -4,6 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -23,6 +24,69 @@ jobs:
       - run: pip install -e ".[dev]"
       - run: pytest -q
 
+  test-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09  # v5.1.0
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1  # v6.3.0
+        with:
+          python-version: "3.12"
+      - run: pip install -e ".[dev]"
+      - run: pytest -q
+
+  # The portable zip, unzipped and run the way a user runs it, on each OS. AWS_ENDPOINT_URL points
+  # every service at a closed local port, so the runs see what a host with no route to AWS sees.
+  portable:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09  # v5.1.0
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1  # v6.3.0
+        with:
+          python-version: "3.12"
+      - name: Build the portable zip
+        run: python tools/make_bundle.py dist
+      - name: Run it (Windows, run.cmd)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          AWS_ACCESS_KEY_ID: AKIAEXAMPLE
+          AWS_SECRET_ACCESS_KEY: example
+          AWS_DEFAULT_REGION: us-east-1
+          AWS_ENDPOINT_URL: https://127.0.0.1:9
+          CLOUDSITREP_BUNDLED_BOTO3: "1"
+        run: |
+          New-Item -ItemType Directory -Force "$env:RUNNER_TEMP\p" | Out-Null
+          tar -xf dist/cloudsitrep-portable.zip -C "$env:RUNNER_TEMP\p"
+          Set-Location "$env:RUNNER_TEMP\p\cloudsitrep"
+          .\run.cmd verify;    if ($LASTEXITCODE -ne 0) { exit 1 }
+          .\run.cmd list;      if ($LASTEXITCODE -ne 0) { exit 1 }
+          .\run.cmd --version; if ($LASTEXITCODE -ne 0) { exit 1 }
+          .\run.cmd preflight -s core; if ($LASTEXITCODE -ne 3) { "expected 3, got $LASTEXITCODE"; exit 1 }
+          .\run.cmd -r us-east-1 -s core -n "CI Test"; if ($LASTEXITCODE -ne 2) { "expected 2, got $LASTEXITCODE"; exit 1 }
+          Add-Content cloudsitrep\cli.py "# tampered"
+          .\run.cmd list; if ($LASTEXITCODE -ne 5) { "expected 5, got $LASTEXITCODE"; exit 1 }
+          exit 0
+      - name: Run it (Linux and macOS, run.sh)
+        if: runner.os != 'Windows'
+        env:
+          AWS_ACCESS_KEY_ID: AKIAEXAMPLE
+          AWS_SECRET_ACCESS_KEY: example
+          AWS_DEFAULT_REGION: us-east-1
+          CLOUDSITREP_BUNDLED_BOTO3: "1"
+        run: |
+          mkdir -p "$RUNNER_TEMP/p" && unzip -q dist/cloudsitrep-portable.zip -d "$RUNNER_TEMP/p"
+          cd "$RUNNER_TEMP/p/cloudsitrep"
+          ./run.sh verify && ./run.sh list >/dev/null && ./run.sh --version
+          if [ "$RUNNER_OS" = Linux ]; then off="sudo -E unshare -n"; else off="env AWS_ENDPOINT_URL=https://127.0.0.1:9"; fi
+          rc=0; $off ./run.sh preflight -s core || rc=$?; [ "$rc" -eq 3 ] || { echo "preflight: expected 3, got $rc"; exit 1; }
+          rc=0; $off ./run.sh -r us-east-1 -s core || rc=$?; [ "$rc" -eq 2 ] || { echo "scan: expected 2, got $rc"; exit 1; }
+          echo "# tampered" >> cloudsitrep/cli.py
+          rc=0; ./run.sh list || rc=$?; [ "$rc" -eq 5 ] || { echo "tamper: expected 5, got $rc"; exit 1; }
+
   security:
     runs-on: ubuntu-latest
     steps:
@@ -32,7 +96,7 @@ jobs:
           python-version: "3.12"
       - run: pip install bandit pip-audit
       - name: Static analysis (bandit)
-        run: bandit -q -r cloudsitrep
+        run: bandit -q -r cloudsitrep launch.py
       - name: Shell lint (shellcheck)
         run: shellcheck -S style run.sh
       - name: Known vulnerabilities in the bundled packages (pip-audit)
