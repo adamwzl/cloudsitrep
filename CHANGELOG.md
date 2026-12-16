@@ -6,6 +6,10 @@ Builds delivered between 0.1.0 and 0.2.0 still reported version 0.1.0; they are 
 
 ## [Unreleased]
 
+### Added
+- **Open Ports (Inspector)** sheet: which ports of an EC2 instance Amazon Inspector finds reachable (network reachability findings): protocol, port range, where from (Internet, VPN, VPC peering), the path and severity. This is reachability through AWS networking (security groups, network ACLs, routes, gateways, load balancers), not the host firewall. Needs Inspector with EC2 scanning on (it evaluates every 12 hours); nothing to install on the servers. Needs only `inspector2:ListFindings`, already in the policies.
+- Check *Instance ports reachable from the Internet (Inspector)*: High when remote admin or database ports (22, 3389, 1433, 1521, 3306, 5432, 5985/5986, 6379, 9200, 27017) are open, Medium otherwise.
+
 ## [0.15.1] - 2026-12-16
 
 ### Added

@@ -212,3 +212,60 @@ def inspector(ctx):
         r["_cve_list"] = cves
         out.append(r)
     return sorted(out, key=lambda r: (-(r["Critical"] or 0), -(r["High"] or 0), r["ResourceId"]))
+
+
+def _reachable_from(steps: list[dict]) -> str:
+    """Where the open path starts, from the component types along it (the first step is the entry point;
+    an Internet gateway in front of a load balancer is still the Internet)."""
+    # The API documents no fixed componentType values, so match loosely on the type and on the ID prefix
+    # (igw-, vgw-, pcx-), which EC2 always uses for these gateways.
+    types = [str(s.get("componentType", "")).lower().replace(" ", "").replace("_", "") for s in steps]
+    ids = [str(s.get("componentId", "")).lower() for s in steps]
+    for word, prefix, label in (("internetgateway", "igw-", "Internet"), ("virtualprivategateway", "vgw-", "VPN"),
+                                ("vpn", "vpn-", "VPN"), ("peering", "pcx-", "VPC peering")):
+        if any(word in t for t in types) or any(i.startswith(prefix) for i in ids):
+            return label
+    return (steps[0].get("componentType", "") if steps else "").split("::")[-1]
+
+
+@collector("inspector_reachability", "Open Ports (Inspector)", "patching", "inspector2",
+           actions=["inspector2:BatchGetAccountStatus", "inspector2:ListFindings"])
+def inspector_reachability(ctx):
+    """One row per Inspector network reachability finding: a port range of an EC2 instance that can be
+    reached through AWS networking (security groups, network ACLs, route tables, gateways, load balancers).
+    This is NOT the host firewall (iptables, Windows Firewall): a port can be reachable here and still be
+    blocked on the instance. Inspector evaluates every 12 hours and only when EC2 scanning is on."""
+    insp = ctx.client("inspector2")
+    enabled = _inspector_enabled(ctx, insp)
+    if enabled is None:
+        return []
+    if not enabled["ec2"]:
+        ctx.note("InspectorEc2ScanningOff", f"Inspector EC2 scanning is not activated in {ctx.region}; "
+                 "network reachability findings are only produced for EC2", severity="info")
+        return []
+    flt = {"findingStatus": [{"comparison": "EQUALS", "value": "ACTIVE"}],
+           "findingType": [{"comparison": "EQUALS", "value": "NETWORK_REACHABILITY"}]}
+    rows, seen = [], 0
+    for f in paginate(insp, "list_findings", "findings", filterCriteria=flt):
+        seen += 1
+        if seen > INSPECTOR_FINDINGS_CAP:
+            ctx.note("InspectorReachabilityCapped", f"more than {INSPECTOR_FINDINGS_CAP} network reachability "
+                     f"findings in {ctx.region}; the first {INSPECTOR_FINDINGS_CAP} are shown", severity="info")
+            break
+        d = f.get("networkReachabilityDetails") or {}
+        pr = d.get("openPortRange") or {}
+        lo, hi = pr.get("begin"), pr.get("end")
+        steps = (d.get("networkPath") or {}).get("steps") or []
+        for res in f.get("resources", []):
+            if res.get("type") != "AWS_EC2_INSTANCE":
+                continue
+            rows.append({
+                "InstanceId": res.get("id", ""), "Protocol": d.get("protocol", ""),
+                "Ports": "" if lo is None else (str(lo) if lo == hi or hi is None else f"{lo}-{hi}"),
+                "ReachableFrom": _reachable_from(steps),
+                "Path": " > ".join(f"{str(s.get('componentType', '')).split('::')[-1]} {s.get('componentId', '')}".strip()
+                                   for s in steps),
+                "Severity": f.get("severity", ""), "Title": f.get("title", ""),
+                "FirstSeen": f.get("firstObservedAt"), "LastSeen": f.get("lastObservedAt"),
+            })
+    return sorted(rows, key=lambda r: (r["InstanceId"], r["Protocol"], r["Ports"]))

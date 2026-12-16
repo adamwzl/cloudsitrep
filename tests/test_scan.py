@@ -1,6 +1,7 @@
 import json
 import time
 import os
+from datetime import datetime, timezone
 from pathlib import Path
 
 import boto3
@@ -3509,3 +3510,55 @@ def test_menu_saved_classification_is_checked_against_the_partition(monkeypatch,
     prompts, calls = _classification_run(monkeypatch, menu_env, "aws-us-gov", ["3", "1", "", ""], saved=saved)
     assert main(["menu"]) == 0
     assert any(p.startswith("Choose 1-2") for p in prompts) and calls[0][1]["marking"] == "CUI"
+
+
+# ---- Inspector network reachability (open ports) ----
+
+def _reach_finding(iid, port, steps, severity="MEDIUM", proto="TCP", end=None):
+    t = datetime(2026, 12, 14, tzinfo=timezone.utc)
+    return {"findingArn": f"arn-{iid}-{port}", "awsAccountId": "123456789012", "type": "NETWORK_REACHABILITY",
+            "title": f"Port {port} is reachable", "description": "d", "severity": severity, "status": "ACTIVE",
+            "firstObservedAt": t, "lastObservedAt": t, "remediation": {},
+            "resources": [{"type": "AWS_EC2_INSTANCE", "id": iid}],
+            "networkReachabilityDetails": {"protocol": proto, "openPortRange": {"begin": port, "end": end or port},
+                                           "networkPath": {"steps": steps}}}
+
+
+@mock_aws
+def test_inspector_reachability_rows_and_ops_check(monkeypatch):
+    from cloudsitrep.opschecks import run_ops_checks
+    monkeypatch.setitem(AWS_FAKES, "BatchGetAccountStatus", {"accounts": [{"accountId": "123456789012",
+        "state": {"status": "ENABLED"}, "resourceState": {"ec2": {"status": "ENABLED"}}}]})
+    igw = [{"componentId": "igw-1", "componentType": "AWS::EC2::InternetGateway"},
+           {"componentId": "sg-1", "componentType": "AWS::EC2::SecurityGroup"}]
+    vpn = [{"componentId": "vgw-1", "componentType": "AWS::EC2::VPNGateway"},
+           {"componentId": "sg-2", "componentType": "AWS::EC2::SecurityGroup"}]
+    monkeypatch.setitem(AWS_FAKES, "ListFindings", {"findings": [
+        _reach_finding("i-1", 22, igw, "HIGH"), _reach_finding("i-2", 443, vpn),
+        _reach_finding("i-3", 1024, igw, end=65535)]})
+    res = run_scan(AwsContext(), select(["inspector_reachability"]), [REGION], quiet=True)
+    assert not res.errors, res.errors
+    rows = {r["InstanceId"]: r for r in res.rows["inspector_reachability"]}
+    assert (rows["i-1"]["Ports"], rows["i-1"]["ReachableFrom"], rows["i-1"]["Protocol"]) == ("22", "Internet", "TCP")
+    assert rows["i-1"]["Path"] == "InternetGateway igw-1 > SecurityGroup sg-1"
+    assert rows["i-2"]["ReachableFrom"] == "VPN" and rows["i-3"]["Ports"] == "1024-65535"
+    found, _ = run_ops_checks(res)
+    by = {f.resource: f for f in found if f.check == "Instance ports reachable from the Internet (Inspector)"}
+    assert by["i-1"].severity == "High" and "22" in by["i-1"].detail and "not the host firewall" in by["i-1"].detail
+    assert by["i-3"].severity == "High"          # 1024-65535 covers 3306, 5432 ...
+    assert "i-2" not in by                       # VPN only
+    from cloudsitrep import export as ex
+    assert "inspector_reachability" in ex.all_view_keys()
+
+
+@mock_aws
+def test_inspector_reachability_off_or_no_ec2_scanning(monkeypatch):
+    monkeypatch.setitem(AWS_FAKES, "BatchGetAccountStatus", {"accounts": [{"accountId": "123456789012",
+                                                                           "state": {"status": "DISABLED"}}]})
+    res = run_scan(AwsContext(), select(["inspector_reachability"]), [REGION], quiet=True)
+    assert res.rows["inspector_reachability"] == [] and not res.errors
+    monkeypatch.setitem(AWS_FAKES, "BatchGetAccountStatus", {"accounts": [{"accountId": "123456789012",
+        "state": {"status": "ENABLED"}, "resourceState": {"ec2": {"status": "DISABLED"}}}]})
+    res = run_scan(AwsContext(), select(["inspector_reachability"]), [REGION], quiet=True)
+    assert res.rows["inspector_reachability"] == []
+    assert [e["Code"] for e in res.errors] == ["InspectorEc2ScanningOff"]

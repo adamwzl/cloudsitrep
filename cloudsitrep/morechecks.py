@@ -22,6 +22,18 @@ INSPECTOR_IGNORE = {"EC2_INSTANCE_STOPPED", "EXCLUDED_BY_TAG", "RESOURCE_TERMINA
                     "UNSUPPORTED_OS"}
 
 
+RISKY_PORTS = (22, 3389, 1433, 1521, 3306, 5432, 5985, 5986, 6379, 9200, 27017)   # remote admin and databases
+
+
+def _in_range(ports, p: int) -> bool:
+    """True when `p` is inside a "22" / "1024-65535" port string."""
+    try:
+        lo, _, hi = str(ports).partition("-")
+        return int(lo) <= p <= int(hi or lo)
+    except ValueError:
+        return False
+
+
 def _when(v):
     if isinstance(v, datetime):
         return v if v.tzinfo else v.replace(tzinfo=timezone.utc)
@@ -220,6 +232,24 @@ def run_more(res, check, add, R, instances) -> None:
                 f"Inspector: {reason or 'not covered'}",
                 "Inspector scans through the SSM agent (or agentless): make the instance SSM-managed, or check "
                 "the reason on Inspector > Account management > Instances.", acct=acct_of(i))
+
+    # ---- Security: ports Inspector finds reachable from the Internet ------------------------------------
+    cr = check("Instance ports reachable from the Internet (Inspector)", "Security", ("inspector_reachability",))
+    by_inst: dict[tuple, list[dict]] = {}
+    for r in R.get("inspector_reachability", []):
+        if r.get("ReachableFrom") == "Internet":
+            by_inst.setdefault((acct_of(r), r.get("Region"), r.get("InstanceId")), []).append(r)
+    cr.checked += len(by_inst)
+    for (acct, region, iid), rs in sorted(by_inst.items(), key=lambda kv: str(kv[0])):
+        hot = sorted({p for r in rs for p in RISKY_PORTS if _in_range(r.get("Ports"), p)})
+        lst = sorted({f"{r.get('Protocol')}/{r.get('Ports')}" for r in rs})
+        add(cr, "High" if hot else "Medium", "EC2 Instance", iid, inst_by.get((acct, iid), {}).get("Name"), region,
+            f"Reachable from the Internet through AWS networking (not the host firewall): {', '.join(lst[:12])}"
+            + (" ..." if len(lst) > 12 else "") + (f"; sensitive ports: {', '.join(map(str, hot))}" if hot else ""),
+            "Narrow the security group (and NACL) to known source ranges, or remove the rule; for SSH/RDP use Session "
+            f"Manager. Example: aws ec2 revoke-security-group-ingress --group-id <sg-id> --protocol tcp --port {hot[0] if hot else '<port>'} "
+            f"--cidr 0.0.0.0/0 --region {region} (find the group: aws ec2 describe-instances --instance-ids {iid} "
+            "--query 'Reservations[].Instances[].SecurityGroups').", acct=acct)
 
     # ---- Reliability: EC2 health and events ------------------------------------------------------------
     cr = check("EC2 scheduled event (retirement, reboot, maintenance)", "Reliability & backup", ("ec2_health",))

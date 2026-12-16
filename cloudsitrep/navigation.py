@@ -218,6 +218,7 @@ def add_navigation(wb, res: ScanResult, link_font) -> None:
                               ("Fix First", "InstanceId"),
                               ("Patch Coverage", "InstanceId"), ("Patch Run Failures", "InstanceId"),
                               ("EC2 Health and Events", "InstanceId"), ("Inspector Findings", "ResourceId"),
+                              ("Open Ports (Inspector)", "InstanceId"),
                               ("End of Support", "Resource"),
                               ("SSM Not Managed", "InstanceId"), ("Operations Checks", "Resource")):
             if title not in names or not rows:

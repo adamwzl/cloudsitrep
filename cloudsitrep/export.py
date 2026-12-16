@@ -49,7 +49,7 @@ DERIVED: dict[str, tuple[str, list[str]]] = {
 # Columns worth offering as filters first, in this order (others follow if they have few values).
 PREFERRED = ("State", "Status", "Severity", "PatchStatus", "Compliance", "ComplianceStatus", "Health",
              "Region", "Account", "Platform", "OS", "OSName", "Engine", "EngineVersion", "InstanceType",
-             "Type", "Category", "Check", "Managed", "ResourceType", "Runtime", "Classification")
+             "Type", "Protocol", "ReachableFrom", "Category", "Check", "Managed", "ResourceType", "Runtime", "Classification")
 MAX_FILTER_VALUES = 30
 
 # Sheets of things that can be started and stopped, and the column that holds the run state. Anything

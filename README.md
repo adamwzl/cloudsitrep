@@ -142,6 +142,7 @@ Sheets, in order. Tabs are grouped by section and coloured by it (Excel can't fo
 | **Image Age** | Patching at the source: the AMI behind each Auto Scaling group, launch template and set of running instances, its age and whether AWS deprecated it |
 | **Patch Run Failures / Maintenance Window Runs** | Whether patching actually ran: failed runs per instance, and each window's last result and last success |
 | **Inspector Findings** | Amazon Inspector per instance, function and repository: scan status, critical/high CVEs |
+| **Open Ports (Inspector)** | Ports Amazon Inspector finds reachable on EC2 instances (needs Inspector EC2 scanning): protocol, port range, where from (Internet, VPN, VPC peering), the network path. This is reachability through AWS networking (security groups, network ACLs, routes, gateways, load balancers), **not the host firewall** (iptables, Windows Firewall); evaluated by Inspector every 12 hours. No setup on the servers |
 | **End of Support** | Everything past, in paid extended support, or within 180 days of end of support, worst first: operating systems, Lambda runtimes, RDS/Aurora engines, EKS versions, Beanstalk platforms, ElastiCache and OpenSearch versions |
 | **Changes** | New findings, resolved findings, findings **not re-checked** (their data couldn't be read this run, so they're carried forward, never shown as resolved) and patch status changes since the last sitrep |
 | OS Summary, Software Summary | Instances per OS (with end-of-support flags); installed software across the fleet |
@@ -211,6 +212,7 @@ Columns: critical, security, total missing and failed counts; patches pending re
 | State Manager association failing | Medium |
 | Elastic Beanstalk environment without managed platform updates | Medium |
 | Lambda function or container image with critical vulnerabilities (Inspector) | Medium |
+| Instance ports reachable from the Internet (Inspector) | High when 22, 3389, 1433, 1521, 3306, 5432, 5985/5986, 6379, 9200 or 27017 are open; Medium otherwise |
 | Running instance not scanned by Inspector | Low |
 | SSM agent out of date | Low |
 | Running instances on a deprecated image | Low |
@@ -331,7 +333,7 @@ A check only reports on data that was actually read. If a call was denied in a r
 |---|---|
 | `core` | EC2 instances (OS and version, end-of-support status, SSM agent, installed software, IMDSv2), EC2 status checks and scheduled events, EBS volumes and snapshots, VPCs, subnets, security group rules, load balancers (listeners, TLS policy, target health), RDS instances and clusters, RDS/Aurora engine support dates, S3 buckets |
 | `ssm` | Systems Manager nodes: the **SSM Managed** and **SSM Not Managed** sheets (with likely cause and fix for each unmanaged instance) |
-| `patching` | Patch compliance per instance, patch details, patch baselines, patch schedules (maintenance windows and associations), patch run results, maintenance window runs, Amazon Inspector coverage and findings, image age |
+| `patching` | Patch compliance per instance, patch details, patch baselines, patch schedules (maintenance windows and associations), patch run results, maintenance window runs, Amazon Inspector coverage and findings, Inspector open-port (network reachability) findings, image age |
 | `ops` | NAT gateways, VPC endpoints, Transit Gateways, Site-to-Site VPN, Direct Connect, Elastic IPs, network interfaces, Auto Scaling groups, ECS, ECR, DynamoDB, ElastiCache, EFS, SQS, SNS, Secrets Manager (names and rotation only, never values), KMS keys (customer-managed), CloudFront, API Gateway, AWS Backup plans and protected resources, CloudWatch alarms and log groups, pending maintenance (RDS, ElastiCache), service quotas with usage, CloudTrail / Config / GuardDuty / Inspector status per region |
 | `iam` | Users (MFA, console access, key age and last use, admin flag), roles, customer-managed policies, account settings |
 | `stack` | Elastic Beanstalk environments (health, platform lifecycle, managed updates), OpenSearch (including service software updates), EKS and Kubernetes version support dates, Lambda, Route 53, ACM certificates |

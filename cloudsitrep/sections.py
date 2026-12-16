@@ -11,7 +11,7 @@ SECTIONS = [
     ("Systems Manager", "00A3A3", [], ["ssm_managed_nodes", "__SSM Not Managed"]),
     ("Patching", "7030A0", ["Patch Dashboard"],
      ["patch_compliance", "__Missing Patches", "__Patch Coverage", "patch_runs", "maintenance_window_runs",
-      "inspector", "patch_details", "patch_baselines", "patch_schedules", "image_age"]),
+      "inspector", "inspector_reachability", "patch_details", "patch_baselines", "patch_schedules", "image_age"]),
     ("Lifecycle", "C00000", [], ["__End of Support", "rds_engine_lifecycle", "eks_versions"]),
     ("Cost", "806000", ["Cost Dashboard", "Savings Recommendations", "Delete Candidates"],
      ["cost_by_service", "cost_forecast", "cost_optimization_hub", "compute_optimizer", "reservations",
@@ -68,6 +68,8 @@ SHEET_NOTES = {
     "patch_runs": "Did patching run: failed AWS-RunPatchBaseline runs per instance (30 days) and association status.",
     "maintenance_window_runs": "Each maintenance window's runs in the last 35 days: last result and last success.",
     "inspector": "Amazon Inspector per instance, function and repository: scan status, critical/high CVEs.",
+    "inspector_reachability": "Ports Inspector finds reachable on instances through AWS networking (security groups, "
+                              "NACLs, routes, gateways) - not the host firewall.",
     "End of Support": "Everything past, in paid extended, or within 180 days of end of support - worst first.",
     "rds_engine_lifecycle": "RDS and Aurora major versions: end of standard and Extended Support (from AWS).",
     "eks_versions": "Kubernetes versions on EKS: end of standard and extended support (from AWS).",
