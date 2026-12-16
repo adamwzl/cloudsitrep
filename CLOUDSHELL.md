@@ -33,7 +33,8 @@ zip (`curl -fsSLO https://github.com/adamwzl/cloudsitrep/releases/latest/downloa
 
 ```bash
 ./run.sh                                   # everything, all enabled regions, Excel + HTML + CSV
-./run.sh menu                              # menu: full / patching / repeat last / custom / network check
+./run.sh menu                              # menu: full / patching / repeat last / custom / network check / export
+./run.sh export -s ec2_instances --where State=stopped     # just stopped EC2 instances, as a small xlsx
 ./run.sh --boundary regions.txt --fips      # regions (and account) from a file, FIPS endpoints
 ./run.sh -r us-gov-west-1,us-gov-east-1    # only these regions
 ./run.sh -s core,ops                       # infrastructure + IT-operations services only
@@ -71,7 +72,7 @@ Go to **Actions -> Download file**, paste that path (it contains spaces; copy ev
 ## Notes
 
 - **Integrity:** every run first checks all bundle files against `SHA256SUMS` and stops (exit 5) if anything was altered. That catches accidents. To catch tampering, compare the zip's SHA-256 and the manifest digest from `./run.sh verify` with the values in the GitHub Release notes or your own record.
-- **Menu:** `./run.sh menu` starts with presets: **Full sitrep**, **Patching sitrep** (EC2, SSM and Patch Manager only, the quickest), **Repeat last scan**, **Custom scan** and **Network check** (preflight). It remembers your answers (profile, groups, regions, formats, report name, organization, CUI and FIPS; never credentials) in `~/cloudsitrep-output/.cloudsitrep-menu.json`, so the next run is Enter, Enter. Before anything runs it shows a summary and the same scan as a `./run.sh` command line, for scheduled or repeat runs.
+- **Menu:** `./run.sh menu` starts with presets: **Full sitrep**, **Patching sitrep** (EC2, SSM and Patch Manager only, the quickest), **Repeat last scan**, **Custom scan** **Network check** (preflight) and **Export / drill-down**: only the sheets you pick (stopped EC2 instances, High findings, one service), filtered on their real values, from the last scan's saved data or a quick scan of just those - see README, *Export just what you need*. Exports land in `~/cloudsitrep-output/exports/`. It remembers your answers (profile, groups, regions, formats, report name, organization, CUI and FIPS; never credentials) in `~/cloudsitrep-output/.cloudsitrep-menu.json`, so the next run is Enter, Enter. Before anything runs it shows a summary and the same scan as a `./run.sh` command line, for scheduled or repeat runs.
 - **Marking:** reports are marked COMPANY CONFIDENTIAL (`<your organization> CONFIDENTIAL` with `--organization`) in commercial and GovCloud. If the information is CUI, say so: `--marking CUI`, or yes to the menu's CUI question. Handle the download accordingly.
 - **Cost:** the Cost section needs Cost Explorer turned on and billing access for your role; in GovCloud it shows right-sizing only (spend is in the commercial billing account: run `./run.sh -s cost` there). Cost Explorer charges $0.01 per request, four per run.
 - **Jira:** before a run, save your Jira export of CloudSitrep issues as `~/cloudsitrep-output/jira-issues.csv` (upload it with Actions -> Upload file, then `mv`), so existing issues are updated instead of created again.

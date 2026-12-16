@@ -114,6 +114,8 @@ def usage() -> None:
   {0}                      full scan: every service, every enabled region -> Excel, HTML, CSV, zipped
   {0} menu                 interactive menu
   {0} preflight [-r ..]    can this machine reach every AWS endpoint? (no internet / VPC endpoints)
+  {0} export -s ec2_instances --where State=stopped   just those rows, as a small xlsx
+  {0} export --list        sheets you can export, and the saved scans they come from
   {0} -r us-east-1 -s patching,ec2_instances     any `scan` options
   {0} list | policy | verify | help
   {0} --boundary boundary.txt                    scope regions (and accounts) from a boundary file
@@ -149,6 +151,11 @@ def main(argv) -> int:
     out = output_root()
     os.makedirs(out, exist_ok=True)
     audit = os.path.join(out, "audit.log")
+    if cmd == "export":
+        rest = list(argv[1:])
+        if not any(a in ("-o", "--output") or a.startswith("--output=") for a in rest):
+            rest = ["-o", out] + rest
+        return cli(["export"] + rest)
     if cmd == "menu":
         os.environ["CLOUDSITREP_OUTPUT"] = out
         os.environ["CLOUDSITREP_AUDIT_LOG"] = audit

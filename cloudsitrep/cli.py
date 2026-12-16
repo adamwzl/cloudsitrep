@@ -2,6 +2,7 @@
 
     cloudsitrep                      interactive menu
     cloudsitrep scan [options]       non-interactive scan
+    cloudsitrep export [options]     export chosen sheets, filtered (e.g. stopped EC2 instances)
     cloudsitrep list                 show available collectors
     cloudsitrep policy               print a least-privilege read-only IAM policy
 """
@@ -121,8 +122,112 @@ def build_parser() -> argparse.ArgumentParser:
     pfips = pre.add_mutually_exclusive_group()
     pfips.add_argument("--fips", dest="fips", action="store_true", default=None, help="check FIPS endpoints")
     pfips.add_argument("--no-fips", dest="fips", action="store_false", help="check non-FIPS endpoints")
+    ex = sub.add_parser("export", help="export chosen sheets, filtered (e.g. stopped EC2 instances), as a "
+                                       "small xlsx or CSV - from the last scan's data or a scan of just those")
+    ex.add_argument("-s", "--services", "--sheets", dest="services", type=_csv_list, default=[],
+                    help="sheets to export: keys (ec2_instances, operations_checks, ...), group names or titles. "
+                         "--list shows them")
+    ex.add_argument("--where", action="append", default=[], metavar="COLUMN=VALUE",
+                    help="keep rows where COLUMN is VALUE (comma = any of). Also COLUMN!=VALUE, COLUMN~TEXT "
+                         "(contains) and SHEET.COLUMN=VALUE for one sheet only. Repeat to combine (AND)")
+    ex.add_argument("--columns", type=_csv_list, default=[], help="only these columns, in this order")
+    ex.add_argument("--from", dest="source", default=None, metavar="FILE",
+                    help="saved scan data to export from (default: the newest saved scan that has the sheets)")
+    ex.add_argument("--scan", action="store_true",
+                    help="scan just what these sheets need now, instead of using saved data")
+    ex.add_argument("--list", action="store_true", help="list the sheets and the saved scans, then exit")
+    ex.add_argument("-f", "--format", type=_csv_list, default=["xlsx"], help="xlsx and/or csv (default xlsx)")
+    ex.add_argument("-o", "--output", type=Path, default=default_output(),
+                    help="output root: saved data is read from it, exports go to <output>/exports")
+    ex.add_argument("-p", "--profile", default=os.environ.get("AWS_PROFILE"), help="AWS profile (with --scan)")
+    ex.add_argument("-r", "--regions", type=_csv_list, default=["all"], help="regions (with --scan), as for scan")
+    ex.add_argument("-n", "--account-name", default="", help="friendly account name (with --scan)")
+    exf = ex.add_mutually_exclusive_group()
+    exf.add_argument("--fips", dest="fips", action="store_true", default=None, help="FIPS endpoints (with --scan)")
+    exf.add_argument("--no-fips", dest="fips", action="store_false", help="no FIPS endpoints (with --scan)")
+    ex.add_argument("--marking", default=None, help="handling banner (with --scan), as for scan")
+    ex.add_argument("--organization", default=os.environ.get("CLOUDSITREP_ORGANIZATION", ""),
+                    help="organization name for the banner (with --scan)")
+    ex.add_argument("--cui-designation", default=os.environ.get("CLOUDSITREP_CUI_DESIGNATION", ""),
+                    help="CUI designation indicator (with --scan)")
+    ex.add_argument("-q", "--quiet", action="store_true", help="no progress output")
     sub.add_parser("menu", help="interactive menu (same as no arguments)")
     return p
+
+
+def run_export(views, filters, formats, output, *, columns=None, source=None, scan=False, profile=None,
+               regions=None, account_name="", fips=None, marking=None, organization="", designation="",
+               quiet=False, interactive=None) -> int:
+    """Export chosen sheets. `interactive(snapshot) -> (filters, formats)` lets the menu pick filters
+    from the real values once the data is there."""
+    from . import export as ex
+    out = Path(output).expanduser()
+    log = None if quiet else (lambda m: print(m, file=sys.stderr))
+
+    def finish(snap):
+        nonlocal filters, formats
+        if interactive is not None:
+            filters, formats = interactive(snap)
+        parts = ex.prepare(snap, views, filters, columns)
+        paths = ex.write_export(snap, parts, out, formats)
+        ex.report(parts, paths, snap)
+
+    if not scan:
+        try:
+            finish(ex.pick_snapshot(out, views, source))
+        except ex.ExportError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 2
+        return 0
+
+    failed: list[str] = []
+
+    def on_result(result):
+        ops = None
+        if "patch_compliance" in result.rows:
+            from .patching import enrich
+            enrich(result)
+        if "operations_checks" in views:
+            from .opschecks import run_ops_checks
+            from .tickets import enrich_findings
+            ops = run_ops_checks(result)
+            enrich_findings(result, ops[0])
+        built = ex.build_views(result, ops, log=log)
+        ex.save_snapshot(result, out, built, account_name)
+        try:
+            finish(ex.from_result(result, built, account_name))
+        except ex.ExportError as exc:
+            failed.append(str(exc))
+
+    b = os.environ.get("CLOUDSITREP_BOUNDARY")
+    code = do_scan(profile, regions or ["all"], ex.scan_services(views), ["xlsx"], out, account_name,
+                   fips=fips, quiet=quiet, boundary=Path(b) if b else None, marking=marking,
+                   designation=designation, use_history=False, organization=organization, on_result=on_result)
+    if failed:
+        print(f"error: {failed[0]}\n  The scan data was saved: fix the filter and run the same command "
+              f"without --scan to export it.", file=sys.stderr)
+        return 2
+    return code
+
+
+def cmd_export(args) -> int:
+    from . import export as ex
+    if args.list:
+        print(ex.list_text(Path(args.output).expanduser()))
+        return 0
+    try:
+        views = ex.resolve_views(args.services)
+        filters = [ex.parse_where(w) for w in args.where]
+        bad = [f for f in args.format if f not in ("xlsx", "csv")]
+        if bad:
+            raise ex.ExportError(f"export formats are xlsx and csv (got {', '.join(bad)})")
+    except ex.ExportError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    return run_export(views, filters, args.format, args.output, columns=args.columns, source=args.source,
+                      scan=args.scan, profile=args.profile, regions=args.regions, account_name=args.account_name,
+                      fips=args.fips, marking=args.marking, organization=args.organization,
+                      designation=args.cui_designation, quiet=args.quiet)
 
 
 def cmd_list() -> int:
@@ -239,7 +344,7 @@ def target_accounts(aws, accounts: list[str] | None, org: bool) -> list[str]:
 def _do_scan(profile, regions, services, formats, output, account_name="", workers=8, fips=None,
             quiet=False, audit_log=None, zip_output=True, boundary=None, accounts=None, org=False,
             role_name="CloudSitrepReadOnly", marking=None, designation="", history=None, use_history=True,
-            organization="") -> int:
+            organization="", on_result=None) -> int:
     for f in formats:
         if f not in FORMATS:
             print(f"error: unknown format {f!r} (choose from {', '.join(FORMATS)})", file=sys.stderr)
@@ -343,6 +448,19 @@ def _do_scan(profile, regions, services, formats, output, account_name="", worke
         from .history import apply_history
         apply_history(result, Path(history) if history else Path(output) / ".cloudsitrep-history")
     output = Path(output)
+    if on_result is not None:
+        # Export / drill-down: the caller writes what it needs from the data; no full report.
+        from .runner import scan_status
+        try:
+            on_result(result)
+        finally:
+            for cp in checkpoints:
+                cp.clear()
+        status = scan_status(result)
+        if not quiet and status != "Complete":
+            print(f"WARNING: scan {status.upper()} - some data could not be read "
+                  f"({len(result.errors)} error(s)); exported rows may be incomplete.", file=sys.stderr)
+        return EXIT_CODES[status]
     if zip_output:
         # Write into a private staging folder, then package everything into one zip in `output`.
         import shutil
@@ -371,6 +489,7 @@ def _do_scan(profile, regions, services, formats, output, account_name="", worke
             append_audit_record(Path(audit_log), aws, result, paths, account_name, contexts)
         for p in paths:
             print(p)
+    save_export_data(result, output, account_name, quiet)
     for cp in checkpoints:            # the reports are written: nothing left to resume
         cp.clear()
     from .runner import scan_status
@@ -382,6 +501,21 @@ def _do_scan(profile, regions, services, formats, output, account_name="", worke
         print_download_banner(zpath if zip_output else None, [] if zip_output else paths, audit_log)
     return EXIT_CODES[status]
 
+
+
+def save_export_data(result, output, account_name="", quiet=False) -> None:
+    """Keep this scan's sheets (owner-only) so `cloudsitrep export` and the menu's Export choice can
+    pull any of them later without scanning again. CLOUDSITREP_SNAPSHOTS=off turns it off."""
+    from .export import build_views, save_snapshot, snapshots_enabled
+    if not snapshots_enabled():
+        return
+    try:
+        log = None if quiet else (lambda m: print(m, file=sys.stderr))
+        views = build_views(result, result.extras.get("ops"), log=log)
+        save_snapshot(result, Path(output), views, account_name)
+    except Exception as exc:  # noqa: BLE001 - the report is already written; never fail the scan here
+        if not quiet:
+            print(f"  note: could not save the data for exports: {exc}", file=sys.stderr)
 
 
 def do_scan(*args, **kwargs) -> int:
@@ -449,6 +583,8 @@ def main(argv: list[str] | None = None) -> int:
         return run_menu()
     if args.command == "list":
         return cmd_list()
+    if args.command == "export":
+        return cmd_export(args)
     if args.command == "preflight":
         from .preflight import run_preflight
         return run_preflight(args.profile, args.regions, args.services, fips_setting(args.fips))

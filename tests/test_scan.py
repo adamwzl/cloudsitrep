@@ -159,8 +159,8 @@ def test_cli_scan_subset(tmp_path, capsys, monkeypatch):
     zpath = Path(out[0])
     assert zpath.suffix == ".zip" and result_file.read_text() == str(zpath)
     # only the zip (plus the history and the run log) is left behind - no staging or resume folder
-    assert sorted(p.name for p in (tmp_path / "out").iterdir()) == [".cloudsitrep-history", zpath.name,
-                                                                   "last-run.log"]
+    assert sorted(p.name for p in (tmp_path / "out").iterdir()) == [".cloudsitrep-data", ".cloudsitrep-history",
+                                                                   zpath.name, "last-run.log"]
     names = zipfile.ZipFile(zpath).namelist()
     tops = {n.split("/")[0] for n in names}
     assert tops == {"Report"}                      # one report, nothing failed
@@ -2864,3 +2864,149 @@ def test_patch_runs_cost_a_few_calls_on_a_big_fleet(monkeypatch):
     res = run_scan(AwsContext(), select(["patch_runs"]), [REGION], quiet=True)
     assert calls["ListCommandInvocations"] == patchops.MAX_FAILED_COMMANDS
     assert any(e["Code"] == "PatchRunsCapped" and e["Severity"] == "info" for e in res.errors)
+
+
+# ---------------------------------------------------------------- export / drill-down
+
+def _two_instances():
+    ec2 = boto3.client("ec2", region_name=REGION)
+    ami = ec2.describe_images(Owners=["amazon"])["Images"][0]["ImageId"]
+    ids = [ec2.run_instances(ImageId=ami, MinCount=1, MaxCount=1, InstanceType="t3.micro",
+                             TagSpecifications=[{"ResourceType": "instance",
+                                                 "Tags": [{"Key": "Name", "Value": n}]}])["Instances"][0]["InstanceId"]
+           for n in ("web-run", "web-stop")]
+    ec2.stop_instances(InstanceIds=[ids[1]])
+    return ids
+
+
+def _export_rows(path, sheet="EC2 Instances"):
+    ws = load_workbook(path)[sheet]
+    rows = [[c.value for c in r] for r in ws.iter_rows()]
+    hdr = next(i for i, r in enumerate(rows) if "InstanceId" in r)
+    return rows[:hdr], [dict(zip(rows[hdr], r)) for r in rows[hdr + 1:]]
+
+
+@mock_aws
+def test_export_from_saved_scan_data(tmp_path, capsys):
+    """Every scan saves its sheets (owner-only); export then writes just the rows asked for."""
+    _two_instances()
+    out = tmp_path / "out"
+    assert main(["scan", "-r", REGION, "-s", "ec2_instances", "-o", str(out), "-q"]) == 0
+    snaps = list((out / ".cloudsitrep-data").glob("*.json.gz"))
+    assert len(snaps) == 1
+    if POSIX_MODES:
+        assert oct(snaps[0].stat().st_mode & 0o777) == "0o600"
+        assert oct((out / ".cloudsitrep-data").stat().st_mode & 0o777) == "0o700"
+    capsys.readouterr()
+    assert main(["export", "-s", "EC2 Instances", "--where", "state=STOPPED", "-o", str(out), "-q"]) == 0
+    path = Path(capsys.readouterr().out.strip().splitlines()[-1])
+    assert path.parent == (out / "exports").resolve() and path.suffix == ".xlsx" and "stopped" in path.name
+    top, rows = _export_rows(path)
+    assert [r["Name"] for r in rows] == ["web-stop"]
+    assert top[0][0] == "COMPANY CONFIDENTIAL" and "Rows: 1 of 2" in top[2][0]
+    wb = load_workbook(path)
+    assert wb.sheetnames == ["EC2 Instances"] and wb["EC2 Instances"].auto_filter.ref
+    if POSIX_MODES:
+        assert oct(path.stat().st_mode & 0o777) == "0o600"
+    # several sheets and exclusion: everything but stopped; columns trimmed
+    assert main(["export", "-s", "ec2_instances", "--where", "State!=stopped", "--columns", "Name,State",
+                 "-o", str(out), "-q", "-f", "csv"]) == 0
+    folder = Path(capsys.readouterr().out.strip().splitlines()[-1])
+    text = (folder / "EC2 Instances.csv").read_text(encoding="utf-8").splitlines()
+    assert text == ["Name,State", "web-run,running"]
+    assert (folder / "_COMPANY CONFIDENTIAL - READ FIRST.txt").exists()
+
+
+@mock_aws
+def test_export_scan_now_collects_only_what_is_needed(tmp_path, capsys, monkeypatch):
+    _two_instances()
+    import cloudsitrep.cli as cli
+    seen = {}
+    real = cli.run_scan
+    monkeypatch.setattr(cli, "run_scan", lambda aws, cols, regions, **kw: seen.setdefault(
+        "keys", [c.key for c in cols]) and real(aws, cols, regions, **kw))
+    out = tmp_path / "out"
+    assert main(["export", "-s", "ec2_instances", "--where", "State=running", "--scan", "-r", REGION,
+                 "-o", str(out), "-q"]) == 0
+    assert seen["keys"] == ["ec2_instances"]
+    path = Path(capsys.readouterr().out.strip().splitlines()[-1])
+    assert [r["Name"] for r in _export_rows(path)[1]] == ["web-run"]
+    # no report, history or zip - just the export and the saved data for the next one
+    assert sorted(p.name for p in out.iterdir()) == [".cloudsitrep-data", "exports", "last-run.log"]
+    # the saved data can be exported again with another filter, without scanning
+    assert main(["export", "-s", "ec2_instances", "--where", "Name~stop", "-o", str(out), "-q"]) == 0
+
+
+def test_export_errors_are_usage_errors(tmp_path, capsys):
+    from cloudsitrep import export as ex
+    from cloudsitrep.cli import save_export_data
+    out = tmp_path / "out"
+    assert main(["export", "-s", "ec2_instances", "-o", str(out), "-q"]) == 2
+    assert "no saved scan data" in capsys.readouterr().err
+    assert main(["export", "-s", "nope", "-o", str(out)]) == 2
+    assert main(["export", "-s", "ec2_instances", "--where", "State", "-o", str(out)]) == 2
+    assert main(["export", "-s", "ec2_instances", "-f", "html", "-o", str(out)]) == 2
+    res = _synthetic({"ec2_instances": [{"InstanceId": "i-1", "Name": "a", "State": "running"}]})
+    save_export_data(res, out, "Prod", quiet=True)
+    capsys.readouterr()
+    # a typo in a column must not silently export every row
+    assert main(["export", "-s", "ec2_instances", "--where", "Stat=stopped", "-o", str(out), "-q"]) == 2
+    assert "no column 'Stat'" in capsys.readouterr().err
+    # a sheet the saved scan doesn't have: suggest --scan
+    assert main(["export", "-s", "rds_instances", "-o", str(out), "-q"]) == 2
+    assert "--scan" in capsys.readouterr().err
+    assert ex.list_snapshots(out) and "ec2_instances" in ex.list_text(out)
+    assert main(["export", "--list", "-o", str(out)]) == 0
+
+
+def test_export_filters_and_views():
+    from cloudsitrep import export as ex
+    f = ex.parse_where("ec2_instances.State=running, stopped")
+    assert (f.view, f.column, f.op, f.values) == ("ec2_instances", "State", "=", ["running", "stopped"])
+    assert ex.parse_where("Name~web").op == "~" and ex.parse_where("Severity!=Low").op == "!="
+    rows = [{"Name": "web1", "State": "running", "Region": "us-east-1"},
+            {"Name": "db1", "State": "stopped", "Region": "us-west-2"},
+            {"Name": "web2", "State": "stopped", "Region": "us-east-1"}]
+    assert [r["Name"] for r in ex.apply_filters(rows, [ex.parse_where("Name~WEB"),
+                                                      ex.parse_where("State=stopped")])] == ["web2"]
+    assert ex.filter_columns(rows)[0][0] == "State"           # the useful column first, with counts
+    assert dict(ex.filter_columns(rows)[0][1]) == {"stopped": 2, "running": 1}
+    assert ex.resolve_views(["stack"]) and ex.resolve_views(["Operations Checks"]) == ["operations_checks"]
+    assert ex.scan_services(["ssm_not_managed", "ec2_instances"]) == ["ec2_instances", "ssm_managed_nodes"]
+    assert ex.scan_services(["operations_checks"]) == ["all"]
+    # report sheets come out of the scan too (End of Support from EC2 operating systems, ...)
+    res = _synthetic({"ec2_instances": [{"InstanceId": "i-1", "Name": "a", "State": "running",
+                                         "OS": "Windows Server 2012 R2"}]})
+    views = ex.build_views(res)
+    assert "ec2_instances" in views and "end_of_support" in views
+
+
+def test_menu_export_drills_down_from_saved_data(tmp_path, monkeypatch, capsys, menu_env):
+    """6 = export; 1 = last scan's data; sheet 1; filter column 1 (State), value 2 (stopped), keep; xlsx."""
+    from cloudsitrep.cli import save_export_data
+    res = _synthetic({"ec2_instances": [{"InstanceId": f"i-{n}", "Name": n, "State": st}
+                                        for n, st in (("a", "running"), ("b", "running"), ("c", "stopped"))]})
+    save_export_data(res, menu_env, "Prod", quiet=True)
+    answers = iter(["6", "1", "1", "1", "2", "", ""])
+    monkeypatch.setattr("builtins.input", lambda *_: next(answers))
+    assert main(["menu"]) == 0
+    printed = capsys.readouterr().out
+    assert "--where ec2_instances.State=stopped" in printed
+    path = Path(printed.strip().splitlines()[-1])
+    assert [r["Name"] for r in _export_rows(path)[1]] == ["c"]
+    from cloudsitrep.menu import load_settings
+    assert load_settings()["export_views"] == ["ec2_instances"]
+
+
+def test_menu_export_scan_now(tmp_path, monkeypatch, menu_env):
+    """No saved data yet: the menu scans only what the picked sheets need, then offers filters."""
+    import cloudsitrep.cli as cli
+    calls = []
+    monkeypatch.setattr(cli, "do_scan", lambda *a, **k: calls.append((a, k)) or 0)
+    # areas: 2 (core); sheet 1 (EC2 Instances); regions 1 (US); name, org, CUI n, FIPS n; start
+    answers = iter(["6", "2", "1", "1", "Prod", "", "n", "n", ""])
+    monkeypatch.setattr("builtins.input", lambda *_: next(answers))
+    assert main(["menu"]) == 0
+    (profile, regions, services, formats, out, name), kw = calls[0]
+    assert services == ["ec2_instances"] and regions == ["us"] and kw["use_history"] is False
+    assert callable(kw["on_result"]) and name == "Prod"

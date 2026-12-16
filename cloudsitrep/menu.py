@@ -1,6 +1,8 @@
 """Interactive menu built on input(); no extra dependencies.
 
-Start screen with presets (full sitrep, patching sitrep, repeat last scan, custom, network check).
+Start screen with presets (full sitrep, patching sitrep, repeat last scan, custom, network check) and
+Export / drill-down: chosen sheets only, filtered on their real values (stopped EC2 instances, High
+findings, one region...), from the last scan's saved data or a scan of just what those sheets need.
 Answers are remembered in <output root>/.cloudsitrep-menu.json (owner-only; profile name, groups,
 regions, formats and report details - never credentials) and offered as the defaults next time, so a
 repeat run is a few Enter presses. Before anything runs, a summary shows what will be scanned, where
@@ -43,10 +45,14 @@ def _yes(prompt: str, default: bool) -> bool:
     return default if not raw else raw.lower().startswith("y")
 
 
-def _pick_many(title: str, options: list[tuple[str, str]], default: str = "a") -> list[str]:
-    """Numbers (1,3 or 2-4), 'a' for all. Invalid entries are named and asked again."""
+def _pick_many(title: str, options: list[tuple[str, str]], default: str = "a",
+               headings: dict[int, str] | None = None) -> list[str]:
+    """Numbers (1,3 or 2-4), 'a' for all. Invalid entries are named and asked again.
+    `headings` prints a section line before the option with that (1-based) number."""
     print(f"\n{title}")
     for i, (_, label) in enumerate(options, 1):
+        if headings and i in headings:
+            print(f"   {headings[i]}")
         print(f"  {i:>2}. {label}")
     while True:
         raw = _ask("Choose numbers (e.g. 1,3 or 2-4) or 'a' for all", default)
@@ -85,7 +91,7 @@ def load_settings() -> dict:
 
 def save_settings(s: dict) -> None:
     keep = {k: s[k] for k in ("profile", "services", "regions", "formats", "output", "name", "organization",
-                              "cui", "fips") if k in s}
+                              "cui", "fips", "export_views", "export_formats", "export_regions") if k in s}
     path = _settings_path()
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -224,14 +230,18 @@ def _menu(last: dict) -> int:
         print("   3. Repeat last scan  (no previous scan yet)")
     print("   4. Custom scan       choose service groups, resource types, regions, formats, folder")
     print("   5. Network check     can this machine reach every AWS endpoint? (no internet / VPC endpoints)")
+    print("   6. Export / drill-down  just the sheets you pick, filtered (e.g. stopped EC2 instances),")
+    print("                        from the last scan's data or a quick scan of only those - no full report")
     print("   q. Quit")
     while True:
         mode = _ask("Choose", "3" if have_last else "1").lower()
-        if mode in ("1", "2", "4", "5", "q") or (mode == "3" and have_last):
+        if mode in ("1", "2", "4", "5", "6", "q") or (mode == "3" and have_last):
             break
-        print("  Choose 1-5 or q." if mode != "3" else "  No previous scan to repeat yet.")
+        print("  Choose 1-6 or q." if mode != "3" else "  No previous scan to repeat yet.")
     if mode == "q":
         return 0
+    if mode == "6":
+        return _export_menu(last)
 
     b = os.environ.get("CLOUDSITREP_BOUNDARY", "")
     s: dict = {"formats": last.get("formats") or ["xlsx", "html"], "output": last.get("output", "")}
@@ -283,6 +293,176 @@ def _menu(last: dict) -> int:
     return do_scan(s.get("profile"), s["regions"], s["services"], s["formats"], out, account_name=s.get("name", ""),
                    fips=s.get("fips"), audit_log=Path(audit) if audit else None, boundary=Path(b) if b else None,
                    organization=s.get("organization", ""), marking="CUI" if s.get("cui") else None)
+
+
+GROUP_LABELS = {"report": "Report sheets (findings, patching, end of support, savings)"}
+
+
+def _group_name(g: str) -> str:
+    """'core: Core infrastructure', 'ops: IT operations' - the group key plus its short name."""
+    desc = GROUPS.get(g, "").split(" (")[0].split(":")[0].strip()
+    return f"{g}: {desc}" if desc else g
+
+
+def _pick_sheets(keys: list[str], counts: dict[str, int] | None, default: list[str]) -> list[str]:
+    """Sheets grouped by area. Long lists first ask which areas, so nobody scrolls 80 lines."""
+    from . import export as ex
+    groups = list(dict.fromkeys(ex.view_group(k) for k in keys))
+
+    def label(k):
+        n = f"  ({counts[k]:,} row{'' if counts[k] == 1 else 's'})" if counts is not None else ""
+        return f"{ex.view_title(k)}{n}"
+
+    if len(keys) > 25 and len(groups) > 1:
+        areas = [(g, GROUP_LABELS.get(g) or _group_name(g)) for g in groups]
+        want_g = {ex.view_group(k) for k in default if k in keys}
+        dflt = ",".join(str(i) for i, (g, _) in enumerate(areas, 1) if g in want_g)
+        chosen = _pick_many("Which areas?", areas, dflt or "")
+        keys = [k for k in keys if ex.view_group(k) in chosen]
+    headings, opts, group = {}, [], None
+    for k in keys:
+        g = ex.view_group(k)
+        if g != group:
+            group = g
+            headings[len(opts) + 1] = f"-- {GROUP_LABELS.get(g) or _group_name(g)}"
+        opts.append((k, label(k)))
+    dflt = ",".join(str(i) for i, (k, _) in enumerate(opts, 1) if k in default)
+    return _pick_many("Sheets to export (several allowed):", opts, dflt or "", headings)
+
+
+def _choose_filters(view: str, rows: list[dict]):
+    """Offer the columns with few values (State, Region, Severity...) and their real values and counts."""
+    from . import export as ex
+    title = ex.view_title(view)
+    if not rows:
+        print(f"\n{title}: no rows in this data.")
+        return []
+    filters, current = [], rows
+    while True:
+        cands = ex.filter_columns(current)
+        print(f"\n{title}: {len(current):,} of {len(rows):,} rows. Filter by:")
+        if not cands:
+            print("   (no column with a short list of values)")
+            break
+        for i, (col, vals) in enumerate(cands, 1):
+            shown = ", ".join(f"{v} ({n})" for v, n in vals[:4]) + (f", +{len(vals) - 4} more" if len(vals) > 4 else "")
+            print(f"  {i:>2}. {col:<20} {shown}")
+        print("   Enter = " + ("done" if filters else "keep every row"))
+        raw = _ask("Column number or name", "")
+        if not raw:
+            break
+        pick = next((c for c in cands if c[0].lower() == raw.lower()), None)
+        if pick is None and raw.isdigit() and 1 <= int(raw) <= len(cands):
+            pick = cands[int(raw) - 1]
+        if pick is None:
+            print(f"  Choose 1 to {len(cands)}, or press Enter.")
+            continue
+        col, vals = pick
+        values = _pick_many(f"{col}: which values?", [(v, f"{v} ({n})") for v, n in vals], "")
+        keep = _yes("Keep these rows? (n = leave them out instead)", True)
+        f = ex.Filter(view, col, "=" if keep else "!=", values)
+        filters.append(f)
+        current = ex.apply_filters(current, [f])
+        print(f"  -> {len(current):,} of {len(rows):,} rows")
+        if not current:
+            print("  Nothing left: the sheet will say no rows match.")
+            break
+    return filters
+
+
+def _export_formats(last: dict) -> list[str]:
+    print("\nFormat:")
+    print("   1. Excel (xlsx)  one workbook, a sheet per choice, with filters on the header row")
+    print("   2. CSV           one file per sheet")
+    print("   3. Both")
+    prev = last.get("export_formats") or ["xlsx"]
+    dflt = {("xlsx",): "1", ("csv",): "2"}.get(tuple(prev), "3")
+    while True:
+        raw = _ask("Choose 1-3", dflt)
+        if raw in ("1", "2", "3"):
+            return {"1": ["xlsx"], "2": ["csv"], "3": ["xlsx", "csv"]}[raw]
+        print("  Choose 1, 2 or 3.")
+
+
+def _export_menu(last: dict) -> int:
+    """Drill down: chosen sheets only, filtered, from saved data or a scan of just what they need."""
+    from . import export as ex
+    from .cli import default_output, run_export
+    out = Path(last.get("output") or os.environ.get("CLOUDSITREP_OUTPUT") or default_output()).expanduser()
+    newest = None
+    for p in ex.list_snapshots(out)[:1]:
+        try:
+            newest = ex.load_snapshot(p)
+        except ex.ExportError:
+            newest = None
+    print("\nExport / drill-down - only the sheets you pick, filtered; no full report is written.")
+    scan = True
+    if newest is not None:
+        print(f"   1. Data from the last scan   {newest.describe()}")
+        print("   2. Scan only what I pick now  (fresh data, just those resource types)")
+        while True:
+            raw = _ask("Choose 1-2", "1")
+            if raw in ("1", "2"):
+                scan = raw == "2"
+                break
+            print("  Choose 1 or 2.")
+    else:
+        print("   No saved scan data yet, so this scans only the sheets you pick.")
+    prev = last.get("export_views") or ["ec2_instances"]
+    if scan:
+        views = _pick_sheets(ex.all_view_keys(), None, prev)
+    else:
+        keys = [k for k in ex.all_view_keys() if newest.views.get(k)]
+        empty = sum(1 for k in newest.views if not newest.views[k])
+        if empty:
+            print(f"\n({empty} sheet(s) with no rows in that scan are not listed.)")
+        views = _pick_sheets(keys, {k: len(newest.views[k]) for k in keys}, prev)
+
+    s = dict(last)
+    s["export_views"] = views
+    regions = None
+    if scan:
+        need = ex.scan_services(views)
+        print(f"\nThis scans: {_describe_services(need)}")
+        s["profile"] = _profile(last)
+        b = os.environ.get("CLOUDSITREP_BOUNDARY", "")
+        if b:
+            print(f"\nRegions: from the authorization-boundary file {b}")
+            regions = ["all"]
+        else:
+            regions = _regions({"regions": last.get("export_regions") or last.get("regions")})
+        s["export_regions"] = regions
+        if last.get("organization") is not None and "cui" in last:
+            banner = "CUI" if last.get("cui") else (f"{last['organization'].upper()} CONFIDENTIAL"
+                                                    if last.get("organization") else "COMPANY CONFIDENTIAL")
+            fips = "" if last.get("fips") is None else f", FIPS {'on' if last['fips'] else 'off'}"
+            if not _yes(f"Marking {banner}{fips}, name '{last.get('name', '')}' - keep these?", True):
+                _details(s, last)
+        else:
+            print()
+            _details(s, last)
+
+    def interactive(snap):
+        filters = []
+        for v in views:
+            filters += _choose_filters(v, snap.views.get(v, []))
+        formats = _export_formats(last)
+        s["export_formats"] = formats
+        save_settings(s)
+        print("\nSame export from the command line:\n  "
+              + ex.command_line(views, filters, formats, scan, regions, s.get("profile")), flush=True)
+        return filters, formats
+
+    if scan and not _yes("\nStart the scan? Filters are chosen from the results afterwards", True):
+        print("Cancelled - nothing was scanned.")
+        return 1
+    if scan:
+        save_settings(s)
+        print()
+    return run_export(views, [], ["xlsx"], out, source=str(newest.path) if not scan and newest.path else None,
+                      scan=scan, profile=s.get("profile"), regions=regions, account_name=s.get("name", ""),
+                      fips=s.get("fips"), marking="CUI" if s.get("cui") else None,
+                      organization=s.get("organization", ""), interactive=interactive)
 
 
 def run_menu() -> int:

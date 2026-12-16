@@ -1604,6 +1604,7 @@ def write_all(res: ScanResult, out_dir: Path, formats: list[str], account_name: 
     from .patching import enrich
     enrich(res)                     # known-exploited CVEs on missing patches
     ops = run_ops_checks(res)
+    res.extras["ops"] = ops          # for the export data saved after the reports
     summary = sitrep_summary(res, ops)
     res.extras["summary"] = summary
     from . import history

@@ -38,6 +38,7 @@ cloudsitrep scan -r us-gov-west-1,us-gov-east-1 -n "PROD-GOV"
 cloudsitrep scan --boundary regions.txt --fips      # regions (and account) from a file, FIPS endpoints
 cloudsitrep scan --org                        # every account in the Organization (via CloudSitrepReadOnly)
 cloudsitrep scan --accounts 111122223333,444455556666 --role-name OpsReadOnly
+cloudsitrep export -s ec2_instances --where State=stopped   # just those rows, as a small xlsx
 cloudsitrep list                              # show groups and collectors
 sitrep scan                                   # short alias for cloudsitrep
 cloudsitrep policy > cloudsitrep-readonly.json   # least-privilege IAM policy for the scan role
@@ -92,6 +93,24 @@ retrying for minutes, a region with no route at all is listed
 separately (like a region denied by an SCP), and a single unreachable service is reported with the endpoint
 to create. Custom endpoint URLs (`AWS_ENDPOINT_URL_<SERVICE>`, `endpoint_url` in `~/.aws/config`) and
 `HTTPS_PROXY` are honored. Details: [docs/PORTABLE.md](docs/PORTABLE.md).
+
+## Export just what you need (drill-down)
+
+`cloudsitrep export` (or menu choice **6. Export / drill-down**) writes only the sheets you pick, filtered, as a small Excel workbook (one sheet per choice, with the report's marking and filters on the header row) or CSV files. No Briefing, history, tickets or zip.
+
+```bash
+cloudsitrep export -s ec2_instances --where State=stopped           # stopped EC2 instances, nothing else
+cloudsitrep export -s ec2_instances,ebs_volumes --where ec2_instances.State=stopped --where ebs_volumes.State=available
+cloudsitrep export -s operations_checks --where Severity=High --columns Severity,Check,Resource,Due
+cloudsitrep export -s rds_instances --scan -r us                    # scan just RDS now, then export
+cloudsitrep export --list                                           # every sheet, with row counts from the last scan
+```
+
+- **Where the data comes from:** every scan saves its sheets for this (`<output>/.cloudsitrep-data`, owner-only, the newest 10 kept; `CLOUDSITREP_SNAPSHOTS=N`, or `off`). Export uses the newest saved scan that has the sheets, or `--from FILE`. `--scan` instead scans only what those sheets need (EC2 Instances needs one API area; Operations Checks needs everything) and saves that too, so you can export it again with another filter.
+- **Sheets:** any resource type (`-s` takes keys, group names or titles: `ec2_instances`, `stack`, `"EBS Volumes"`) and the report sheets built from several: `fix_first`, `operations_checks`, `patch_compliance`, `missing_patches`, `patch_coverage`, `ssm_managed_nodes`, `ssm_not_managed`, `end_of_support`, `savings_recommendations`, `delete_candidates`.
+- **Filters:** `--where COLUMN=VALUE[,VALUE]` (any of the values), `COLUMN!=VALUE` (leave out), `COLUMN~TEXT` (contains), `SHEET.COLUMN=VALUE` for one sheet only. Repeat `--where` to combine them. Matching ignores case. A column no chosen sheet has is an error, so a typo never exports everything.
+- **The menu** lists the sheets with their row counts, then for each one offers the columns with a short list of values (State, Region, Severity, Engine...) with each value's count, so you pick `stopped (3)` rather than type it. It shows the same export as a command line.
+- Exports go to `<output>/exports/<name> - Export - <sheet> - <filter> - <date time>.xlsx`, owner-only.
 
 ## The HTML report
 
