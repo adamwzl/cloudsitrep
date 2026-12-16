@@ -30,7 +30,7 @@ Requires Python 3.9+, `boto3` and `openpyxl`.
 ## Use
 
 ```bash
-cloudsitrep                                   # interactive menu
+cloudsitrep                                   # menu: presets, remembers answers, shows the command line
 cloudsitrep scan                              # everything, all enabled regions
 cloudsitrep scan -s patching,ec2_instances    # patch report only (fast)
 cloudsitrep scan -s ssm,ec2_instances         # SSM coverage only: managed vs not managed

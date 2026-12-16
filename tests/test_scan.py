@@ -36,6 +36,18 @@ MOTO_GAPS = {
 }
 
 
+@pytest.fixture
+def menu_env(tmp_path, monkeypatch):
+    """Menu tests: no AWS profiles, no saved answers, settings kept in a temporary output root."""
+    for v in ("CLOUDSITREP_FIPS", "CLOUDSITREP_ORGANIZATION", "CLOUDSITREP_MARKING", "CLOUDSITREP_OUTPUT",
+              "CLOUDSITREP_BOUNDARY", "AWS_PROFILE"):
+        monkeypatch.delenv(v, raising=False)
+    monkeypatch.setenv("AWS_CONFIG_FILE", str(tmp_path / "no-config"))
+    monkeypatch.setenv("AWS_SHARED_CREDENTIALS_FILE", str(tmp_path / "no-credentials"))
+    monkeypatch.setenv("CLOUDSITREP_OUTPUT_ROOT", str(tmp_path / "root"))
+    return tmp_path / "root"
+
+
 @pytest.fixture(autouse=True)
 def ssm_gap_in_moto(monkeypatch):
     """moto does not implement ssm:DescribeInstanceInformation; while moto is active, answer it
@@ -353,13 +365,10 @@ def test_region_shortcut_govcloud(monkeypatch):
 
 
 @mock_aws
-def test_menu_us_regions(tmp_path, monkeypatch, capsys):
-    # profile, groups=1 (core), no per-type pick, regions choice 1 (US), format 1 (xlsx), outdir, name
-    # then organization, CUI? (n), FIPS=n
-    monkeypatch.delenv("CLOUDSITREP_FIPS", raising=False)
-    monkeypatch.delenv("CLOUDSITREP_ORGANIZATION", raising=False)
-    monkeypatch.delenv("CLOUDSITREP_MARKING", raising=False)
-    answers = iter(["", "1", "n", "1", "1", str(tmp_path), "TestSystem", "Acme Corp", "n", "n"])
+def test_menu_us_regions(tmp_path, monkeypatch, capsys, menu_env):
+    # 4 = custom; groups=1 (core), no per-type pick, regions choice 1 (US), format 1 (xlsx), folder, name,
+    # organization, CUI? (n), FIPS=n, start? (Enter = yes)
+    answers = iter(["4", "1", "n", "1", "1", str(tmp_path), "TestSystem", "Acme Corp", "n", "n", ""])
     monkeypatch.setattr("builtins.input", lambda *_: next(answers))
     import cloudsitrep.cli as cli
     seen = {}
@@ -1405,11 +1414,9 @@ def test_patch_compliance_matches_aws_states():
 
 
 @mock_aws
-def test_menu_cui_opt_in(tmp_path, monkeypatch):
+def test_menu_cui_opt_in(tmp_path, monkeypatch, menu_env):
     """Saying yes to the menu's CUI question marks the report CUI, in any partition."""
-    for v in ("CLOUDSITREP_FIPS", "CLOUDSITREP_ORGANIZATION", "CLOUDSITREP_MARKING"):
-        monkeypatch.delenv(v, raising=False)
-    answers = iter(["", "1", "n", "1", "1", str(tmp_path), "TestSystem", "Acme Corp", "y", "n"])
+    answers = iter(["4", "1", "n", "1", "1", str(tmp_path), "TestSystem", "Acme Corp", "y", "n", ""])
     monkeypatch.setattr("builtins.input", lambda *_: next(answers))
     import cloudsitrep.cli as cli
     real = cli.run_scan
@@ -2677,3 +2684,50 @@ def test_scan_says_what_is_still_running(monkeypatch, capsys):
     runner.run_scan(Fake(), [slow, fast], [REGION], quiet=False)
     err = capsys.readouterr().err
     assert "still running: slow_thing us-east-1" in err and "fast_thing" not in err.split("still running")[1]
+
+
+@mock_aws
+def test_menu_presets_remember_answers_and_repeat(tmp_path, monkeypatch, capsys, menu_env):
+    """2 = patching preset; the answers are saved, and the next run repeats them with two Enters."""
+    import cloudsitrep.cli as cli
+    calls = []
+    monkeypatch.setattr(cli, "do_scan", lambda *a, **k: calls.append((a, k)) or 0)
+    answers = iter(["2", "1", "Prod", "Acme Corp", "n", "n", ""])
+    monkeypatch.setattr("builtins.input", lambda *_: next(answers))
+    assert main(["menu"]) == 0
+    (profile, regions, services, formats, out), kw = calls[0]
+    assert services == ["core", "ssm", "patching"] and regions == ["us"] and formats == ["xlsx", "html"]
+    assert kw["account_name"] == "Prod" and kw["organization"] == "Acme Corp" and kw["fips"] is False
+    assert out == menu_env                                  # one default folder, whichever way it starts
+    printed = capsys.readouterr().out
+    assert "./run.sh -s core,ssm,patching -r us -f xlsx,html -n Prod --organization 'Acme Corp' --no-fips" in printed \
+        or os.name == "nt"
+    saved = json.loads((menu_env / ".cloudsitrep-menu.json").read_text())
+    assert saved["services"] == ["core", "ssm", "patching"]
+    assert POSIX_MODES is False or oct((menu_env / ".cloudsitrep-menu.json").stat().st_mode)[-3:] == "600"
+    # repeat: Enter (default = 3, repeat last scan), Enter (start)
+    prompts = []
+    answers = iter(["", ""])
+    monkeypatch.setattr("builtins.input", lambda p="": prompts.append(p) or next(answers))
+    assert main(["menu"]) == 0
+    assert calls[1] == calls[0] and len(prompts) == 2 and "[3]" in prompts[0]
+
+
+@mock_aws
+def test_menu_validates_and_cancels_cleanly(tmp_path, monkeypatch, capsys, menu_env):
+    import cloudsitrep.cli as cli
+    monkeypatch.setattr(cli, "do_scan", lambda *a, **k: 0)
+    # custom; groups "9,x" (invalid) then "1-2"; no types; regions 3 with a bad name, then a good one;
+    # formats default; folder default; name, org blank; CUI y; FIPS n; answer "n" at Start -> nothing runs
+    answers = iter(["4", "9,x", "1-2", "n", "3", "us-east-1,us-moon-1", "us-east-1", "", "", "", "", "y", "n", "n"])
+    monkeypatch.setattr("builtins.input", lambda *_: next(answers))
+    assert main(["menu"]) == 1
+    out = capsys.readouterr().out
+    assert "Not on the list: 9, x" in out and "Unknown region(s): us-moon-1" in out and "Cancelled" in out
+    assert "--marking CUI" in out and "-s core,ssm" in out
+    assert not (menu_env / ".cloudsitrep-menu.json").exists()      # nothing saved for a cancelled scan
+
+    def interrupt(*_):
+        raise KeyboardInterrupt
+    monkeypatch.setattr("builtins.input", interrupt)
+    assert main(["menu"]) == 130 and "Cancelled - nothing was scanned" in capsys.readouterr().out

@@ -7,6 +7,7 @@ Builds delivered between 0.1.0 and 0.2.0 still reported version 0.1.0; they are 
 ## [Unreleased]
 
 ### Changed
+- **Menu**: a start screen with presets - Full sitrep, Patching sitrep (EC2, SSM and Patch Manager only, the quickest), Repeat last scan, Custom scan, Network check (preflight). Answers are remembered (owner-only `.cloudsitrep-menu.json` in the output folder: profile name, groups, regions, formats, report name, organization, CUI and FIPS - never credentials) and offered as defaults, so a repeat run is Enter, Enter. AWS profiles are picked by number; invalid numbers and unknown regions are named and asked again (number ranges like 2-4 work). A summary shows what will run, where the report goes and the same scan as a `run.sh` / `run.cmd` command line, then asks before starting. Ctrl+C cancels cleanly.
 - One output folder however CloudSitrep is started: the menu and `python -m cloudsitrep scan` now default to `~/cloudsitrep-output` (or `CLOUDSITREP_OUTPUT_ROOT`), like `run.sh` and `run.cmd`. They used to default to an `output` folder in the current directory.
 
 ## [0.12.1] - 2026-12-16
