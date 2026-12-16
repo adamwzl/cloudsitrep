@@ -294,7 +294,7 @@ def dashboard_html(res: ScanResult, ops, sheet_names: set[str]) -> str:
                      f'<a class="more" href="#sheet=Fix%20First">All {len(ff)} ranked &rsaquo;</a></section>')
     # cost
     if any(k in res.rows for k in ("cost_by_service", "cost_optimization_hub", "compute_optimizer")):
-        from .cost import COMMITMENT, by_service_rows, cost_summary, savings_rows
+        from .cost import COMMITMENT, UNBLENDED_NOTE, by_service_rows, cost_summary, savings_rows
         from .output import money
         c = cost_summary(res)
         recs = savings_rows(res)
@@ -313,8 +313,10 @@ def dashboard_html(res: ScanResult, ops, sheet_names: set[str]) -> str:
             gov = ('<p class="muted small">GovCloud: actual costs are billed to the associated commercial account '
                    '(run CloudSitrep with -s cost there); savings here come from Compute Optimizer and '
                    'CloudSitrep\'s own estimates.</p>' if res.partition != "aws" else "")
+            unb = ("" if gov else f'<p class="muted small">Cost Explorer figures: {_e(UNBLENDED_NOTE)}.</p>')
             cards.append(f'<section class="card"><h3>Next month: now vs. every recommendation done</h3>{chart}'
-                         f'<table class="mini">{rows_html}</table>{gov}'
+                         f'<table class="mini">{rows_html}</table>'
+                         f'{unb}{gov}'
                          f'<a class="more" href="#sheet=Cost%20Dashboard">Open Cost Dashboard &rsaquo;</a></section>')
         if recs:
             from collections import defaultdict
@@ -456,7 +458,7 @@ def write_html(res: ScanResult, path: Path, account_name: str, ops, xlsx: Path |
     from . import __version__
     from .kev import as_of as kev_as_of
     from .marking import handling_note
-    from .output import SECTION_NOTES, SECTIONS, report_title
+    from .output import SECTION_NOTES, SECTIONS, report_title, resumed_text
     if sheets is None:
         sheets = workbook_sheets(xlsx)
     names = {s["name"] for s in sheets}
@@ -478,7 +480,8 @@ def write_html(res: ScanResult, path: Path, account_name: str, ops, xlsx: Path |
     doc = PAGE.replace("{{TITLE}}", _e(title)).replace("{{BANNER}}", banner).replace("{{DASH}}", dash)
     doc = doc.replace("{{META}}", _e(f"Generated {meta['generated']} - partition {res.partition}, "
                                      f"{len(res.regions)} region(s), FIPS {'on' if res.fips else 'off'} - "
-                                     f"CloudSitrep {__version__} - CISA KEV {meta['kev']}"))
+                                     f"CloudSitrep {__version__} - CISA KEV {meta['kev']}"
+                                     + (f" - Resumed data: {resumed_text(res)}" if resumed_text(res) else "")))
     doc = doc.replace("{{HASMARK}}", "marked" if marking else "")
     payload = _json_for_script({"meta": meta, "sheets": sheets, "sections": sections})
     doc = doc.replace("{{DATA}}", payload)

@@ -1,4 +1,5 @@
 import json
+import time
 import os
 from pathlib import Path
 
@@ -1581,6 +1582,51 @@ def test_patch_schedule_coverage_and_gaps():
     assert {r["InstanceId"]: r for r in coverage_rows(res)}["i-lost"]["Coverage"].startswith("Unknown")
 
 
+def _next_install_for(window_next, tz):
+    """One instance covered by a maintenance window (given NextRun/Timezone) and a daily install association
+    that next runs at 2026-12-20 05:00 UTC; returns the instance's NextInstall."""
+    import datetime as dt
+    from cloudsitrep.registry import select as sel
+    from cloudsitrep.runner import ScanResult
+    from cloudsitrep.schedule import coverage_rows
+    now = dt.datetime(2026, 12, 15, 16, 0, tzinfo=dt.timezone.utc)
+    A = "123456789012"
+    ec2 = [{"Account": A, "Region": REGION, "InstanceId": "i-1", "Name": "i-1", "State": "running", "_tags": {}}]
+    run = {"targets": [[{"Key": "InstanceIds", "Values": ["i-1"]}]], "operation": "Install",
+           "reboot": "NoReboot", "readable": True}
+    scheds = [
+        {"Account": A, "Region": REGION, "Type": "Maintenance window", "Name": "mw", "Enabled": True,
+         "Schedule": "cron(0 2 ? * SUN *)", "NextRun": window_next, "Timezone": tz, "Patching": True, "Id": "mw-1",
+         "_runs": [dict(run)]},
+        {"Account": A, "Region": REGION, "Type": "State Manager association", "Name": "assoc", "Enabled": True,
+         "Schedule": "rate(1 day)", "Patching": True, "Id": "assoc-1",
+         "_runs": [dict(run, last=dt.datetime(2026, 12, 19, 5, 0, tzinfo=dt.timezone.utc))]},
+    ]
+    res = ScanResult(A, "aws", "arn", [REGION], started=now, finished=now,
+                     rows={"ec2_instances": ec2, "patch_schedules": scheds},
+                     collectors=sel(["ec2_instances", "patch_schedules"]))
+    return coverage_rows(res)[0]["NextInstall"]
+
+
+def test_earliest_next_install_compares_real_times_across_time_zones():
+    try:
+        from zoneinfo import ZoneInfo
+        ZoneInfo("America/New_York")
+    except Exception:
+        pytest.skip("no IANA time zone data on this machine")
+    # window 02:00 New York = 07:00 UTC, later than the association's 05:00 UTC (a string min() gets this wrong)
+    assert _next_install_for("2026-12-20T02:00", "America/New_York") == "2026-12-20 05:00 UTC"
+
+
+def test_earliest_next_install_handles_offsets_and_unreadable_times():
+    # an explicit offset needs no zoneinfo: 02:00-05:00 is 07:00 UTC, so the association (05:00 UTC) is first
+    assert _next_install_for("2026-12-20T02:00-05:00", "America/New_York") == "2026-12-20 05:00 UTC"
+    # a "Z" time earlier than the association: the window wins
+    assert _next_install_for("2026-12-20T02:00Z", "UTC") == "2026-12-20 02:00 UTC"
+    # unreadable time: sorts after the known one instead of winning on its string
+    assert _next_install_for("not a time", "UTC") == "2026-12-20 05:00 UTC"
+
+
 def test_fix_first_ranks_exploited_and_exposed(tmp_path):
     import datetime as dt
     from cloudsitrep.fixfirst import fix_first_rows
@@ -1959,6 +2005,23 @@ def test_cost_collectors_with_stubbed_aws():
     assert all(p["Severity"] == "info" for p in gov.problems)
 
 
+def test_cost_estimates_say_when_prices_are_from_another_region():
+    import datetime as dt
+    from cloudsitrep.cost import UNBLENDED_NOTE, savings_rows
+    from cloudsitrep.registry import select as sel
+    from cloudsitrep.runner import ScanResult
+    A, now = "123456789012", dt.datetime.now(dt.timezone.utc)
+    rows = {"elastic_ips": [{"Account": A, "Region": r, "PublicIp": ip, "AllocationId": "eipalloc-" + ip,
+                             "Associated": False} for r, ip in ((REGION, "1.1.1.1"), ("us-west-2", "2.2.2.2"),
+                                                                ("us-gov-west-1", "3.3.3.3"))]}
+    res = ScanResult(A, "aws", "arn", [REGION], started=now, finished=now, rows=rows, collectors=sel(list(rows)))
+    by = {r["ResourceId"]: r["Basis"] for r in savings_rows(res)}
+    assert by["1.1.1.1"] == "CloudSitrep estimate (list price)"
+    assert by["2.2.2.2"] == "CloudSitrep estimate (us-east-1 list price; us-west-2 prices differ)"
+    assert "us-gov-west-1 prices differ" in by["3.3.3.3"]
+    assert "before credits, discounts and refunds" in UNBLENDED_NOTE
+
+
 def test_cost_savings_dedupe_and_next_month(tmp_path):
     import datetime as dt
     from openpyxl import load_workbook as _lw
@@ -2012,6 +2075,7 @@ def test_cost_savings_dedupe_and_next_month(tmp_path):
         if "Patch Dashboard" in names else names.index("Cost Dashboard") < names.index("Savings Recommendations")
     dash = " ".join(str(c.value) for r in wb["Cost Dashboard"].iter_rows() for c in r if c.value)
     assert "NEXT MONTH IF EVERY RECOMMENDATION IS DONE" in dash and f"${c['next_if_done']:,.2f}" in dash
+    assert "before credits, discounts and refunds" in dash
     brief = {r[0]: r for r in wb["Briefing"].iter_rows(values_only=True) if r and r[0]}
     assert brief["Next month if every recommendation is done"][1] == f"${c['next_if_done']:,.2f}"
     dc = wb["Delete Candidates"]
@@ -2781,6 +2845,85 @@ def test_interrupted_scan_resumes_where_it_stopped(tmp_path):
     assert other.load() == {}
     cp2.clear()
     assert not (tmp_path / ".cloudsitrep-resume").exists()
+
+
+def test_resume_age_is_per_task_and_saving_does_not_refresh_old_tasks(tmp_path, monkeypatch):
+    """A chain of interrupted runs must not keep old task data alive: each file ages on its own."""
+    import gzip
+    from datetime import datetime, timedelta, timezone
+    from cloudsitrep import resume
+    from cloudsitrep.registry import Collector
+    cols = [Collector("a_thing", "A", "ops", "ec2", lambda ctx: []), Collector("b_thing", "B", "ops", "ec2", lambda ctx: [])]
+    cp = resume.Checkpoint(tmp_path, "123456789012", "aws", False, cols, [REGION])
+    cp.save("a_thing", REGION, [{"Id": "old"}], [])
+    # age the first task: rewrite its own collected time to 20 hours ago
+    f = cp.dir / cp._name("a_thing", REGION)
+    with gzip.open(f, "rt", encoding="utf-8") as fh:
+        data = json.load(fh)
+    old = datetime.now(timezone.utc) - timedelta(hours=20)
+    data["collected"] = old.isoformat()
+    with gzip.open(f, "wt", encoding="utf-8") as fh:
+        json.dump(data, fh)
+    cp.save("b_thing", REGION, [{"Id": "new"}], [])          # saving a new task must not refresh the old one
+    done = cp.load()
+    assert list(done) == [("b_thing", REGION)] and done[("b_thing", REGION)][0] == [{"Id": "new"}]
+    assert (datetime.now(timezone.utc) - done[("b_thing", REGION)][2]).total_seconds() < 60
+    assert not f.exists()                                    # the stale file is deleted
+    # nothing usable left: the folder goes too
+    monkeypatch.setenv("CLOUDSITREP_RESUME_HOURS", "0.000001")
+    time.sleep(0.05)
+    assert cp.load() == {} and not cp.dir.exists()
+
+
+def test_resumed_tasks_are_recorded_and_shown_in_the_report(tmp_path):
+    from datetime import datetime, timedelta, timezone
+    from openpyxl import load_workbook
+    from cloudsitrep import runner
+    from cloudsitrep.audit import _resumed_record
+    from cloudsitrep.registry import Collector
+    from cloudsitrep.resume import Checkpoint
+
+    cols = [Collector("a_thing", "A", "ops", "ec2", lambda ctx: [{"Id": "x"}])]
+
+    class Fake:
+        account, partition, arn, fips = "123456789012", "aws", "arn:aws:iam::123456789012:user/x", False
+        unreachable = set()
+
+        def service_regions(self, s):
+            return set()
+    regs = [REGION, "us-west-2"]
+    cp = Checkpoint(tmp_path, "123456789012", "aws", False, cols, regs)
+    fresh = runner.run_scan(Fake(), cols, regs, quiet=True, checkpoint=cp)
+    assert "resumed" not in fresh.extras and _resumed_record(fresh) == {"tasks": 0, "oldest_collected_utc": None}
+    wb = load_workbook(runner_write(fresh, tmp_path / "f.xlsx"))
+    assert "Resumed data" not in [r[0] for r in wb["Summary"].iter_rows(values_only=True)]
+    # age one of the two saved tasks by 3 hours, then resume both
+    import gzip
+    f = cp.dir / cp._name("a_thing", "us-west-2")
+    with gzip.open(f, "rt", encoding="utf-8") as fh:
+        data = json.load(fh)
+    older = datetime.now(timezone.utc) - timedelta(hours=3)
+    data["collected"] = older.isoformat()
+    with gzip.open(f, "wt", encoding="utf-8") as fh:
+        json.dump(data, fh)
+    second = runner.run_scan(Fake(), cols, regs, quiet=True,
+                             checkpoint=Checkpoint(tmp_path, "123456789012", "aws", False, cols, regs))
+    r = second.extras["resumed"]
+    assert r["tasks"] == 2 and abs((r["oldest"] - older).total_seconds()) < 1
+    merged = runner.merge_results([second, second])
+    assert merged.extras["resumed"]["tasks"] == 4 and merged.extras["resumed"]["oldest"] == r["oldest"]
+    assert _resumed_record(second)["tasks"] == 2 and _resumed_record(second)["oldest_collected_utc"].endswith("+00:00")
+    wb = load_workbook(runner_write(second, tmp_path / "s.xlsx"))
+    rows = {r[0]: r[1] for r in wb["Summary"].iter_rows(values_only=True) if r and r[0]}
+    assert "2 task(s) carried over from an interrupted run" in rows["Resumed data"]
+    assert older.strftime("%Y-%m-%d %H:%M:%S") in rows["Resumed data"]
+    props = {p.name: p.value for p in wb.custom_doc_props.props}
+    assert props["Resumed tasks"] == rows["Resumed data"]
+
+
+def runner_write(res, path):
+    from cloudsitrep.output import write_xlsx
+    return write_xlsx(res, path, "")
 
 
 @mock_aws

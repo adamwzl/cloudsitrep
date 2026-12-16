@@ -78,6 +78,11 @@ def cost_summary(res: ScanResult) -> dict:
 
 # ---- recommendations ------------------------------------------------------------------------------
 
+# Cost Explorer's default metric; says why a figure can differ from the invoice
+UNBLENDED_NOTE = ("unblended cost, before credits, discounts and refunds; may not match the invoice "
+                  "(for example, when billed through a reseller)")
+
+
 def _estimates(res: ScanResult) -> list[dict]:
     """Things the scan found that cost money, priced from list prices (us-east-1, see prices.json)."""
     from .opschecks import SNAPSHOT_DAYS, STOPPED_DAYS
@@ -85,11 +90,16 @@ def _estimates(res: ScanResult) -> list[dict]:
     ebs, out = P["ebs_gb_month"], []
     vols = res.rows.get("ebs_volumes", [])
 
+    base_region = P.get("region", "us-east-1")
+
     def est(action, rtype, rid, name, acct, region, current, recommended, monthly, why, fix=""):
+        # prices.json holds one region's list prices: say so where the resource is somewhere else
+        basis = ("CloudSitrep estimate (list price)" if not region or region in (base_region, "global")
+                 else f"CloudSitrep estimate ({base_region} list price; {region} prices differ)")
         out.append({"Action": action, "ResourceType": rtype, "ResourceId": rid, "Name": name or "",
                     "Account": acct or res.account, "Region": region or "", "Current": current,
-                    "Recommended": recommended, "MonthlySavings": round(monthly, 2), "Basis":
-                    "CloudSitrep estimate (list price)", "Source": "CloudSitrep scan", "Why": why,
+                    "Recommended": recommended, "MonthlySavings": round(monthly, 2), "Basis": basis,
+                    "Source": "CloudSitrep scan", "Why": why,
                     "Effort": "Low", "Fix": fix})
     for v in vols:
         size, vt = _n(v.get("SizeGiB")), str(v.get("VolumeType") or "gp3")

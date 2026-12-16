@@ -140,6 +140,33 @@ def _unread(res: ScanResult) -> set[tuple[str, str]]:
             if e.get("Collector") == "patch_schedules" and e.get("Severity") != "info"}
 
 
+def _window_next_utc(value, tz_name) -> datetime | None:
+    """A maintenance window's NextExecutionTime as an aware UTC datetime, or None if it can't be read.
+
+    AWS documents no format: it may end in Z, carry an offset, or be naive (then it is in the window's own
+    ScheduleTimezone). Never raises: zoneinfo can lack tzdata (Windows) and the string can be anything."""
+    try:
+        text = str(value).strip().replace("Z", "+00:00").replace("z", "+00:00")
+        dt = datetime.fromisoformat(text)
+        if dt.tzinfo is None:
+            if tz_name and tz_name.upper() not in ("UTC", "Z", "GMT"):
+                from zoneinfo import ZoneInfo
+                dt = dt.replace(tzinfo=ZoneInfo(tz_name))
+            else:
+                dt = dt.replace(tzinfo=timezone.utc)
+        return dt.astimezone(timezone.utc)
+    except Exception:  # noqa: BLE001 - ValueError, ZoneInfoNotFoundError, OverflowError, ...
+        return None
+
+
+def _earliest(hits: list[dict]) -> str:
+    """Display string of the hit that runs first; hits with an unknown time come after every known one."""
+    if not hits:
+        return ""
+    known = [h for h in hits if h.get("next_dt") is not None]
+    return min(known, key=lambda h: h["next_dt"])["next"] if known else min(h["next"] for h in hits)
+
+
 def coverage_rows(res: ScanResult, now: datetime | None = None) -> list[dict]:
     """One row per EC2 instance (not terminated): what patches it, when, and whether it reboots."""
     from .patching import status_rows
@@ -163,16 +190,18 @@ def coverage_rows(res: ScanResult, now: datetime | None = None) -> list[dict]:
                     if s.get("Enabled") is False:
                         disabled = True
                         continue
-                    nxt = ""
+                    nxt, nxt_dt = "", None
                     if s.get("NextRun") and s.get("Type") == "Maintenance window":
                         # AWS's own next execution time, in the window's time zone
                         nxt = f"{str(s['NextRun'])[:16].replace('T', ' ')} {s.get('Timezone') or 'UTC'}"
+                        nxt_dt = _window_next_utc(s["NextRun"], s.get("Timezone"))
                     else:
                         calc = next_run(str(s.get("Schedule", "")), now, run.get("last"))
                         nxt = calc.strftime("%Y-%m-%d %H:%M UTC") if calc else ""
+                        nxt_dt = (calc if calc.tzinfo else calc.replace(tzinfo=timezone.utc)) if calc else None
                     hits.append({"name": s.get("Name") or s.get("Id"), "type": s.get("Type", ""),
                                  "operation": run.get("operation") or "Scan", "reboot": run.get("reboot", ""),
-                                 "next": nxt or f"per schedule {s.get('Schedule', '')}".strip()})
+                                 "next": nxt or f"per schedule {s.get('Schedule', '')}".strip(), "next_dt": nxt_dt})
                 elif any(g is None for g in got) or not run.get("readable", True):
                     unknown = True
         installs = [h for h in hits if h["operation"].lower() == "install"]
@@ -196,8 +225,8 @@ def coverage_rows(res: ScanResult, now: datetime | None = None) -> list[dict]:
             "InstanceId": inst["InstanceId"], "Name": inst.get("Name", ""), "Account": acct, "Region": region,
             "State": inst.get("State", ""), "PatchStatus": st.get("PatchStatus", ""), "MissingCount": missing,
             "Coverage": cov,
-            "NextInstall": min((h["next"] for h in installs), default=""),
-            "NextScan": min((h["next"] for h in scans), default=""),
+            "NextInstall": _earliest(installs),
+            "NextScan": _earliest(scans),
             "Reboots": ("Yes (if needed)" if reboot == ["RebootIfNeeded"] else "No (NoReboot)" if reboot == ["NoReboot"]
                         else ", ".join(reboot)),
             "Schedules": "; ".join(f"{h['name']} ({h['type'].split()[0].lower()}, {h['operation']})" for h in hits),

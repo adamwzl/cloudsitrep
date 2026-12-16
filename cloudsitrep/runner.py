@@ -184,10 +184,12 @@ def run_scan(aws: AwsContext, collectors: list[Collector], regions: list[str],
     resumed = [(c, r) for c, r in tasks if (c.key, r) in done_before]
     if resumed:
         for c, r in resumed:
-            record(c, r, *done_before[(c.key, r)])
+            record(c, r, *done_before[(c.key, r)][:2])
         tasks = [(c, r) for c, r in tasks if (c.key, r) not in done_before]
-        log(f"Resuming an interrupted scan: {len(resumed)} task(s) already done, {len(tasks)} to go "
-            f"(--no-resume starts over)")
+        oldest = min(done_before[(c.key, r)][2] for c, r in resumed)
+        result.extras["resumed"] = {"tasks": len(resumed), "oldest": oldest}   # the report must say so
+        log(f"Resuming an interrupted scan: {len(resumed)} task(s) already done (oldest collected "
+            f"{oldest.strftime('%Y-%m-%d %H:%M:%S')} UTC), {len(tasks)} to go (--no-resume starts over)")
 
     per_region: dict[str, int] = {}
     for c, r in tasks:
@@ -317,5 +319,8 @@ def merge_results(results: list[ScanResult], extra_errors: list[dict] | None = N
         for key, rows in x.rows.items():
             merged.rows.setdefault(key, []).extend(rows)
         merged.errors.extend(x.errors)
+    res = [x.extras["resumed"] for x in results if x.extras.get("resumed")]
+    if res:
+        merged.extras["resumed"] = {"tasks": sum(r["tasks"] for r in res), "oldest": min(r["oldest"] for r in res)}
     merged.errors.extend(extra_errors or [])
     return merged

@@ -376,6 +376,10 @@ def write_xlsx(res: ScanResult, path: Path, account_name: str = "", ops=None, ca
          else "Regions chosen at scan time (no boundary file)"),
         ("API endpoints", "FIPS" if res.fips else "Standard (non-FIPS)"),
         ("Date (UTC)", ts(res.started)),
+    ]
+    if resumed_text(res):
+        meta.append(("Resumed data", resumed_text(res)))
+    meta += [
         ("Total resources", total),
         ("Scan status", _status_text(res)),
     ]
@@ -1139,6 +1143,15 @@ def _save_workbook(wb, res: ScanResult, path: Path, title: str, neutralise: bool
     return path
 
 
+def resumed_text(res: ScanResult) -> str:
+    """Says so when part of the data was carried over from an interrupted run (older than the scan start)."""
+    r = (getattr(res, "extras", None) or {}).get("resumed")
+    if not r or not r.get("tasks"):
+        return ""
+    return (f"{r['tasks']} task(s) carried over from an interrupted run, oldest collected "
+            f"{r['oldest'].astimezone(timezone.utc).strftime('%Y-%m-%d %H:%M:%S')} UTC")
+
+
 def _provenance(wb, res: ScanResult) -> None:
     """Custom document properties an assessor can check (File > Info > Properties > Custom)."""
     from openpyxl.packaging.custom import StringProperty
@@ -1151,6 +1164,8 @@ def _provenance(wb, res: ScanResult) -> None:
               "Scanned by": res.arn,
               "Scan started (UTC)": res.started.strftime("%Y-%m-%d %H:%M:%S"),
               "Marking": res.marking or "(none)"}
+    if resumed_text(res):
+        values["Resumed tasks"] = resumed_text(res)
     existing = {p.name for p in wb.custom_doc_props.props}
     for name, value in values.items():
         if name not in existing:
@@ -1392,7 +1407,7 @@ def money(v, cur: str = "USD") -> str:
 def write_cost_dashboard(sh, res: ScanResult, Font, head_font, head_fill, link_font) -> None:
     from collections import defaultdict
     from openpyxl.styles import Alignment
-    from .cost import COMMITMENT, by_service_rows, cost_summary, prices, savings_rows
+    from .cost import COMMITMENT, UNBLENDED_NOTE, by_service_rows, cost_summary, prices, savings_rows
     c = cost_summary(res)
     cur = c["currency"]
     left = Alignment(horizontal="left", vertical="top")
@@ -1400,8 +1415,8 @@ def write_cost_dashboard(sh, res: ScanResult, Font, head_font, head_fill, link_f
     banner(sh, res)
     sh.append(("Cost Dashboard",))
     sh.cell(row=sh.max_row, column=1).font = Font(bold=True, size=14)
-    note = ("Costs from AWS Cost Explorer (unblended, this account only); savings from Cost Optimization Hub and "
-            "Compute Optimizer, plus CloudSitrep's own estimates for what the scan found.")
+    note = (f"Costs from AWS Cost Explorer (this account only; {UNBLENDED_NOTE}); savings from Cost Optimization "
+            "Hub and Compute Optimizer, plus CloudSitrep's own estimates for what the scan found.")
     if res.partition != "aws":
         note = ("GovCloud: Cost Explorer and Cost Optimization Hub aren't offered here - costs are billed to the "
                 "associated commercial account (run CloudSitrep with -s cost there). Savings below come from Compute "

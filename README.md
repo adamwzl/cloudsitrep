@@ -372,6 +372,8 @@ def fsx_filesystems(ctx):
 
 It's picked up by the CLI, menu, outputs and IAM policy automatically. Use `ctx.try_call(...)` or `ctx.note(...)` for per-resource detail calls so failures are recorded rather than silently blank.
 
+**Scope.** A new collector has to pass one test: does the data produce a finding, or a decision someone has to act on? If it only adds one more list of resources that nobody will do anything with, leave it out. A smaller report that people read beats a complete one that they skim.
+
 ## Tests
 
 ```bash

@@ -45,6 +45,13 @@ def build_manifest_digest() -> str:
     return _sha256(m) if m.is_file() else ""
 
 
+def _resumed_record(result) -> dict:
+    r = result.extras.get("resumed") or {}
+    oldest = r.get("oldest")
+    return {"tasks": r.get("tasks", 0),
+            "oldest_collected_utc": oldest.astimezone(timezone.utc).isoformat(timespec="seconds") if oldest else None}
+
+
 def append_audit_record(log: Path, aws, result, outputs: list[Path], account_name: str = "",
                         contexts: list | None = None) -> dict:
     endpoints = set(aws.endpoints)
@@ -68,7 +75,8 @@ def append_audit_record(log: Path, aws, result, outputs: list[Path], account_nam
                     "resources": sum(len(v) for v in result.rows.values()),
                     "errors": sum(e["Severity"] == "error" for e in result.errors),
                     "partial": sum(e["Severity"] == "partial" for e in result.errors),
-                    "not_available": sum(e["Severity"] == "info" for e in result.errors)},
+                    "not_available": sum(e["Severity"] == "info" for e in result.errors),
+                    "resumed": _resumed_record(result)},
         "outputs": [h for p in outputs for h in _hash_output(Path(p))],
         "argv": sys.argv[1:],
     }
