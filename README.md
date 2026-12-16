@@ -118,7 +118,7 @@ Sheets, in order. Tabs are grouped by section and coloured by it (Excel can't fo
 | **Missing Patches** | Every missing or failed patch across the fleet, known-exploited first: severity, KEV CVEs and ransomware use, classification, KB, CVEs, oldest days missing, how many and which instances |
 | **Patch Coverage** | Per instance: which maintenance window or association patches it, the next install and scan, whether it reboots, and the gap: **missing patches that no schedule will install** |
 | **Image Age** | Patching at the source: the AMI behind each Auto Scaling group, launch template and set of running instances, its age and whether AWS deprecated it |
-| **Patch Run Results / Maintenance Window Runs** | Whether patching actually ran: last result per instance and per window, last success, failures |
+| **Patch Run Failures / Maintenance Window Runs** | Whether patching actually ran: failed runs per instance, and each window's last result and last success |
 | **Inspector Findings** | Amazon Inspector per instance, function and repository: scan status, critical/high CVEs |
 | **End of Support** | Everything past, in paid extended support, or within 180 days of end of support, worst first: operating systems, Lambda runtimes, RDS/Aurora engines, EKS versions, Beanstalk platforms, ElastiCache and OpenSearch versions |
 | **Changes** | New findings, resolved findings, findings **not re-checked** (their data couldn't be read this run, so they're carried forward, never shown as resolved) and patch status changes since the last sitrep |
@@ -153,7 +153,7 @@ Columns: critical, security, total missing and failed counts; patches pending re
 
 **Did it run?** Schedules say what should happen; two sheets show what did:
 
-- **Patch Run Results**: per instance, the last `AWS-RunPatchBaseline` run of the last 30 days (Run Command keeps 30 days), its operation and status, the last failure and the last successful Install, plus State Manager association compliance (patch policies run as associations). A failed last run is a High finding with the exact `get-command-invocation` command to read its output.
+- **Patch Run Failures**: per instance, the failed `AWS-RunPatchBaseline` runs of the last 30 days (Run Command keeps 30 days; only failures are read, so a large fleet costs a few calls), the latest failure's operation, status and detail, plus State Manager association compliance (patch policies run as associations). A failure newer than the instance's last successful Patch Manager operation is a High finding with the exact `get-command-invocation` command to read its output.
 - **Maintenance Window Runs**: every window's runs in the last 35 days, the last result and the last success. A patching window whose last run failed is High; an enabled window that hasn't run in 35 days is Medium (wrong time zone, end date or cutoff).
 
 **Amazon Inspector, as a second opinion.** Where Inspector is on, **Inspector Findings** lists every EC2 instance, Lambda function and ECR repository it covers: scan status, critical/high/medium counts and the critical/high CVEs. Inspector reads the packages actually installed, independently of your patch baseline, so an instance with critical/high CVEs that Patch Manager calls **Compliant** means the baseline doesn't approve those fixes: a High finding. Inspector CVEs in the CISA KEV catalog are High; running instances Inspector doesn't scan are Low. Inspector off isn't an error: the **Account Monitoring** sheet shows its status per region.

@@ -81,10 +81,15 @@ class _Probe:
     """One TCP connection test per AWS host, remembered for the run.
 
     Only a definite answer marks a host unreachable: its DNS name doesn't exist, or the connection
-    times out, is refused or has no route. A DNS lookup that keeps answering "try again" (a busy or
-    throttled resolver) is retried with backoff and, if it never settles, treated as reachable so the
-    SDK makes the call normally - a flaky resolver must never turn into a false "no network route".
+    times out, is refused or has no route. A DNS lookup that keeps answering "try again" is retried
+    with backoff; if it never settles it depends on whether the resolver works at all:
+    - it has answered other lookups this run: a busy or throttled resolver (CloudShell, VPC resolver
+      limits), so the host is treated as reachable and the SDK makes the call normally - a flaky
+      resolver must never turn into a false "no network route";
+    - it has never answered: there is no working DNS (a host with no network), so no route.
     At most CLOUDSITREP_PROBE_PARALLEL tests (default 8) run at once."""
+
+    resolver_works = False   # any lookup answered this run (class-wide: one resolver per machine)
 
     def __init__(self):
         self._lock = threading.Lock()
@@ -136,18 +141,26 @@ class _Probe:
         delay = 0.5
         for attempt in range(5):
             try:
-                with socket.create_connection((host, port), timeout=timeout):
-                    return True, ""
+                addrs = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
             except socket.gaierror as exc:
                 if exc.errno in _DNS_NONAME:
+                    _Probe.resolver_works = True          # an authoritative "no such name" is an answer
                     return False, "DNS name not found"
                 if exc.errno in _DNS_AGAIN or exc.errno is None:
                     if attempt < 4:
                         time.sleep(delay)
                         delay *= 2
                         continue
-                    return True, ""          # resolver never settled: let the SDK try the call itself
+                    if _Probe.resolver_works:
+                        return True, ""                   # busy resolver: let the SDK make the call
+                    return False, "DNS lookup failed: no DNS resolver answered"
                 return False, f"DNS lookup failed ({exc})"
+            _Probe.resolver_works = True
+            try:
+                with socket.create_connection((host, port), timeout=timeout):
+                    return True, ""
+            except socket.gaierror:
+                continue
             except socket.timeout:
                 return False, f"connection to port {port} timed out after {timeout:g}s"
             except ConnectionRefusedError:

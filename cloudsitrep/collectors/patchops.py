@@ -2,10 +2,10 @@
 
 Patch Coverage shows what is scheduled. These collectors show what happened:
 
-- patch_runs: every AWS-RunPatchBaseline Run Command invocation of the last 30 days, per instance
-  (latest run, latest failure, last successful Install), plus State Manager association compliance.
-  Run Command keeps 30 days of history, so that is the window. Patch policies and associations
-  don't create Run Command invocations; their result shows as association compliance.
+- patch_runs: failed AWS-RunPatchBaseline Run Command invocations of the last 30 days, per instance
+  (only failures are read, so a big fleet costs a few calls), plus State Manager association
+  compliance. Run Command keeps 30 days of history. Patch policies and associations don't create
+  Run Command invocations; their result shows as association compliance.
 - maintenance_window_runs: the last 35 days of executions of every maintenance window.
 - inspector: Amazon Inspector coverage and findings per scanned resource. Inspector finds CVEs from
   the packages actually installed, independently of Patch Manager's baseline, so where it reports
@@ -24,6 +24,8 @@ WINDOW_DAYS = 35         # a monthly window has run at least once in 35 days
 PATCH_DOCUMENTS = ("AWS-RunPatchBaseline", "AWS-RunPatchBaselineWithHooks")
 FAILED = {"Failed", "TimedOut", "DeliveryTimedOut", "ExecutionTimedOut", "Undeliverable", "InvalidPlatform",
           "Terminated", "Cancelled", "AccessDenied"}
+# Status filter values ListCommandInvocations accepts for failures (TimedOut covers delivery and execution)
+FAILED_FILTERS = ("Failed", "TimedOut", "Undeliverable", "InvalidPlatform", "AccessDenied", "Cancelled", "Terminated")
 INSPECTOR_FINDINGS_CAP = 5000   # critical/high findings read per region (CVE lists per resource)
 
 
@@ -31,37 +33,37 @@ def _iso(dt) -> str:
     return dt.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ") if isinstance(dt, datetime) else str(dt or "")
 
 
-@collector("patch_runs", "Patch Run Results", "patching", "ssm",
+@collector("patch_runs", "Patch Run Failures", "patching", "ssm",
            actions=["ssm:ListCommandInvocations", "ssm:ListCommands", "ssm:ListResourceComplianceSummaries"])
 def patch_runs(ctx):
-    """One row per instance that ran AWS-RunPatchBaseline (last 30 days) or has association compliance."""
+    """One row per instance with a failed AWS-RunPatchBaseline run in the last 30 days, or with State
+    Manager association compliance (patch policies run as associations).
+
+    Only failed invocations are read (ListCommandInvocations filtered by status). A large fleet that
+    scans daily has tens of thousands of successful invocations a month; each instance's last
+    successful operation is already in Patch Manager's compliance data, so the Operations Checks
+    compare the two: a failure newer than the last successful scan or install is the current state."""
     ssm = ctx.client("ssm")
     since = _iso(datetime.now(timezone.utc) - timedelta(days=RUN_DAYS))
     ops: dict[str, str] = {}
     inst: dict[str, dict] = {}
     for doc in PATCH_DOCUMENTS:
-        flt = [{"key": "DocumentName", "value": doc}, {"key": "InvokedAfter", "value": since}]
-        for c in paginate(ssm, "list_commands", "Commands", Filters=flt):
+        base = [{"key": "DocumentName", "value": doc}, {"key": "InvokedAfter", "value": since}]
+        for c in paginate(ssm, "list_commands", "Commands", Filters=base):
             ops[c["CommandId"]] = (c.get("Parameters", {}).get("Operation") or ["?"])[0]
-        for inv in paginate(ssm, "list_command_invocations", "CommandInvocations", Filters=flt):
-            iid = inv.get("InstanceId")
-            if not iid:
-                continue
-            r = inst.setdefault(iid, {"InstanceId": iid, "InstanceName": inv.get("InstanceName", ""),
-                                      "Runs30d": 0, "Failed30d": 0, "_last": None, "_fail": None, "_install": None})
-            r["Runs30d"] += 1
-            when = inv.get("RequestedDateTime")
-            op = ops.get(inv.get("CommandId"), "?")
-            status = inv.get("Status", "")
-            item = (when, status, op, (inv.get("StatusDetails") or "")[:200], inv.get("CommandId", ""), doc)
-            if r["_last"] is None or (when and when > r["_last"][0]):
-                r["_last"] = item
-            if status in FAILED:
+        for status in FAILED_FILTERS:
+            for inv in paginate(ssm, "list_command_invocations", "CommandInvocations",
+                                Filters=base + [{"key": "Status", "value": status}]):
+                iid = inv.get("InstanceId")
+                if not iid:
+                    continue
+                r = inst.setdefault(iid, {"InstanceId": iid, "InstanceName": inv.get("InstanceName", ""),
+                                          "Failed30d": 0, "_fail": None})
                 r["Failed30d"] += 1
+                when = inv.get("RequestedDateTime")
                 if r["_fail"] is None or (when and when > r["_fail"][0]):
-                    r["_fail"] = item
-            if status == "Success" and op == "Install" and (r["_install"] is None or (when and when > r["_install"][0])):
-                r["_install"] = item
+                    r["_fail"] = (when, inv.get("Status", status), ops.get(inv.get("CommandId"), "?"),
+                                  (inv.get("StatusDetails") or "")[:200], inv.get("CommandId", ""), doc)
 
     assoc = ctx.try_call("ssm:ListResourceComplianceSummaries (Association)", lambda: list(paginate(
         ssm, "list_resource_compliance_summaries", "ResourceComplianceSummaryItems",
@@ -70,24 +72,20 @@ def patch_runs(ctx):
         iid = a.get("ResourceId")
         if not iid or a.get("ResourceType") not in ("ManagedInstance", None):
             continue
-        r = inst.setdefault(iid, {"InstanceId": iid, "InstanceName": "", "Runs30d": 0, "Failed30d": 0,
-                                  "_last": None, "_fail": None, "_install": None})
+        r = inst.setdefault(iid, {"InstanceId": iid, "InstanceName": "", "Failed30d": 0, "_fail": None})
         r["AssociationStatus"] = a.get("Status", "")
         r["AssociationsFailing"] = (a.get("NonCompliantSummary") or {}).get("NonCompliantCount", 0)
         r["AssociationLastRun"] = (a.get("ExecutionSummary") or {}).get("ExecutionTime")
 
     rows = []
     for iid, r in sorted(inst.items()):
-        last, fail, inst_ok = r.pop("_last"), r.pop("_fail"), r.pop("_install")
+        fail = r.pop("_fail")
         rows.append({
             "InstanceId": iid, "InstanceName": r.get("InstanceName", ""),
-            "LastRun": last[0] if last else None, "LastRunStatus": last[1] if last else "",
-            "LastRunOperation": last[2] if last else "", "LastRunDetail": last[3] if last else "",
-            "LastRunCommandId": last[4] if last else "",
-            "LastSuccessfulInstall": inst_ok[0] if inst_ok else None,
-            "Runs30d": r["Runs30d"], "Failed30d": r["Failed30d"],
             "LastFailure": fail[0] if fail else None, "LastFailureStatus": fail[1] if fail else "",
-            "LastFailureCommandId": fail[4] if fail else "",
+            "LastFailureOperation": fail[2] if fail else "", "LastFailureDetail": fail[3] if fail else "",
+            "LastFailureCommandId": fail[4] if fail else "", "Document": fail[5] if fail else "",
+            "Failed30d": r["Failed30d"],
             "AssociationStatus": r.get("AssociationStatus", ""),
             "AssociationsFailing": r.get("AssociationsFailing", ""),
             "AssociationLastRun": r.get("AssociationLastRun"),

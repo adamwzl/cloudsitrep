@@ -88,21 +88,30 @@ def run_more(res, check, add, R, instances) -> None:
     from .collectors.patchops import FAILED
     inst_by = {(acct_of(i), i.get("InstanceId")): i for i in instances}
     running = {k for k, i in inst_by.items() if i.get("State") == "running"}
+    # A failure counts while it is newer than the instance's last successful operation (Patch Manager's
+    # compliance data is written by successful scans and installs only).
+    last_ok = {(p.get("Account") or res.account, p.get("InstanceId")): _when(p.get("LastOperationEnd"))
+               for p in R.get("patch_compliance", [])}
     cr = check("Last patch run failed", "Patching", ("patch_runs",))
     for r in R.get("patch_runs", []):
+        if not r.get("LastFailure"):
+            continue
         key = (acct_of(r), r.get("InstanceId"))
         if inst_by and key not in running and not str(r.get("InstanceId", "")).startswith("mi-"):
             continue
         cr.checked += 1
-        if r.get("LastRunStatus") in FAILED:
-            i = inst_by.get(key, {})
-            add(cr, "High", "EC2 Instance", r["InstanceId"], i.get("Name") or r.get("InstanceName"), r.get("Region"),
-                f"Last AWS-RunPatchBaseline {r.get('LastRunOperation') or ''} {r['LastRunStatus']} on "
-                f"{str(r.get('LastRun'))[:16]}" + (f": {r['LastRunDetail']}" if r.get("LastRunDetail") else "")
-                + f" ({r.get('Failed30d')} of {r.get('Runs30d')} runs failed in 30 days)",
-                f"Read the output (aws ssm get-command-invocation --command-id {r.get('LastRunCommandId')} "
-                f"--instance-id {r['InstanceId']}), fix the cause (disk space, repository access, agent), re-run.",
-                acct=acct_of(r))
+        failed_at, ok_at = _when(r.get("LastFailure")), last_ok.get(key)
+        if ok_at and failed_at and ok_at >= failed_at:
+            continue                                  # a later scan or install succeeded
+        i = inst_by.get(key, {})
+        add(cr, "High", "EC2 Instance", r["InstanceId"], i.get("Name") or r.get("InstanceName"), r.get("Region"),
+            f"AWS-RunPatchBaseline {r.get('LastFailureOperation') or ''} {r.get('LastFailureStatus')} on "
+            f"{str(r.get('LastFailure'))[:16]}" + (f": {r['LastFailureDetail']}" if r.get("LastFailureDetail") else "")
+            + f"; last successful Patch Manager operation: {str(ok_at)[:16] if ok_at else 'none recorded'}"
+            + f" ({r.get('Failed30d')} failed run(s) in 30 days)",
+            f"Read the output (aws ssm get-command-invocation --command-id {r.get('LastFailureCommandId')} "
+            f"--instance-id {r['InstanceId']}), fix the cause (disk space, repository access, agent), re-run.",
+            acct=acct_of(r))
     cr = check("State Manager association failing", "Patching", ("patch_runs",))
     for r in R.get("patch_runs", []):
         if not r.get("AssociationStatus"):

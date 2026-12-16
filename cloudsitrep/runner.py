@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import sys
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from concurrent.futures import TimeoutError as FuturesTimeout
@@ -21,6 +22,8 @@ NOT_AVAILABLE = {
 }
 # AuthFailure is NOT "not available": regions come from describe_regions(AllRegions=False), so an
 # AuthFailure in an enabled region is a real credentials problem and makes the scan Partial.
+
+HEARTBEAT_SECONDS = 60   # report what is still running after this long without progress
 
 _DENY_CODES = {"AccessDenied", "AccessDeniedException", "UnauthorizedOperation", "UnauthorizedAccess"}
 
@@ -151,13 +154,39 @@ def run_scan(aws: AwsContext, collectors: list[Collector], regions: list[str],
         f"- {len(collectors)} collectors x {len(regions)} regions = {len(tasks)} tasks")
     t0 = time.monotonic()
     done = 0
+    started: dict[tuple[str, str], float] = {}
+    finished: set[tuple[str, str]] = set()
+    last_done = [time.monotonic()]
+    stop = threading.Event()
+
+    def timed(c, r):
+        started[(c.key, r)] = time.monotonic()
+        return _run_one(aws, c, r)
+
+    def heartbeat():
+        """When nothing has finished for a minute, say what is still running (and for how long)."""
+        while not stop.wait(HEARTBEAT_SECONDS):
+            if time.monotonic() - last_done[0] < HEARTBEAT_SECONDS:
+                continue
+            now = time.monotonic()
+            running = sorted(((now - t, k, r) for (k, r), t in list(started.items()) if (k, r) not in finished),
+                             reverse=True)
+            if running:
+                log("  ... still running: " + ", ".join(
+                    f"{k} {'global' if r == '' else r} ({int(age // 60)}m{int(age % 60):02d}s)"
+                    for age, k, r in running[:6]) + (f" and {len(running) - 6} more" if len(running) > 6 else ""))
+
+    beat = threading.Thread(target=heartbeat, daemon=True)
+    beat.start()
     pool = ThreadPoolExecutor(max_workers=max(1, workers))
-    futures = {pool.submit(_run_one, aws, c, r): (c, r) for c, r in tasks}
+    futures = {pool.submit(timed, c, r): (c, r) for c, r in tasks}
     pending = set(futures)
     try:
         for fut in as_completed(futures, timeout=timeout_minutes * 60 if timeout_minutes else None):
             pending.discard(fut)
             col, region = futures[fut]
+            finished.add((col.key, region))
+            last_done[0] = time.monotonic()
             done += 1
             where = "global" if col.is_global else region
             try:
@@ -191,6 +220,7 @@ def run_scan(aws: AwsContext, collectors: list[Collector], regions: list[str],
                                   "Message": f"not finished within the {timeout_minutes:g}-minute scan limit"})
         log(f"  TIMEOUT: {len(pending)} tasks still running after {timeout_minutes:g} minutes - reported as errors")
     finally:
+        stop.set()
         pool.shutdown(wait=not pending, cancel_futures=True)
 
     by_key = {c.key: c for c in collectors}

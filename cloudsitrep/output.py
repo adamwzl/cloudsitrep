@@ -213,7 +213,7 @@ SHEET_NOTES = {
     "patch_details": "Each instance's patches, grouped per instance (+/- to expand).",
     "patch_baselines": "Patch baselines in use: approval rules, default per OS, patch groups.",
     "patch_schedules": "When patching runs: maintenance windows and State Manager associations.",
-    "patch_runs": "Did patching run: each instance's last AWS-RunPatchBaseline result (30 days) and association status.",
+    "patch_runs": "Did patching run: failed AWS-RunPatchBaseline runs per instance (30 days) and association status.",
     "maintenance_window_runs": "Each maintenance window's runs in the last 35 days: last result and last success.",
     "inspector": "Amazon Inspector per instance, function and repository: scan status, critical/high CVEs.",
     "End of Support": "Everything past, in paid extended, or within 180 days of end of support - worst first.",
@@ -1020,7 +1020,7 @@ def add_navigation(wb, res: ScanResult, link_font) -> None:
                     rows.setdefault(v, r)
         for title, header in (("Patch Compliance", "InstanceId"), ("SSM Managed", "InstanceId"),
                               ("Fix First", "InstanceId"),
-                              ("Patch Coverage", "InstanceId"), ("Patch Run Results", "InstanceId"),
+                              ("Patch Coverage", "InstanceId"), ("Patch Run Failures", "InstanceId"),
                               ("EC2 Health and Events", "InstanceId"), ("Inspector Findings", "ResourceId"),
                               ("End of Support", "Resource"),
                               ("SSM Not Managed", "InstanceId"), ("Operations Checks", "Resource")):

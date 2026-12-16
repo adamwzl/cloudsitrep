@@ -2278,11 +2278,12 @@ def test_patch_runs_windows_and_replaced_instances():
              "OtherNonCompliant": 0, "LastOperationEnd": "2026-12-14T00:00:00Z", "LastOperation": "Scan"}
             for i in ("i-solo", "i-asg1", "i-asg2", "i-eb")],
         "patch_runs": [
-            {"InstanceId": "i-solo", "LastRun": "2026-12-14T03:00:00Z", "LastRunStatus": "Failed",
-             "LastRunOperation": "Install", "LastRunDetail": "Failed", "LastRunCommandId": "c-1", "Runs30d": 4,
+            {"InstanceId": "i-solo", "LastFailure": "2026-12-14T03:00:00Z", "LastFailureStatus": "Failed",
+             "LastFailureOperation": "Install", "LastFailureDetail": "Failed", "LastFailureCommandId": "c-1",
              "Failed30d": 2, "AssociationStatus": "NON_COMPLIANT", "AssociationsFailing": 1,
              "AssociationLastRun": "2026-12-14T03:00:00Z"},
-            {"InstanceId": "i-asg1", "LastRunStatus": "Success", "Runs30d": 1, "Failed30d": 0,
+            {"InstanceId": "i-asg1", "LastFailure": "2026-12-10T03:00:00Z", "LastFailureStatus": "TimedOut",
+             "LastFailureOperation": "Scan", "LastFailureCommandId": "c-0", "Failed30d": 1,
              "AssociationStatus": "COMPLIANT"}],
         "maintenance_window_runs": [
             {"WindowId": "mw-1", "Name": "patch-sun", "Enabled": True, "Schedule": "cron(0 3 ? * SUN *)",
@@ -2296,7 +2297,9 @@ def test_patch_runs_windows_and_replaced_instances():
     found, checks = _findings(res)
     by = {(f.check, f.resource): f for f in found}
     failed = by[("Last patch run failed", "i-solo")]
-    assert failed.severity == "High" and "c-1" in failed.action and "2 of 4" in failed.detail
+    assert failed.severity == "High" and "c-1" in failed.action and "2 failed run(s)" in failed.detail
+    # i-asg1 failed on the 10th but Patch Manager recorded a successful operation on the 14th: resolved
+    assert ("Last patch run failed", "i-asg1") not in by
     assert ("State Manager association failing", "i-solo") in by
     assert by[("Maintenance window's last run failed", "mw-1")].severity == "High"
     assert ("Enabled maintenance window hasn't run in 35 days", "mw-2") in by
@@ -2436,10 +2439,18 @@ def test_new_collectors_parse_aws_responses(monkeypatch):
     monkeypatch.setitem(AWS_FAKES, "ListCommands", {"Commands": [
         {"CommandId": "c-ok", "Parameters": {"Operation": ["Install"]}},
         {"CommandId": "c-bad", "Parameters": {"Operation": ["Install"]}}]})
-    monkeypatch.setitem(AWS_FAKES, "ListCommandInvocations", lambda p: {"CommandInvocations": [
-        {"CommandId": "c-ok", "InstanceId": iid, "Status": "Success", "RequestedDateTime": t.replace(day=7)},
-        {"CommandId": "c-bad", "InstanceId": iid, "Status": "Failed", "StatusDetails": "Failed",
-         "RequestedDateTime": t}]} if p["Filters"][0]["value"] == "AWS-RunPatchBaseline" else {"CommandInvocations": []})
+    seen_filters = []
+
+    def invocations(p):
+        f = {x["key"]: x["value"] for x in p["Filters"]}
+        seen_filters.append(f)
+        every = [{"CommandId": "c-ok", "InstanceId": iid, "Status": "Success", "RequestedDateTime": t.replace(day=7)},
+                 {"CommandId": "c-bad", "InstanceId": iid, "Status": "Failed", "StatusDetails": "Failed",
+                  "RequestedDateTime": t}]
+        if f["DocumentName"] != "AWS-RunPatchBaseline":
+            return {"CommandInvocations": []}
+        return {"CommandInvocations": [i for i in every if i["Status"] == f.get("Status", i["Status"])]}
+    monkeypatch.setitem(AWS_FAKES, "ListCommandInvocations", invocations)
     monkeypatch.setitem(AWS_FAKES, "BatchGetAccountStatus", {"accounts": [{"accountId": "123456789012",
         "state": {"status": "ENABLED"}, "resourceState": {"ec2": {"status": "ENABLED"},
                                                           "ecr": {"status": "DISABLED"}, "lambda": {"status": "ENABLED"}}}]})
@@ -2501,8 +2512,8 @@ def test_new_collectors_parse_aws_responses(monkeypatch):
     assert not [e for e in res.errors if e["Severity"] != "info"], res.errors
     R = res.rows
     pr = R["patch_runs"][0]
-    assert pr["LastRunStatus"] == "Failed" and pr["LastRunOperation"] == "Install" and pr["Runs30d"] == 2
-    assert pr["LastSuccessfulInstall"].day == 7
+    assert pr["LastFailureStatus"] == "Failed" and pr["LastFailureOperation"] == "Install" and pr["Failed30d"] == 1
+    assert all("Status" in f for f in seen_filters)          # successes are never read
     ins = R["inspector"][0]
     assert (ins["ResourceId"], ins["Critical"], ins["High"], ins["FixAvailable"]) == (iid, 1, 1, 1)
     assert ins["CriticalHighCVEs"] == "CVE-2024-6387"
@@ -2580,15 +2591,24 @@ def test_probe_rides_out_a_throttled_resolver(monkeypatch):
         if host.startswith("blackhole"):
             raise socket.timeout("timed out")
         return Conn()
+    def resolve(host, port, *a, **k):
+        if not host.startswith("blackhole"):
+            fake((host, port))                 # same DNS behaviour as the fake connection
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("192.0.2.1", port))]
     monkeypatch.setattr(sess.socket, "create_connection", fake)
+    monkeypatch.setattr(sess.socket, "getaddrinfo", resolve)
+    monkeypatch.setattr(sess._Probe, "resolver_works", False)
     p = sess._Probe()
-    assert p.reachable("https://flaky.us-east-1.amazonaws.com") is True and calls["flaky.us-east-1.amazonaws.com"] == 3
-    assert p.reachable("https://busy.us-east-1.amazonaws.com") is True        # never settles: let the SDK try
+    # no lookup has ever been answered: a resolver that only says "try again" means no DNS at all
+    assert p.reachable("https://busy0.us-east-1.amazonaws.com") is False
+    assert "no DNS resolver answered" in p.reason("busy0.us-east-1.amazonaws.com")
+    assert p.reachable("https://flaky.us-east-1.amazonaws.com") is True and calls["flaky.us-east-1.amazonaws.com"] >= 3
+    assert p.reachable("https://busy.us-east-1.amazonaws.com") is True        # resolver works but is busy
     assert p.reachable("https://nxdomain.sa-west-1.amazonaws.com") is False
     assert p.reason("nxdomain.sa-west-1.amazonaws.com") == "DNS name not found"
     assert p.reachable("https://blackhole.us-east-1.amazonaws.com") is False
     assert "timed out" in p.reason("blackhole.us-east-1.amazonaws.com")
-    assert calls["nxdomain.sa-west-1.amazonaws.com"] == calls["blackhole.us-east-1.amazonaws.com"] == 1
+    assert calls["nxdomain.sa-west-1.amazonaws.com"] == 1
 
     # at most CLOUDSITREP_PROBE_PARALLEL tests at once
     monkeypatch.setenv("CLOUDSITREP_PROBE_PARALLEL", "3")
@@ -2603,6 +2623,8 @@ def test_probe_rides_out_a_throttled_resolver(monkeypatch):
             live[0] -= 1
         return Conn()
     monkeypatch.setattr(sess.socket, "create_connection", slow)
+    monkeypatch.setattr(sess.socket, "getaddrinfo",
+                        lambda h, port, *a, **k: [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("192.0.2.1", port))])
     p = sess._Probe()
     ts = [threading.Thread(target=p.reachable, args=(f"https://h{n}.us-east-1.amazonaws.com",)) for n in range(20)]
     [t.start() for t in ts]
@@ -2634,3 +2656,24 @@ def test_account_monitoring_skips_services_not_offered(monkeypatch):
     from cloudsitrep.opschecks import run_ops_checks
     found, _ = run_ops_checks(res)
     assert not [f for f in found if f.check.startswith("GuardDuty")]
+
+
+def test_scan_says_what_is_still_running(monkeypatch, capsys):
+    """A long task (a big account's slow API) is named while the rest of the scan waits on it."""
+    import time as _time
+    from cloudsitrep import runner
+    from cloudsitrep.registry import Collector
+
+    monkeypatch.setattr(runner, "HEARTBEAT_SECONDS", 0.2)
+    slow = Collector("slow_thing", "Slow Thing", "ops", "ec2", lambda ctx: (_time.sleep(0.9), [])[1])
+    fast = Collector("fast_thing", "Fast Thing", "ops", "ec2", lambda ctx: [])
+
+    class Fake:
+        account, partition, arn, fips = "123456789012", "aws", "arn:aws:iam::123456789012:user/x", False
+        unreachable = set()
+
+        def service_regions(self, s):
+            return set()
+    runner.run_scan(Fake(), [slow, fast], [REGION], quiet=False)
+    err = capsys.readouterr().err
+    assert "still running: slow_thing us-east-1" in err and "fast_thing" not in err.split("still running")[1]
