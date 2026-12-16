@@ -6,6 +6,17 @@ Builds delivered between 0.1.0 and 0.2.0 still reported version 0.1.0; they are 
 
 ## [Unreleased]
 
+### Added
+- **Back at every menu question.** Type `b` (or `back`) at any question to return to the previous one; at the first question it returns to the main menu. Ctrl+C still cancels everything. In Export / drill-down, once the scan has run you can go back between the filters and the format only.
+- **Export / drill-down lists every sheet.** One numbered list under the usual area headings (no "Which areas?" step), also when exporting from saved data: each sheet shows its row count from the last scan, or "(not in last scan)". Picking sheets that scan did not collect offers to scan just those now.
+- **New exportable sheets:** OS Summary, Software Summary and Fix Commands (`cloudsitrep export -s os_summary,software_summary,fix_commands`; shown by `export --list`).
+
+- **OS end-of-life in exports.** Every export sheet with an OS column (EC2 Instances, SSM Managed, SSM Not Managed, Software Inventory, OS Summary) now has an `OSEndOfLife` column: the date vendor support ends, from the bundled OS support table (a real date in Excel, `yyyy-mm-dd` in CSV; blank when the OS is unknown or not in the table). It replaces `OSSupport` in exports only, works on older saved scans too, and can be filtered on.
+
+### Changed
+- **Export sheet header.** The title row reads "<friendly name> - <sheet title>" (for example "Prod - EC2 Instances"; just the sheet title when no name was entered) and the line under it is only "Account: 123456789012". The Filter, Rows and Scanned text is gone (the file name still shows the filter).
+- The menu is a list of steps per choice, so going back keeps your earlier answers as the defaults.
+
 ## [0.14.0] - 2026-12-16
 
 ### Added

@@ -96,14 +96,14 @@ to create. Custom endpoint URLs (`AWS_ENDPOINT_URL_<SERVICE>`, `endpoint_url` in
 
 ## Export just what you need (drill-down)
 
-`cloudsitrep export` (or menu choice **6. Export / drill-down**) writes only the sheets you pick, filtered, as a small Excel workbook (one sheet per choice, with the report's marking and filters on the header row) or CSV files. No Briefing, history, tickets or zip.
+`cloudsitrep export` (or menu choice **6. Export / drill-down**) writes only the sheets you pick (the menu lists every sheet in one numbered list: with saved data each shows its row count or "(not in last scan)", and picking one that scan lacks offers to scan just those; type `b` at any menu question to go back one step), filtered, as a small Excel workbook (one sheet per choice, with the report's marking, a title of "<friendly name> - <sheet>" and the account number above the columns; sheets with an OS column carry an `OSEndOfLife` date) or CSV files. No Briefing, history, tickets or zip.
 
 ```bash
 cloudsitrep export -s ec2_instances --where State=stopped           # stopped EC2 instances, nothing else
 cloudsitrep export -s ec2_instances,ebs_volumes --where ec2_instances.State=stopped --where ebs_volumes.State=available
 cloudsitrep export -s operations_checks --where Severity=High --columns Severity,Check,Resource,Due
 cloudsitrep export -s rds_instances --scan -r us                    # scan just RDS now, then export
-cloudsitrep export --list                                           # every sheet, with row counts from the last scan
+cloudsitrep export --list                                           # every sheet (incl. os_summary, software_summary, fix_commands), with row counts from the last scan
 ```
 
 - **Where the data comes from:** every scan saves its sheets for this (`<output>/.cloudsitrep-data`, owner-only, the newest 10 kept; `CLOUDSITREP_SNAPSHOTS=N`, or `off`). Export uses the newest saved scan that has the sheets, or `--from FILE`. `--scan` instead scans only what those sheets need (EC2 Instances needs one API area; Operations Checks needs everything) and saves that too, so you can export it again with another filter.

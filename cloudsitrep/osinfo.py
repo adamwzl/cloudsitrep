@@ -51,6 +51,19 @@ def support_status(os_name: str, today=None, table: list[dict] | None = None) ->
     return ""
 
 
+def support_ends(os_name: str, table: list[dict] | None = None):
+    """The date vendor support ends for this OS (a date), or None if the OS is unknown or not in the table."""
+    import datetime as dt
+    base = re.sub(r"\s*\(version unknown\)$", "", str(os_name or "")).strip()
+    for row in table if table is not None else _TABLE:
+        if row["os"] == base:
+            try:
+                return dt.date.fromisoformat(row["support_ends"])
+            except ValueError:
+                return None
+    return None
+
+
 def support_table_as_of(table: list[dict] | None = None) -> str:
     rows = table if table is not None else _TABLE
     return max((r.get("checked", "") for r in rows), default="")

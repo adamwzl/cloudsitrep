@@ -28,6 +28,18 @@ class _Cancel(Exception):
     pass
 
 
+class _Back(Exception):
+    """'b' at any prompt: the flow re-runs the previous step (or returns to the main menu)."""
+
+
+class _Done(Exception):
+    """A flow ended with this return code (cancelled at 'Start the scan?', or the scan ran)."""
+
+    def __init__(self, code: int):
+        super().__init__(code)
+        self.code = code
+
+
 def _ask(prompt: str, default: str = "") -> str:
     suffix = f" [{default}]" if default else ""
     try:
@@ -36,7 +48,33 @@ def _ask(prompt: str, default: str = "") -> str:
         val = ""
     except KeyboardInterrupt:
         raise _Cancel from None
+    if val.lower() in ("b", "back"):
+        raise _Back
     return val or default
+
+
+def _run_steps(steps: list, s: dict):
+    """Run the steps in order; _Back re-runs the previous step that asked something (steps that
+    returned False asked nothing, so going back skips them instead of looping). Returns False when
+    backing out of the first step, else None. A step ends the flow with _Done(code)."""
+    i, asked = 0, []
+    while i < len(steps):
+        try:
+            if steps[i](s) is not False:
+                asked.append(i)
+            i += 1
+        except _Back:
+            if not asked:
+                return False
+            i = asked.pop()
+    return None
+
+
+def _nums(keys: list[str], chosen: list[str] | None) -> str:
+    """The answer that re-selects `chosen` in a numbered list ('a' when nothing or everything)."""
+    if not chosen or set(chosen) >= set(keys):
+        return "a"
+    return ",".join(str(i) for i, k in enumerate(keys, 1) if k in chosen)
 
 
 def _yes(prompt: str, default: bool) -> bool:
@@ -55,7 +93,7 @@ def _pick_many(title: str, options: list[tuple[str, str]], default: str = "a",
             print(f"   {headings[i]}")
         print(f"  {i:>2}. {label}")
     while True:
-        raw = _ask("Choose numbers (e.g. 1,3 or 2-4) or 'a' for all", default)
+        raw = _ask("Choose numbers (e.g. 1,3 or 2-4), 'a' for all, b = back", default)
         if raw.lower() in ("a", "all"):
             return [k for k, _ in options]
         picked, bad = [], []
@@ -160,16 +198,7 @@ def _profile(last: dict) -> str | None:
         print(f"  Choose 0 to {len(profiles)}.")
 
 
-def _regions(last: dict) -> list[str]:
-    print("\nRegions:")
-    print("   1. All US regions (us-east-1, us-west-2, ... / us-gov-* in GovCloud)")
-    print("   2. All enabled regions")
-    print("   3. Choose specific regions")
-    prev = last.get("regions")
-    default = next((k for k, v in REGION_CHOICES.items() if v == prev), "3" if prev else "1")
-    choice = _ask("Choose 1-3", default)
-    if choice in REGION_CHOICES:
-        return REGION_CHOICES[choice]
+def _region_list(prev: list[str] | None) -> list[str]:
     known = _known_regions()
     while True:
         dflt = ",".join(prev) if prev and prev not in REGION_CHOICES.values() else ""
@@ -182,6 +211,23 @@ def _regions(last: dict) -> list[str]:
         if regions:
             return regions
         print("  Enter at least one region.")
+
+
+def _regions(last: dict) -> list[str]:
+    print("\nRegions:")
+    print("   1. All US regions (us-east-1, us-west-2, ... / us-gov-* in GovCloud)")
+    print("   2. All enabled regions")
+    print("   3. Choose specific regions")
+    prev = last.get("regions")
+    default = next((k for k, v in REGION_CHOICES.items() if v == prev), "3" if prev else "1")
+    while True:
+        choice = _ask("Choose 1-3", default)
+        if choice in REGION_CHOICES:
+            return REGION_CHOICES[choice]
+        try:
+            return _region_list(prev)
+        except _Back:
+            default = "3"                           # back from the list = back to this choice, not further
 
 
 def _details(s: dict, last: dict) -> None:
@@ -215,84 +261,141 @@ def _summary(s: dict) -> None:
     print("-" * 60)
 
 
-def _menu(last: dict) -> int:
+def _scan_steps(mode: str, last: dict, b: str) -> list:
+    """The questions for presets 1-5 as ordered steps over the settings dict `s` (each can be re-run
+    after 'b'). Each returns False when it asked nothing, so going back skips it."""
     from .cli import default_output, do_scan
 
-    load_all()
-    from . import __version__
-    print(f"CloudSitrep {__version__} - read-only AWS operations sitrep\n" + "-" * 45)
-    have_last = bool(last.get("services"))
-    print("   1. Full sitrep       every service group (everything in the report)")
-    print("   2. Patching sitrep   EC2, SSM and Patch Manager only - the quickest scan")
-    if have_last:
-        print(f"   3. Repeat last scan  {_describe_services(last['services'])}; {_describe_regions(last['regions'])}")
-    else:
-        print("   3. Repeat last scan  (no previous scan yet)")
-    print("   4. Custom scan       choose service groups, resource types, regions, formats, folder")
-    print("   5. Network check     can this machine reach every AWS endpoint? (no internet / VPC endpoints)")
-    print("   6. Export / drill-down  just the sheets you pick, filtered (e.g. stopped EC2 instances),")
-    print("                        from the last scan's data or a quick scan of only those - no full report")
-    print("   q. Quit")
-    while True:
-        mode = _ask("Choose", "3" if have_last else "1").lower()
-        if mode in ("1", "2", "4", "5", "6", "q") or (mode == "3" and have_last):
-            break
-        print("  Choose 1-6 or q." if mode != "3" else "  No previous scan to repeat yet.")
-    if mode == "q":
-        return 0
-    if mode == "6":
-        return _export_menu(last)
+    def prior(s):
+        return {**last, **s}                        # an earlier answer in this run beats the saved one
 
+    def profile(s):
+        if not boto3.Session().available_profiles:
+            s["profile"] = None
+            return False
+        s["profile"] = _profile(prior(s))
+
+    def groups(s):
+        s["_groups"] = _pick_many("Service groups:", list(GROUPS.items()), _nums(list(GROUPS), s.get("_groups")))
+        s["services"] = s["_groups"]
+
+    def types(s):
+        s["services"] = s["_groups"]
+        while _yes("Pick individual resource types within those groups?", False):
+            opts = [(c.key, f"{c.title} ({c.group})") for c in COLLECTORS.values() if c.group in s["_groups"]]
+            try:
+                s["services"] = _pick_many("Resource types:", opts) or s["_groups"]
+                return
+            except _Back:
+                continue                            # back from the type list = back to the question above it
+
+    def regions(s):
+        if b:
+            print(f"\nRegions: from the authorization-boundary file {b}")
+            s["regions"] = ["all"]
+            return False
+        s["regions"] = _regions(prior(s))
+
+    def formats(s):
+        opts = [(f, f) for f in FORMATS]
+        dflt = ",".join(str(i) for i, (f, _) in enumerate(opts, 1) if f in s["formats"]) or ",".join(s["formats"])
+        s["formats"] = _pick_many("Output formats:", opts, dflt)
+
+    def folder(s):
+        s["output"] = _ask("Output folder", os.environ.get("CLOUDSITREP_OUTPUT") or s.get("output")
+                           or str(default_output()))
+
+    def details(s):
+        print()
+        _details(s, prior(s))
+
+    def confirm(s):
+        _summary(s)
+        if not _yes("Start the scan?", True):
+            print("Cancelled - nothing was scanned.")
+            raise _Done(1)
+
+    def run(s):
+        save_settings(s)
+        audit = os.environ.get("CLOUDSITREP_AUDIT_LOG")
+        out = Path(s.get("output") or os.environ.get("CLOUDSITREP_OUTPUT") or default_output()).expanduser()
+        print()
+        raise _Done(do_scan(s.get("profile"), s["regions"], s["services"], s["formats"], out,
+                            account_name=s.get("name", ""), fips=s.get("fips"),
+                            audit_log=Path(audit) if audit else None, boundary=Path(b) if b else None,
+                            organization=s.get("organization", ""), marking="CUI" if s.get("cui") else None))
+
+    def preflight(s):
+        from .preflight import run_preflight
+        fips = None if os.environ.get("CLOUDSITREP_FIPS", "").strip().lower() in ("", "auto") else \
+            os.environ["CLOUDSITREP_FIPS"].lower() in ("1", "on", "yes", "true")
+        print()
+        raise _Done(run_preflight(s["profile"], s["regions"], ["all"], fips))
+
+    def preset(services):
+        def step(s):
+            s["services"] = services
+            return False
+        return step
+
+    if mode == "3":
+        return [confirm, run]
+    if mode == "5":
+        return [profile, regions, preflight]
+    if mode == "1":
+        return [profile, preset(["all"]), regions, details, confirm, run]
+    if mode == "2":
+        return [profile, preset(PATCHING_PRESET), regions, details, confirm, run]
+    return [profile, groups, types, regions, formats, folder, details, confirm, run]
+
+
+def _scan_flow(mode: str, last: dict) -> int | None:
+    """None = the user went back out of the first question (main menu again)."""
     b = os.environ.get("CLOUDSITREP_BOUNDARY", "")
     s: dict = {"formats": last.get("formats") or ["xlsx", "html"], "output": last.get("output", "")}
     if mode == "3":
         s.update({k: last[k] for k in ("profile", "services", "regions", "formats", "output", "name",
                                        "organization", "cui", "fips") if k in last})
-    else:
-        s["profile"] = _profile(last)
-        if mode == "5":
-            from .preflight import run_preflight
-            regions = ["all"] if b else _regions(last)
-            fips = None if os.environ.get("CLOUDSITREP_FIPS", "").strip().lower() in ("", "auto") else \
-                os.environ["CLOUDSITREP_FIPS"].lower() in ("1", "on", "yes", "true")
-            print()
-            return run_preflight(s["profile"], regions, ["all"], fips)
-        if mode == "1":
-            s["services"] = ["all"]
-        elif mode == "2":
-            s["services"] = PATCHING_PRESET
-        else:
-            groups = _pick_many("Service groups:", list(GROUPS.items()))
-            s["services"] = groups
-            if _yes("Pick individual resource types within those groups?", False):
-                opts = [(c.key, f"{c.title} ({c.group})") for c in COLLECTORS.values() if c.group in groups]
-                s["services"] = _pick_many("Resource types:", opts) or groups
-        if b:
-            print(f"\nRegions: from the authorization-boundary file {b}")
-            s["regions"] = ["all"]
-        else:
-            s["regions"] = _regions(last)
-        if mode == "4":
-            prev = ",".join(s["formats"])
-            opts = [(f, f) for f in FORMATS]
-            dflt = ",".join(str(i) for i, (f, _) in enumerate(opts, 1) if f in s["formats"]) or prev
-            s["formats"] = _pick_many("Output formats:", opts, dflt)
-            s["output"] = _ask("Output folder", os.environ.get("CLOUDSITREP_OUTPUT") or s.get("output")
-                               or str(default_output()))
-        print()
-        _details(s, last)
+    try:
+        if _run_steps(_scan_steps(mode, last, b), s) is False:
+            return None
+    except _Done as done:
+        return done.code
+    return 0
 
-    _summary(s)
-    if not _yes("Start the scan?", True):
-        print("Cancelled - nothing was scanned.")
-        return 1
-    save_settings(s)
-    audit = os.environ.get("CLOUDSITREP_AUDIT_LOG")
-    out = Path(s.get("output") or os.environ.get("CLOUDSITREP_OUTPUT") or default_output()).expanduser()
-    print()
-    return do_scan(s.get("profile"), s["regions"], s["services"], s["formats"], out, account_name=s.get("name", ""),
-                   fips=s.get("fips"), audit_log=Path(audit) if audit else None, boundary=Path(b) if b else None,
-                   organization=s.get("organization", ""), marking="CUI" if s.get("cui") else None)
+
+def _menu(last: dict) -> int:
+    load_all()
+    from . import __version__
+    print(f"CloudSitrep {__version__} - read-only AWS operations sitrep\n" + "-" * 45)
+    have_last = bool(last.get("services"))
+    while True:
+        print("   1. Full sitrep       every service group (everything in the report)")
+        print("   2. Patching sitrep   EC2, SSM and Patch Manager only - the quickest scan")
+        if have_last:
+            print(f"   3. Repeat last scan  {_describe_services(last['services'])}; {_describe_regions(last['regions'])}")
+        else:
+            print("   3. Repeat last scan  (no previous scan yet)")
+        print("   4. Custom scan       choose service groups, resource types, regions, formats, folder")
+        print("   5. Network check     can this machine reach every AWS endpoint? (no internet / VPC endpoints)")
+        print("   6. Export / drill-down  any sheet on its own (EC2 instances, S3 buckets, volumes...), filtered,")
+        print("                        from the last scan's data or a quick scan of only those - no full report")
+        print("   q. Quit              (b at any question = go back one step)")
+        while True:
+            try:
+                mode = _ask("Choose", "3" if have_last else "1").lower()
+            except _Back:
+                print("  Already at the main menu.")
+                continue
+            if mode in ("1", "2", "4", "5", "6", "q") or (mode == "3" and have_last):
+                break
+            print("  Choose 1-6 or q." if mode != "3" else "  No previous scan to repeat yet.")
+        if mode == "q":
+            return 0
+        code = _export_menu(last) if mode == "6" else _scan_flow(mode, last)
+        if code is not None:
+            return code
+        print()
 
 
 GROUP_LABELS = {"report": "Report sheets (findings, patching, end of support, savings)"}
@@ -305,20 +408,17 @@ def _group_name(g: str) -> str:
 
 
 def _pick_sheets(keys: list[str], counts: dict[str, int] | None, default: list[str]) -> list[str]:
-    """Sheets grouped by area. Long lists first ask which areas, so nobody scrolls 80 lines."""
+    """Every exportable sheet in one list under its area. `counts` (sheet -> rows in the last scan)
+    adds the row count, or '(not in last scan)' for sheets that scan never collected."""
     from . import export as ex
-    groups = list(dict.fromkeys(ex.view_group(k) for k in keys))
 
     def label(k):
-        n = f"  ({counts[k]:,} row{'' if counts[k] == 1 else 's'})" if counts is not None else ""
-        return f"{ex.view_title(k)}{n}"
+        if counts is None:
+            return ex.view_title(k)
+        if k not in counts:
+            return f"{ex.view_title(k)}  (not in last scan)"
+        return f"{ex.view_title(k)}  ({counts[k]:,} row{'' if counts[k] == 1 else 's'})"
 
-    if len(keys) > 25 and len(groups) > 1:
-        areas = [(g, GROUP_LABELS.get(g) or _group_name(g)) for g in groups]
-        want_g = {ex.view_group(k) for k in default if k in keys}
-        dflt = ",".join(str(i) for i, (g, _) in enumerate(areas, 1) if g in want_g)
-        chosen = _pick_many("Which areas?", areas, dflt or "")
-        keys = [k for k in keys if ex.view_group(k) in chosen]
     headings, opts, group = {}, [], None
     for k in keys:
         g = ex.view_group(k)
@@ -331,13 +431,14 @@ def _pick_sheets(keys: list[str], counts: dict[str, int] | None, default: list[s
 
 
 def _choose_filters(view: str, rows: list[dict]):
-    """Offer the columns with few values (State, Region, Severity...) and their real values and counts."""
+    """Offer the columns with few values (State, Region, Severity...) and their real values and counts.
+    Returns None when nothing was asked (no rows, no filterable column), so going back skips the sheet."""
     from . import export as ex
     title = ex.view_title(view)
     if not rows:
         print(f"\n{title}: no rows in this data.")
-        return []
-    filters, current = [], rows
+        return None
+    filters, current, asked = [], rows, False
     while True:
         cands = ex.filter_columns(current)
         print(f"\n{title}: {len(current):,} of {len(rows):,} rows. Filter by:")
@@ -347,7 +448,8 @@ def _choose_filters(view: str, rows: list[dict]):
         for i, (col, vals) in enumerate(cands, 1):
             shown = ", ".join(f"{v} ({n})" for v, n in vals[:4]) + (f", +{len(vals) - 4} more" if len(vals) > 4 else "")
             print(f"  {i:>2}. {col:<20} {shown}")
-        print("   Enter = " + ("done" if filters else "keep every row"))
+        print("   Enter = " + ("done" if filters else "keep every row") + "   b = back")
+        asked = True
         raw = _ask("Column number or name", "")
         if not raw:
             break
@@ -358,8 +460,11 @@ def _choose_filters(view: str, rows: list[dict]):
             print(f"  Choose 1 to {len(cands)}, or press Enter.")
             continue
         col, vals = pick
-        values = _pick_many(f"{col}: which values?", [(v, f"{v} ({n})") for v, n in vals], "")
-        keep = _yes("Keep these rows? (n = leave them out instead)", True)
+        try:
+            values = _pick_many(f"{col}: which values?", [(v, f"{v} ({n})") for v, n in vals], "")
+            keep = _yes("Keep these rows? (n = leave them out instead)", True)
+        except _Back:
+            continue                                # back to the column list
         f = ex.Filter(view, col, "=" if keep else "!=", values)
         filters.append(f)
         current = ex.apply_filters(current, [f])
@@ -367,7 +472,7 @@ def _choose_filters(view: str, rows: list[dict]):
         if not current:
             print("  Nothing left: the sheet will say no rows match.")
             break
-    return filters
+    return filters if asked else None
 
 
 def _export_formats(last: dict) -> list[str]:
@@ -384,8 +489,9 @@ def _export_formats(last: dict) -> list[str]:
         print("  Choose 1, 2 or 3.")
 
 
-def _export_menu(last: dict) -> int:
-    """Drill down: chosen sheets only, filtered, from saved data or a scan of just what they need."""
+def _export_menu(last: dict) -> int | None:
+    """Drill down: chosen sheets only, filtered, from saved data or a scan of just what they need.
+    None = the user went back out of the first question (main menu again)."""
     from . import export as ex
     from .cli import default_output, run_export
     out = Path(last.get("output") or os.environ.get("CLOUDSITREP_OUTPUT") or default_output()).expanduser()
@@ -396,73 +502,130 @@ def _export_menu(last: dict) -> int:
         except ex.ExportError:
             newest = None
     print("\nExport / drill-down - only the sheets you pick, filtered; no full report is written.")
-    scan = True
-    if newest is not None:
+    b = os.environ.get("CLOUDSITREP_BOUNDARY", "")
+    s: dict = dict(last)                            # answers so far, on top of the saved ones
+    s["_from_scan"] = False                         # source choice; the sheet step may still switch to a scan
+
+    def source(s):
+        if newest is None:
+            print("   No saved scan data yet, so this scans only the sheets you pick.")
+            return False
         print(f"   1. Data from the last scan   {newest.describe()}")
         print("   2. Scan only what I pick now  (fresh data, just those resource types)")
         while True:
-            raw = _ask("Choose 1-2", "1")
+            raw = _ask("Choose 1-2", "2" if s["_from_scan"] else "1")
             if raw in ("1", "2"):
-                scan = raw == "2"
-                break
+                s["_from_scan"] = raw == "2"
+                return
             print("  Choose 1 or 2.")
-    else:
-        print("   No saved scan data yet, so this scans only the sheets you pick.")
-    prev = last.get("export_views") or ["ec2_instances"]
-    if scan:
-        views = _pick_sheets(ex.all_view_keys(), None, prev)
-    else:
-        keys = [k for k in ex.all_view_keys() if newest.views.get(k)]
-        empty = sum(1 for k in newest.views if not newest.views[k])
-        if empty:
-            print(f"\n({empty} sheet(s) with no rows in that scan are not listed.)")
-        views = _pick_sheets(keys, {k: len(newest.views[k]) for k in keys}, prev)
 
-    s = dict(last)
-    s["export_views"] = views
-    regions = None
-    if scan:
-        need = ex.scan_services(views)
-        print(f"\nThis scans: {_describe_services(need)}")
-        s["profile"] = _profile(last)
-        b = os.environ.get("CLOUDSITREP_BOUNDARY", "")
+    def sheets(s):
+        s["_scan"] = s["_from_scan"] or newest is None
+        prev = s.get("export_views") or ["ec2_instances"]
+        keys = ex.all_view_keys()
+        if s["_scan"]:
+            s["export_views"] = _pick_sheets(keys, None, prev)
+            return
+        counts = {k: len(newest.views[k]) for k in keys if k in newest.views}
+        while True:
+            picked = _pick_sheets(keys, counts, prev)
+            s["export_views"] = picked
+            missing = [k for k in picked if k not in counts]
+            if not missing:
+                return
+            try:
+                if _yes(f"{len(missing)} of the sheets you picked weren't in the last scan. "
+                        f"Scan just those sheets now?", True):
+                    s["_scan"] = True               # this export scans everything picked, fresh
+                    return
+            except _Back:
+                pass
+            prev = picked                           # no (or back): the list again, picks kept
+
+    def profile(s):
+        if not s["_scan"]:
+            return False
+        print(f"\nThis scans: {_describe_services(ex.scan_services(s['export_views']))}")
+        if not boto3.Session().available_profiles:
+            s["profile"] = None
+            return False
+        s["profile"] = _profile(s)
+
+    def regions(s):
+        if not s["_scan"]:
+            return False
         if b:
             print(f"\nRegions: from the authorization-boundary file {b}")
-            regions = ["all"]
-        else:
-            regions = _regions({"regions": last.get("export_regions") or last.get("regions")})
-        s["export_regions"] = regions
+            s["export_regions"] = ["all"]
+            return False
+        s["export_regions"] = _regions({"regions": s.get("export_regions") or s.get("regions")})
+
+    def marking(s):
+        if not s["_scan"]:
+            return False
         if last.get("organization") is not None and "cui" in last:
-            banner = "CUI" if last.get("cui") else (f"{last['organization'].upper()} CONFIDENTIAL"
-                                                    if last.get("organization") else "COMPANY CONFIDENTIAL")
-            fips = "" if last.get("fips") is None else f", FIPS {'on' if last['fips'] else 'off'}"
-            if not _yes(f"Marking {banner}{fips}, name '{last.get('name', '')}' - keep these?", True):
-                _details(s, last)
+            banner = "CUI" if s.get("cui") else (f"{s['organization'].upper()} CONFIDENTIAL"
+                                                 if s.get("organization") else "COMPANY CONFIDENTIAL")
+            fips = "" if s.get("fips") is None else f", FIPS {'on' if s['fips'] else 'off'}"
+            if _yes(f"Marking {banner}{fips}, name '{s.get('name', '')}' - keep these?", True):
+                return
         else:
             print()
-            _details(s, last)
+        _details(s, s)
 
-    def interactive(snap):
-        filters = []
-        for v in views:
-            filters += _choose_filters(v, snap.views.get(v, []))
-        formats = _export_formats(last)
-        s["export_formats"] = formats
-        save_settings(s)
-        print("\nSame export from the command line:\n  "
-              + ex.command_line(views, filters, formats, scan, regions, s.get("profile")), flush=True)
-        return filters, formats
+    def confirm(s):
+        if not s["_scan"]:
+            return False
+        if not _yes("\nStart the scan? Filters are chosen from the results afterwards", True):
+            print("Cancelled - nothing was scanned.")
+            raise _Done(1)
 
-    if scan and not _yes("\nStart the scan? Filters are chosen from the results afterwards", True):
-        print("Cancelled - nothing was scanned.")
-        return 1
-    if scan:
-        save_settings(s)
-        print()
-    return run_export(views, [], ["xlsx"], out, source=str(newest.path) if not scan and newest.path else None,
-                      scan=scan, profile=s.get("profile"), regions=regions, account_name=s.get("name", ""),
-                      fips=s.get("fips"), marking="CUI" if s.get("cui") else None,
-                      organization=s.get("organization", ""), interactive=interactive)
+    def run(s):
+        views, scan = s["export_views"], s["_scan"]
+        regions = s["export_regions"] if scan else None
+        if scan:
+            save_settings(s)
+            print()
+
+        def pick_filters(snap):
+            # one step per sheet's filters, then the format; 'b' moves between them
+            chosen: dict[str, list] = {}
+
+            def per_sheet(v):
+                def step(_):
+                    got = _choose_filters(v, snap.views.get(v, []))
+                    chosen[v] = got or []
+                    return None if got is not None else False
+                return step
+
+            def fmt(_):
+                s["export_formats"] = _export_formats(s)
+
+            steps = [per_sheet(v) for v in views] + [fmt]
+            while _run_steps(steps, s) is False:
+                if not scan:
+                    raise _Back                     # saved data: back to the sheet list, nothing lost
+                print("  That scan has already run - you can only go back between the filters and the format.")
+            save_settings(s)
+            filters = [f for v in views for f in chosen.get(v, [])]
+            formats = s["export_formats"]
+            print("\nSame export from the command line:\n  "
+                  + ex.command_line(views, filters, formats, scan, regions, s.get("profile")), flush=True)
+            return filters, formats
+
+        raise _Done(run_export(views, [], ["xlsx"], out,
+                               source=str(newest.path) if not scan and newest.path else None,
+                               scan=scan, profile=s.get("profile"), regions=regions,
+                               account_name=s.get("name", ""), fips=s.get("fips"),
+                               marking="CUI" if s.get("cui") else None,
+                               organization=s.get("organization", ""), interactive=pick_filters))
+
+    try:
+        if _run_steps([source, sheets, profile, regions, marking, confirm, run], s) is False:
+            return None
+    except _Done as done:
+        return done.code
+    return 0
 
 
 def run_menu() -> int:

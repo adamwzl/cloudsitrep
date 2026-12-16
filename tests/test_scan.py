@@ -3046,7 +3046,7 @@ def test_export_from_saved_scan_data(tmp_path, capsys):
     assert path.parent == (out / "exports").resolve() and path.suffix == ".xlsx" and "stopped" in path.name
     top, rows = _export_rows(path)
     assert [r["Name"] for r in rows] == ["web-stop"]
-    assert top[0][0] == "COMPANY CONFIDENTIAL" and "Rows: 1 of 2" in top[2][0]
+    assert top[0][0] == "COMPANY CONFIDENTIAL" and top[2][0].startswith("Account: ") and "Rows:" not in top[2][0]
     wb = load_workbook(path)
     assert wb.sheetnames == ["EC2 Instances"] and wb["EC2 Instances"].auto_filter.ref
     if POSIX_MODES:
@@ -3124,13 +3124,19 @@ def test_export_filters_and_views():
     assert "ec2_instances" in views and "end_of_support" in views
 
 
+def _sheet_no(key):
+    """The number the export menu shows for a sheet (every sheet is listed, report sheets first)."""
+    from cloudsitrep import export as ex
+    return str(ex.all_view_keys().index(key) + 1)
+
+
 def test_menu_export_drills_down_from_saved_data(tmp_path, monkeypatch, capsys, menu_env):
     """6 = export; 1 = last scan's data; sheet 1; filter column 1 (State), value 2 (stopped), keep; xlsx."""
     from cloudsitrep.cli import save_export_data
     res = _synthetic({"ec2_instances": [{"InstanceId": f"i-{n}", "Name": n, "State": st}
                                         for n, st in (("a", "running"), ("b", "running"), ("c", "stopped"))]})
     save_export_data(res, menu_env, "Prod", quiet=True)
-    answers = iter(["6", "1", "1", "1", "2", "", ""])
+    answers = iter(["6", "1", _sheet_no("ec2_instances"), "1", "2", "", ""])
     monkeypatch.setattr("builtins.input", lambda *_: next(answers))
     assert main(["menu"]) == 0
     printed = capsys.readouterr().out
@@ -3146,8 +3152,8 @@ def test_menu_export_scan_now(tmp_path, monkeypatch, menu_env):
     import cloudsitrep.cli as cli
     calls = []
     monkeypatch.setattr(cli, "do_scan", lambda *a, **k: calls.append((a, k)) or 0)
-    # areas: 2 (core); sheet 1 (EC2 Instances); regions 1 (US); name, org, CUI n, FIPS n; start
-    answers = iter(["6", "2", "1", "1", "Prod", "", "n", "n", ""])
+    # sheet EC2 Instances; regions 1 (US); name, org, CUI n, FIPS n; start
+    answers = iter(["6", _sheet_no("ec2_instances"), "1", "Prod", "", "n", "n", ""])
     monkeypatch.setattr("builtins.input", lambda *_: next(answers))
     assert main(["menu"]) == 0
     (profile, regions, services, formats, out, name), kw = calls[0]
@@ -3199,3 +3205,145 @@ def test_multi_account_scan_reports_the_operator_not_the_assumed_role():
     operator = "arn:aws:iam::111111111111:user/operator"
     assert merge_results(parts, arn=operator).arn == operator
     assert merge_results(parts).arn == role
+
+
+def test_menu_back_steps_and_returns_to_main_menu(monkeypatch, capsys, menu_env):
+    """b re-runs the previous question; at the first question it returns to the main menu (q still quits)."""
+    import cloudsitrep.cli as cli
+    calls, prompts = [], []
+    monkeypatch.setattr(cli, "do_scan", lambda *a, **k: calls.append((a, k)) or 0)
+    # custom: groups 1, no types, then b at regions -> types question, b -> groups, b -> main menu, q
+    answers = iter(["4", "1", "n", "b", "b", "B", "q"])
+    monkeypatch.setattr("builtins.input", lambda p="": prompts.append(p) or next(answers))
+    assert main(["menu"]) == 0 and not calls
+    assert sum(p.startswith("Choose numbers") for p in prompts) == 2    # groups, asked again after b
+    assert sum(p.startswith("Pick individual") for p in prompts) == 2    # asked again after going back
+    assert "b at any question = go back" in capsys.readouterr().out
+    # back from regions, change the groups, and carry on to a scan; 'back' also works, and b at the
+    # main menu itself is harmless
+    answers = iter(["b", "4", "1", "n", "back", "b", "1,2", "n", "1", "", "", "", "", "n", "n", ""])
+    assert main(["menu"]) == 0
+    assert calls[0][0][2] == ["core", "ssm"] and calls[0][0][1] == ["us"]
+
+
+def test_menu_export_lists_every_sheet_and_marks_those_not_in_last_scan(monkeypatch, capsys, menu_env):
+    from cloudsitrep import export as ex
+    from cloudsitrep.cli import save_export_data
+    res = _synthetic({"ec2_instances": [{"InstanceId": "i-1", "Name": "a", "State": "running"}],
+                      "ebs_volumes": []})
+    save_export_data(res, menu_env, "Prod", quiet=True)
+    s3, ec2 = _sheet_no("s3_buckets"), _sheet_no("ec2_instances")
+    # saved data; pick S3 Buckets (not collected) -> offered a scan -> n -> the list again -> EC2, then quit
+    answers = iter(["6", "1", s3, "n", ec2, "b", "b", "b", "q"])
+    monkeypatch.setattr("builtins.input", lambda *_: next(answers))
+    assert main(["menu"]) == 0
+    out = capsys.readouterr().out
+    assert "1 of the sheets you picked weren't in the last scan" not in out   # printed as a prompt, not output
+    lines = [ln.strip() for ln in out.splitlines()]
+    assert any(ln.endswith("S3 Buckets  (not in last scan)") for ln in lines)
+    assert any(ln.endswith("EBS Volumes  (0 rows)") for ln in lines)
+    assert any(ln.endswith("EC2 Instances  (1 row)") for ln in lines)
+    assert "Which areas?" not in out
+    numbered = [ln for ln in lines if ln[:1].isdigit() and ". " in ln[:5]]
+    shown = [ln.split(". ", 1)[1] for ln in numbered]
+    for k in ex.all_view_keys():
+        assert any(t.startswith(ex.view_title(k)) for t in shown), k
+    # yes at the question switches this export to a scan of just the picked sheets
+    import cloudsitrep.cli as cli
+    calls = []
+    monkeypatch.setattr(cli, "do_scan", lambda *a, **k: calls.append((a, k)) or 0)
+    answers = iter(["6", "1", s3, "y", "1", "Prod", "", "n", "n", ""])
+    assert main(["menu"]) == 0
+    assert calls[0][0][2] == ["s3_buckets"] and callable(calls[0][1]["on_result"])
+
+
+def test_menu_export_list_has_every_sheet_without_saved_data(monkeypatch, capsys, menu_env):
+    from cloudsitrep import export as ex
+    answers = iter(["6", "b", "q"])
+    monkeypatch.setattr("builtins.input", lambda *_: next(answers))
+    assert main(["menu"]) == 0
+    out = capsys.readouterr().out
+    shown = [ln.strip().split(". ", 1)[1] for ln in out.splitlines() if ln.strip()[:1].isdigit() and ". " in ln[:6]]
+    for k in ex.all_view_keys():
+        assert ex.view_title(k) in shown, k
+    for title in ("OS Summary", "Software Summary", "Fix Commands", "S3 Buckets", "EBS Volumes"):
+        assert title in shown
+
+
+def test_export_os_software_summary_and_fix_commands(tmp_path, capsys):
+    import zipfile
+    from cloudsitrep import export as ex
+    from cloudsitrep.cli import save_export_data
+    res = _synthetic({
+        "ec2_instances": [{"InstanceId": "i-1", "Name": "a", "State": "running", "OS": "Ubuntu 22.04"},
+                          {"InstanceId": "i-2", "Name": "b", "State": "stopped", "OS": "Ubuntu 22.04"}],
+        "software_inventory": [{"InstanceId": "i-1", "Software": "nginx", "Version": "1.24", "Publisher": "F5"},
+                               {"InstanceId": "i-2", "Software": "nginx", "Version": "1.24", "Publisher": "F5"}],
+        "ebs_volumes": [{"VolumeId": "vol-1", "SizeGiB": 5, "VolumeType": "gp2", "State": "available",
+                         "Encrypted": False}]})
+    found, checks = _findings(res)
+    res.extras["ops"] = (found, checks)
+    views = ex.build_views(res, res.extras["ops"])
+    assert views["os_summary"][0]["OS"] == "Ubuntu 22.04" and views["os_summary"][0]["Total"] == 2
+    assert views["software_summary"][0]["Software"] == "nginx" and views["software_summary"][0]["Instances"] == 2
+    assert any("modify-volume" in r["Command"] for r in views["fix_commands"])
+    assert ex.scan_services(["os_summary"]) == ["ec2_instances"]
+    assert ex.scan_services(["software_summary"]) == ["software_inventory"]
+    assert ex.scan_services(["fix_commands"]) == ["all"]
+    out = tmp_path / "out"
+    save_export_data(res, out, "Prod", quiet=True)
+    assert main(["export", "--list", "-o", str(out)]) == 0
+    listed = capsys.readouterr().out
+    assert "os_summary" in listed and "software_summary" in listed and "fix_commands" in listed
+    assert main(["export", "-s", "OS Summary,software_summary,fix_commands", "-o", str(out), "-q"]) == 0
+    path = Path(capsys.readouterr().out.strip().splitlines()[-1])
+    wb = load_workbook(path)
+    assert wb.sheetnames == ["OS Summary", "Software Summary", "Fix Commands"]
+    assert [c.value for c in wb["Fix Commands"][wb["Fix Commands"].max_row]] != []
+    with zipfile.ZipFile(path) as z:
+        for name in z.namelist():
+            data = z.read(name).lower()
+            assert b"cloudsitrep" not in data and b"sitrep" not in data, name
+
+
+def _eol_export(tmp_path, name, rows):
+    from cloudsitrep import export as ex
+    meta = {"account": "123456789012", "accounts": ["123456789012"], "account_name": name,
+            "started": "2026-12-16T10:00:00+00:00"}
+    snap = ex.Snapshot(None, meta, {"ec2_instances": rows})
+    parts = ex.prepare(snap, ["ec2_instances"], [])
+    ws = load_workbook(ex.write_xlsx(snap, parts, tmp_path / "e.xlsx"))["EC2 Instances"]
+    cells = [[c.value for c in r] for r in ws.iter_rows()]
+    hdr = next(i for i, r in enumerate(cells) if "InstanceId" in r)
+    return cells, hdr, [dict(zip(cells[hdr], r)) for r in cells[hdr + 1:]], parts, snap
+
+
+def test_export_header_and_os_end_of_life(tmp_path):
+    from datetime import date
+    from cloudsitrep import export as ex
+    rows = [{"InstanceId": "i-1", "OS": "Windows Server 2012 R2", "OSSupport": "Past end of support (2023-10-10)",
+             "State": "running"},
+            {"InstanceId": "i-2", "OS": "Unknown", "OSSupport": "", "State": "running"}]
+    cells, hdr, out, parts, snap = _eol_export(tmp_path, "Prod", rows)
+    assert cells[0][0] == "Prod - EC2 Instances" and cells[1][0] == "Account: 123456789012"
+    flat = " ".join(str(v) for r in cells for v in r if v)
+    assert not any(t in flat for t in ("Filter:", "Rows:", "Scanned:", "OSSupport")) and "sitrep" not in flat.lower()
+    assert cells[hdr] == ["InstanceId", "OS", "OSEndOfLife", "State"]
+    assert out[0]["OSEndOfLife"].date() == date(2023, 10, 10) and out[1]["OSEndOfLife"] is None
+    assert [f[0] for f in ex.filter_columns(snap.views["ec2_instances"])].count("OSEndOfLife") <= 1
+    ex.write_csvs(snap, parts, tmp_path / "csv")
+    assert (tmp_path / "csv" / "EC2 Instances.csv").read_text(encoding="utf-8").splitlines()[1] == \
+        "i-1,Windows Server 2012 R2,2023-10-10,running"
+
+
+def test_export_os_end_of_life_for_old_snapshot_without_it(tmp_path):
+    from datetime import date
+    rows = [{"InstanceId": "i-1", "Name": "a", "OS": "RHEL 7 (version unknown)", "State": "running"}]
+    cells, hdr, out, *_ = _eol_export(tmp_path, "", rows)
+    assert cells[hdr] == ["InstanceId", "Name", "OS", "OSEndOfLife", "State"]
+    assert out[0]["OSEndOfLife"].date() == date(2024, 6, 30)
+
+
+def test_export_title_without_friendly_name_is_just_the_sheet(tmp_path):
+    cells, *_ = _eol_export(tmp_path, "", [{"InstanceId": "i-1", "OS": "Unknown"}])
+    assert cells[0][0] == "EC2 Instances" and cells[1][0] == "Account: 123456789012"

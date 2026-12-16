@@ -42,6 +42,9 @@ DERIVED: dict[str, tuple[str, list[str]]] = {
     "end_of_support": ("End of Support", LIFECYCLE),
     "savings_recommendations": ("Savings Recommendations", ["cost", "ec2_instances", "ebs_volumes"]),
     "delete_candidates": ("Delete Candidates", ["cost", "ec2_instances", "ebs_volumes"]),
+    "os_summary": ("OS Summary", ["ec2_instances"]),
+    "software_summary": ("Software Summary", ["software_inventory"]),
+    "fix_commands": ("Fix Commands", ["all"]),       # one command per check, from the operations findings
 }
 # Columns worth offering as filters first, in this order (others follow if they have few values).
 PREFERRED = ("State", "Status", "Severity", "PatchStatus", "Compliance", "ComplianceStatus", "Health",
@@ -159,9 +162,17 @@ def build_views(res, ops=None, log=None) -> dict[str, list[dict]]:
         from .cost import savings_rows
         derived("savings_recommendations", lambda: savings_rows(inv))
         derived("delete_candidates", lambda: [r for r in savings_rows(inv) if r.get("DeleteCandidate")])
+    if "ec2_instances" in R:
+        from .summarysheets import os_summary
+        derived("os_summary", lambda: os_summary(inv))
+    if "software_inventory" in R:
+        from .summarysheets import software_summary
+        derived("software_summary", lambda: software_summary(inv))
     if ops is not None:
         from .opschecks import finding_rows
+        from .tickets import fix_command_rows
         derived("operations_checks", lambda: finding_rows(ops[0]))
+        derived("fix_commands", lambda: fix_command_rows(ops[0]))
     return views
 
 
@@ -232,11 +243,39 @@ def list_snapshots(output: Path) -> list[Path]:
         return []
 
 
+def _with_os_end_of_life(rows: list[dict]) -> list[dict]:
+    """Export view of rows that have an OS: OSSupport becomes OSEndOfLife (the date support ends, from the
+    bundled table; blank if unknown). Done here so old saved scans, xlsx, CSV and the filter menu all agree."""
+    if not any(isinstance(r, dict) and "OS" in r for r in rows):
+        return rows
+    from .osinfo import support_ends
+    return [_place_eol(r, support_ends(r.get("OS", ""))) for r in rows]
+
+
+def _place_eol(r: dict, ends) -> dict:
+    """Copy of r with OSEndOfLife where OSSupport was (else right after OS) and OSSupport dropped."""
+    has_sup = "OSSupport" in r
+    new = {}
+    for k, v in r.items():
+        if k == "OSEndOfLife":
+            continue
+        if k == "OSSupport":
+            new["OSEndOfLife"] = ends or ""
+        else:
+            new[k] = v
+            if k == "OS" and not has_sup:
+                new["OSEndOfLife"] = ends or ""
+    return new
+
+
 @dataclass
 class Snapshot:
     path: Path | None
     meta: dict
     views: dict[str, list[dict]] = field(default_factory=dict)
+
+    def __post_init__(self):
+        self.views = {k: _with_os_end_of_life(v) for k, v in self.views.items()}
 
     @property
     def started(self) -> datetime:
@@ -492,21 +531,20 @@ def write_xlsx(snap: Snapshot, parts: list[Part], path: Path) -> Path:
     used: set[str] = set()
     head_font = Font(bold=True, color="FFFFFF")
     head_fill = PatternFill("solid", fgColor="1F3864")
-    when = snap.started.astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
-    accts = snap.meta.get("accounts") or [snap.meta.get("account", "")]
+    accts = [str(a) for a in (snap.meta.get("accounts") or [snap.meta.get("account", "")])]
+    friendly = str(snap.meta.get("account_name") or "").strip()
     for part in parts:
         title = view_title(part.view)
         ws = wb.create_sheet(_sheet_name(title, used))
         banner(ws, res)
-        ws.append((title,))
+        ws.append((f"{friendly} - {title}" if friendly else title,))
         ws.cell(row=ws.max_row, column=1).font = Font(bold=True, size=14)
-        filt = "; ".join(f.text() for f in part.filters) or "none (all rows)"
-        ws.append((f"Filter: {filt}    Rows: {len(part.rows)} of {part.total}    "
-                   f"Account{'s' if len(accts) > 1 else ''}: {', '.join(accts)}    Scanned: {when}",))
+        ws.append((f"Account{'s' if len(accts) > 1 else ''}: {', '.join(accts)}",))
         ws.cell(row=ws.max_row, column=1).font = Font(italic=True, size=9, color="595959")
         ws.append(())
         if not part.rows:
-            ws.append(["No rows match this filter." if part.total else "Nothing of this type was found."])
+            ws.append([f"No rows match this filter ({'; '.join(f.text() for f in part.filters)})."
+                       if part.filters and part.total else "Nothing of this type was found."])
             continue
         cols = part.columns
         ws.append(cols)
@@ -523,6 +561,8 @@ def write_xlsx(snap: Snapshot, parts: list[Part], path: Path) -> Path:
                 widths[i] = max(widths[i], min(len(str(v)), 60))
                 if isinstance(v, datetime):
                     ws.cell(row=ws.max_row, column=i + 1).number_format = "yyyy-mm-dd hh:mm"
+                elif isinstance(v, date):
+                    ws.cell(row=ws.max_row, column=i + 1).number_format = "yyyy-mm-dd"
         for i, w in enumerate(widths, 1):
             ws.column_dimensions[get_column_letter(i)].width = max(9, min(w + 2, 62))
         ws.freeze_panes = ws.cell(row=hrow + 1, column=1)

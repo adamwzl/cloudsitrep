@@ -187,7 +187,7 @@ def run_export(views, filters, formats, output, *, columns=None, source=None, sc
         if "patch_compliance" in result.rows:
             from .patching import enrich
             enrich(result)
-        if "operations_checks" in views:
+        if "operations_checks" in views or "fix_commands" in views:
             from .opschecks import run_ops_checks
             from .tickets import enrich_findings
             ops = run_ops_checks(result)
