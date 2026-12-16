@@ -4,7 +4,7 @@ All notable changes to CloudSitrep (named CloudCensus before 0.6.0). Dates are U
 
 Builds delivered between 0.1.0 and 0.2.0 still reported version 0.1.0; they are grouped here as 0.1.1.
 
-## [Unreleased]
+## [0.12.2] - 2026-12-16
 
 ### Changed
 - **Menu**: a start screen with presets - Full sitrep, Patching sitrep (EC2, SSM and Patch Manager only, the quickest), Repeat last scan, Custom scan, Network check (preflight). Answers are remembered (owner-only `.cloudsitrep-menu.json` in the output folder: profile name, groups, regions, formats, report name, organization, CUI and FIPS - never credentials) and offered as defaults, so a repeat run is Enter, Enter. AWS profiles are picked by number; invalid numbers and unknown regions are named and asked again (number ranges like 2-4 work). A summary shows what will run, where the report goes and the same scan as a `run.sh` / `run.cmd` command line, then asks before starting. Ctrl+C cancels cleanly.
