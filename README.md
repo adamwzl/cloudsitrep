@@ -230,7 +230,7 @@ Where the numbers come from, best first, each resource counted once:
 
 1. **Cost Optimization Hub** - AWS's consolidated recommendations with estimated monthly savings (turn it on, free, under Billing and Cost Management).
 2. **Compute Optimizer** - right-sizing and idle findings for EC2, Auto Scaling, EBS and Lambda (opt in, free; recommendations appear about a day later).
-3. **CloudSitrep's own estimates** for what the scan found, priced from a small bundled list-price table (`cloudsitrep/data/prices.json`, us-east-1). These are labelled as estimates; snapshots are an upper bound because snapshot storage is incremental.
+3. **CloudSitrep's own estimates** for what the scan found, priced from a small bundled list-price table (`cloudsitrep/data/prices.json`, us-east-1). These are labelled as estimates; snapshots are an upper bound because snapshot storage is incremental. In GovCloud us-gov-west-1, running previous-generation instances also get a same-size move to the current Nitro family, priced from `cloudsitrep/data/instance_prices.json` (Vantage on-demand, 2026-12-16).
 
 **Next month if every recommendation is done** = AWS's forecast for next month (or last month's actual cost if there's no forecast yet) minus the monthly savings found. Savings Plans and Reserved Instances need a commitment, so they're shown as a separate, second figure.
 

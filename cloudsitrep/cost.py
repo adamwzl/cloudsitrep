@@ -5,7 +5,10 @@ Sources, best first, one recommendation per resource (no double counting):
   2. Compute Optimizer       - right-sizing / idle (EC2, Auto Scaling, EBS, Lambda)
   3. CloudSitrep estimates   - things the scan itself found (unattached volumes, idle Elastic IPs,
                                old snapshots, load balancers with no targets, gp2 -> gp3, stopped
-                               instances' storage), priced from a small bundled list-price table.
+                               instances' storage), priced from a small bundled list-price table;
+                               in GovCloud us-gov-west-1, previous-generation (Xen) instances that
+                               would be cheaper on the same size in the current Nitro family, priced
+                               from a bundled on-demand table (instance_prices.json).
 Savings Plans / Reserved Instance purchases are kept apart: they need a commitment, so the
 "next month" projection is shown with and without them.
 
@@ -21,6 +24,7 @@ from .util import days_since
 
 HOURS_PER_MONTH = 730
 DATA = Path(__file__).parent / "data" / "prices.json"
+INSTANCE_DATA = Path(__file__).parent / "data" / "instance_prices.json"
 
 ACTION = {  # Cost Optimization Hub action -> plain action
     "Rightsize": "Right-size", "Stop": "Stop", "Delete": "Delete", "ScaleIn": "Scale in",
@@ -32,6 +36,10 @@ DELETE_LIKE = {"Delete", "Release", "Delete (snapshot first)", "Stop"}
 
 def prices() -> dict:
     return json.loads(DATA.read_text(encoding="utf-8"))
+
+
+def instance_prices() -> dict:
+    return json.loads(INSTANCE_DATA.read_text(encoding="utf-8"))
 
 
 def _n(v) -> float:
@@ -92,15 +100,17 @@ def _estimates(res: ScanResult) -> list[dict]:
 
     base_region = P.get("region", "us-east-1")
 
-    def est(action, rtype, rid, name, acct, region, current, recommended, monthly, why, fix=""):
+    def est(action, rtype, rid, name, acct, region, current, recommended, monthly, why, fix="",
+            basis=None, effort="Low"):
         # prices.json holds one region's list prices: say so where the resource is somewhere else
-        basis = ("CloudSitrep estimate (list price)" if not region or region in (base_region, "global")
-                 else f"CloudSitrep estimate ({base_region} list price; {region} prices differ)")
+        if basis is None:
+            basis = ("CloudSitrep estimate (list price)" if not region or region in (base_region, "global")
+                     else f"CloudSitrep estimate ({base_region} list price; {region} prices differ)")
         out.append({"Action": action, "ResourceType": rtype, "ResourceId": rid, "Name": name or "",
                     "Account": acct or res.account, "Region": region or "", "Current": current,
                     "Recommended": recommended, "MonthlySavings": round(monthly, 2), "Basis": basis,
                     "Source": "CloudSitrep scan", "Why": why,
-                    "Effort": "Low", "Fix": fix})
+                    "Effort": effort, "Fix": fix})
     for v in vols:
         size, vt = _n(v.get("SizeGiB")), str(v.get("VolumeType") or "gp3")
         rate = ebs.get(vt, ebs["gp3"])
@@ -161,7 +171,57 @@ def _estimates(res: ScanResult) -> list[dict]:
                     f"aws ec2 create-image --instance-id {i['InstanceId']} --name 'archive-{i['InstanceId']}' "
                     f"--no-reboot --region {i.get('Region')}\n# after the image is available:\n"
                     f"aws ec2 terminate-instances --instance-ids {i['InstanceId']} --region {i.get('Region')}")
+    _instance_moves(res, est)
     return out
+
+
+# PlatformDetails -> price column; anything else (SQL Server editions, BYOL...) is not priced here
+_OS = {"Linux/UNIX": ("linux", "Linux"), "Windows": ("windows", "Windows"),
+       "Red Hat Enterprise Linux": ("rhel", "RHEL"), "SUSE Linux": ("sles", "SLES")}
+
+
+def _instance_moves(res: ScanResult, est) -> None:
+    """Previous-generation (Xen) instance -> same size in the current Nitro family, when it costs less."""
+    rows = [i for i in res.rows.get("ec2_instances", []) if i.get("State") == "running"]
+    if not rows:
+        return
+    T = instance_prices()
+    for i in rows:
+        # on-demand shared-tenancy prices only; paravirtual and instance-store-backed instances can't
+        # simply change type to Nitro (HVM, EBS-backed only)
+        if (i.get("_tenancy") or "default") != "default" or i.get("_lifecycle") or \
+                i.get("_virt") == "paravirtual" or i.get("_root") == "instance-store":
+            continue
+        region, old = i.get("Region"), str(i.get("InstanceType") or "")
+        table, os_ = T["regions"].get(region), _OS.get(i.get("Platform"))
+        fam, _, size = old.partition(".")
+        if table is None or os_ is None or fam not in T["moves"] or not size:
+            continue
+        new = f"{T['moves'][fam]}.{size}"
+        p_old, p_new = (table.get(old) or {}).get(os_[0]), (table.get(new) or {}).get(os_[0])
+        if p_old is None or p_new is None:
+            continue
+        monthly = (p_old - p_new) * HOURS_PER_MONTH
+        if monthly <= 0.005:  # some moves cost more (t2 -> t3 Windows/RHEL at small sizes)
+            continue
+        iid = i["InstanceId"]
+        why = (f"previous generation; {new} is the current Nitro equivalent of the same size, "
+               f"${p_old - p_new:.4f}/hr cheaper on demand; Reserved Instances or Savings Plans change the real saving")
+        if new.startswith("t3."):
+            why += ("; t3 runs in unlimited CPU-credit mode by default, so sustained high CPU is billed extra; "
+                    "use standard mode if that matters")
+        est("Upgrade generation", "EC2 Instance", iid, i.get("Name"), i.get("Account"), region,
+            f"{old} ({os_[1]}), ${p_old}/hr", f"{new}, ${p_new}/hr", monthly, why,
+            "# Before the move: install the ENA and NVMe drivers and mount file systems by UUID or label (Nitro); "
+            "see AWS \"Compatibility for changing the instance type\"\n"
+            f"aws ec2 stop-instances --instance-ids {iid} --region {region}\n"
+            f"aws ec2 wait instance-stopped --instance-ids {iid} --region {region}\n"
+            + (f"aws ec2 modify-instance-attribute --instance-id {iid} --ena-support --region {region}\n"
+               if i.get("_ena") is False else "") +
+            f"aws ec2 modify-instance-attribute --instance-id {iid} --instance-type '{{\"Value\": \"{new}\"}}' "
+            f"--region {region}\n"
+            f"aws ec2 start-instances --instance-ids {iid} --region {region}",
+            basis=f"CloudSitrep estimate ({T['source']}, {T['as_of']}; on-demand)", effort="Medium")
 
 
 def savings_rows(res: ScanResult) -> list[dict]:

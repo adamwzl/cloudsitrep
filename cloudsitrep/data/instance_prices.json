@@ -1,0 +1,352 @@
+{
+ "_about": "On-demand hourly list prices (USD) used ONLY for CloudSitrep's own 'move to a current-generation instance' estimates in AWS GovCloud, where Cost Optimization Hub is not offered. Source: Vantage instance pricing (a third-party copy of AWS public prices), retrieved 2026-12-16; spot-checked against AWS. us-gov-east-1 is absent: it offers none of the old families below. Reserved Instances and Savings Plans change the real saving.",
+ "as_of": "2026-12-16",
+ "source": "Vantage instance pricing (copy of AWS public on-demand prices)",
+ "moves": {
+  "t2": "t3",
+  "m3": "m5",
+  "m4": "m5",
+  "c3": "c5",
+  "c4": "c5",
+  "r3": "r5",
+  "r4": "r5"
+ },
+ "regions": {
+  "us-gov-west-1": {
+   "c3.2xlarge": {
+    "linux": 0.504,
+    "windows": 0.836,
+    "rhel": 0.619,
+    "sles": 0.604
+   },
+   "c3.4xlarge": {
+    "linux": 1.008,
+    "windows": 1.672,
+    "rhel": 1.181,
+    "sles": 1.108
+   },
+   "c3.large": {
+    "linux": 0.126,
+    "windows": 0.209,
+    "rhel": 0.155,
+    "sles": 0.226
+   },
+   "c3.xlarge": {
+    "linux": 0.252,
+    "windows": 0.418,
+    "rhel": 0.31,
+    "sles": 0.352
+   },
+   "c4.2xlarge": {
+    "linux": 0.479,
+    "windows": 0.847,
+    "rhel": 0.595,
+    "sles": 0.579
+   },
+   "c4.4xlarge": {
+    "linux": 0.958,
+    "windows": 1.694,
+    "rhel": 1.133,
+    "sles": 1.058
+   },
+   "c4.large": {
+    "linux": 0.12,
+    "windows": 0.212,
+    "rhel": 0.149,
+    "sles": 0.22
+   },
+   "c4.xlarge": {
+    "linux": 0.239,
+    "windows": 0.423,
+    "rhel": 0.298,
+    "sles": 0.339
+   },
+   "c5.2xlarge": {
+    "linux": 0.408,
+    "windows": 0.776,
+    "rhel": 0.523,
+    "sles": 0.508
+   },
+   "c5.4xlarge": {
+    "linux": 0.816,
+    "windows": 1.552,
+    "rhel": 0.989,
+    "sles": 0.916
+   },
+   "c5.large": {
+    "linux": 0.102,
+    "windows": 0.194,
+    "rhel": 0.131,
+    "sles": 0.158
+   },
+   "c5.xlarge": {
+    "linux": 0.204,
+    "windows": 0.388,
+    "rhel": 0.262,
+    "sles": 0.26
+   },
+   "m3.2xlarge": {
+    "linux": 0.672,
+    "windows": 1.176,
+    "rhel": 0.787,
+    "sles": 0.772
+   },
+   "m3.large": {
+    "linux": 0.168,
+    "windows": 0.294,
+    "rhel": 0.197,
+    "sles": 0.268
+   },
+   "m3.xlarge": {
+    "linux": 0.336,
+    "windows": 0.588,
+    "rhel": 0.394,
+    "sles": 0.436
+   },
+   "m4.16xlarge": {
+    "linux": 4.032,
+    "windows": 6.976,
+    "rhel": 4.7232,
+    "sles": 4.132
+   },
+   "m4.2xlarge": {
+    "linux": 0.504,
+    "windows": 0.872,
+    "rhel": 0.6192,
+    "sles": 0.604
+   },
+   "m4.4xlarge": {
+    "linux": 1.008,
+    "windows": 1.744,
+    "rhel": 1.1808,
+    "sles": 1.108
+   },
+   "m4.large": {
+    "linux": 0.126,
+    "windows": 0.218,
+    "rhel": 0.1548,
+    "sles": 0.226
+   },
+   "m4.xlarge": {
+    "linux": 0.252,
+    "windows": 0.436,
+    "rhel": 0.3096,
+    "sles": 0.352
+   },
+   "m5.16xlarge": {
+    "linux": 3.872,
+    "windows": 6.816,
+    "rhel": 4.563,
+    "sles": 3.972
+   },
+   "m5.2xlarge": {
+    "linux": 0.484,
+    "windows": 0.852,
+    "rhel": 0.599,
+    "sles": 0.584
+   },
+   "m5.4xlarge": {
+    "linux": 0.968,
+    "windows": 1.704,
+    "rhel": 1.141,
+    "sles": 1.068
+   },
+   "m5.large": {
+    "linux": 0.121,
+    "windows": 0.213,
+    "rhel": 0.15,
+    "sles": 0.177
+   },
+   "m5.xlarge": {
+    "linux": 0.242,
+    "windows": 0.426,
+    "rhel": 0.3,
+    "sles": 0.298
+   },
+   "r3.2xlarge": {
+    "linux": 0.798,
+    "windows": 1.178,
+    "rhel": 0.915,
+    "sles": 0.898
+   },
+   "r3.4xlarge": {
+    "linux": 1.596,
+    "windows": 2.224,
+    "rhel": 1.773,
+    "sles": 1.696
+   },
+   "r3.8xlarge": {
+    "linux": 3.192,
+    "windows": 4.06,
+    "rhel": 3.546,
+    "sles": 3.292
+   },
+   "r3.large": {
+    "linux": 0.2,
+    "windows": 0.325,
+    "rhel": 0.229,
+    "sles": 0.3
+   },
+   "r3.xlarge": {
+    "linux": 0.399,
+    "windows": 0.649,
+    "rhel": 0.458,
+    "sles": 0.499
+   },
+   "r4.16xlarge": {
+    "linux": 5.1072,
+    "windows": 8.0512,
+    "rhel": 5.8112,
+    "sles": 5.2072
+   },
+   "r4.2xlarge": {
+    "linux": 0.6384,
+    "windows": 1.0064,
+    "rhel": 0.7552,
+    "sles": 0.7384
+   },
+   "r4.4xlarge": {
+    "linux": 1.2768,
+    "windows": 2.0128,
+    "rhel": 1.4528,
+    "sles": 1.3768
+   },
+   "r4.8xlarge": {
+    "linux": 2.5536,
+    "windows": 4.0256,
+    "rhel": 2.9056,
+    "sles": 2.6536
+   },
+   "r4.large": {
+    "linux": 0.1596,
+    "windows": 0.2516,
+    "rhel": 0.1888,
+    "sles": 0.2596
+   },
+   "r4.xlarge": {
+    "linux": 0.3192,
+    "windows": 0.5032,
+    "rhel": 0.3776,
+    "sles": 0.4192
+   },
+   "r5.16xlarge": {
+    "linux": 4.832,
+    "windows": 7.776,
+    "rhel": 5.523,
+    "sles": 4.957
+   },
+   "r5.2xlarge": {
+    "linux": 0.604,
+    "windows": 0.972,
+    "rhel": 0.719,
+    "sles": 0.729
+   },
+   "r5.4xlarge": {
+    "linux": 1.208,
+    "windows": 1.944,
+    "rhel": 1.381,
+    "sles": 1.333
+   },
+   "r5.8xlarge": {
+    "linux": 2.416,
+    "windows": 3.888,
+    "rhel": 2.762,
+    "sles": 2.541
+   },
+   "r5.large": {
+    "linux": 0.151,
+    "windows": 0.243,
+    "rhel": 0.18,
+    "sles": 0.207
+   },
+   "r5.xlarge": {
+    "linux": 0.302,
+    "windows": 0.486,
+    "rhel": 0.36,
+    "sles": 0.358
+   },
+   "t2.2xlarge": {
+    "linux": 0.4352,
+    "windows": 0.4972,
+    "rhel": 0.5504,
+    "sles": 0.5352
+   },
+   "t2.large": {
+    "linux": 0.1088,
+    "windows": 0.1368,
+    "rhel": 0.1376,
+    "sles": 0.2088
+   },
+   "t2.medium": {
+    "linux": 0.0544,
+    "windows": 0.0724,
+    "rhel": 0.0832,
+    "sles": 0.1544
+   },
+   "t2.micro": {
+    "linux": 0.0136,
+    "windows": 0.0182,
+    "rhel": 0.028,
+    "sles": 0.0136
+   },
+   "t2.nano": {
+    "linux": 0.0068,
+    "windows": 0.0091,
+    "sles": 0.0068
+   },
+   "t2.small": {
+    "linux": 0.0272,
+    "windows": 0.0364,
+    "rhel": 0.0416,
+    "sles": 0.0572
+   },
+   "t2.xlarge": {
+    "linux": 0.2176,
+    "windows": 0.2586,
+    "rhel": 0.2752,
+    "sles": 0.3176
+   },
+   "t3.2xlarge": {
+    "linux": 0.3904,
+    "windows": 0.5376,
+    "rhel": 0.5056,
+    "sles": 0.5154
+   },
+   "t3.large": {
+    "linux": 0.0976,
+    "windows": 0.1252,
+    "rhel": 0.1264,
+    "sles": 0.1539
+   },
+   "t3.medium": {
+    "linux": 0.0488,
+    "windows": 0.0672,
+    "rhel": 0.0776,
+    "sles": 0.1051
+   },
+   "t3.micro": {
+    "linux": 0.0122,
+    "windows": 0.0214,
+    "rhel": 0.041,
+    "sles": 0.0122
+   },
+   "t3.nano": {
+    "linux": 0.0061,
+    "windows": 0.0107,
+    "sles": 0.0061
+   },
+   "t3.small": {
+    "linux": 0.0244,
+    "windows": 0.0428,
+    "rhel": 0.0532,
+    "sles": 0.0554
+   },
+   "t3.xlarge": {
+    "linux": 0.1952,
+    "windows": 0.2688,
+    "rhel": 0.2528,
+    "sles": 0.2515
+   }
+  }
+ }
+}

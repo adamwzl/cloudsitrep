@@ -32,6 +32,12 @@ def ec2_instances(ctx):
             "State": i.get("State", {}).get("Name"),
             "InstanceType": i.get("InstanceType"),
             "Platform": i.get("PlatformDetails") or i.get("Platform", "Linux/UNIX"),
+            # internal ("_" keys never reach a report): what decides whether a type change is possible / priced
+            "_tenancy": i.get("Placement", {}).get("Tenancy", "default"),
+            "_lifecycle": i.get("InstanceLifecycle", ""),
+            "_virt": i.get("VirtualizationType", ""),
+            "_root": i.get("RootDeviceType", ""),
+            "_ena": i.get("EnaSupport"),
             **os_cols,
             "AvailabilityZone": i.get("Placement", {}).get("AvailabilityZone"),
             "VpcId": i.get("VpcId"),

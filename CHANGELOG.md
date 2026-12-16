@@ -6,6 +6,9 @@ Builds delivered between 0.1.0 and 0.2.0 still reported version 0.1.0; they are 
 
 ## [Unreleased]
 
+### Added
+- **Move old instances to the current generation (GovCloud).** In us-gov-west-1, running previous-generation instances (t2, m3, m4, c3, c4, r3, r4) get an "Upgrade generation" estimate for the same size in the current Nitro family (t3, m5, c5, r5), priced from a bundled on-demand table (Vantage, 2026-12-16). Only moves that save money are listed (t2 to t3 Windows and RHEL can cost more), and an instance Compute Optimizer already covers keeps only its row. The Fix column lists the driver prerequisites (ENA, NVMe) and the stop / change type / start commands.
+
 ### Fixed
 - **Resumed data is labelled, and each task's age is capped on its own.** The resume checkpoint used the folder's modification time, and every save refreshed it, so a chain of interrupted runs could carry old task data forward indefinitely, inside a report stamped with the new run's start time. Each saved task now records when it was collected; tasks older than 12 hours (`CLOUDSITREP_RESUME_HOURS`) are discarded one by one. When a report does include resumed tasks, the Summary sheet ("Resumed data" row), the document properties, the HTML report header and the audit log (`results.resumed`) say how many and the oldest collection time.
 - **Earliest next install / scan compared text in different time zones.** A maintenance window's next run (shown in the window's own time zone) was compared as a string with an association's UTC time, so "02:00 America/New_York" counted as earlier than "05:00 UTC" although it is later. Each schedule now carries a real UTC time (an offset in AWS's value is honoured; a time without one is read in the window's time zone) and the earliest wins; one that can't be read sorts last.
