@@ -6,9 +6,15 @@ Every name in AWS4_NAMES was checked against draw.io's Sidebar-AWS4.js (the shap
 """
 from __future__ import annotations
 
-from xml.sax.saxutils import quoteattr
+from html import escape
 
 from .netdiagram import CHAR_W, LINE_STYLE, PALETTE, TEXT_STYLE, Box, Diagram, Line, Text, clean
+
+
+def quoteattr(value: str) -> str:
+    """A double-quoted XML attribute value (we only write XML, never parse it; newlines kept as &#10;)."""
+    return '"' + escape(value, quote=True).replace("\n", "&#10;").replace("\r", "&#13;").replace("\t", "&#9;") + '"'
+
 
 # The only AWS shape names used below (verified in draw.io's Sidebar-AWS4.js: 'group' with grIcon=..., and
 # 'resourceIcon' with resIcon=..., are the palette's own container and service-tile styles; 'endpoints' is a stencil).
