@@ -55,7 +55,7 @@ Each scan ends with a banner showing the **full path** of the download and, in C
 | `-s/--services` | Groups (`core`, `ssm`, `patching`, `ops`, `iam`, `stack`) and/or collector keys |
 | `-f/--format` | `xlsx`, `html`, `csv`, `json` (comma-separated). Default `xlsx,html` |
 | `--jira-issues FILE` | Your Jira export of CloudSitrep issues, so existing issues get updated instead of created again (default: `jira-issues.csv` in the output folder, if present) |
-| `-o/--output` | Output directory (default `./output`) |
+| `-o/--output` | Output directory (default `~/cloudsitrep-output`, or `CLOUDSITREP_OUTPUT_ROOT`) |
 | `-n/--account-name` | Friendly name shown in the report title and file names |
 | `-w/--workers` | Parallel API workers (default 8; lower it if you hit throttling) |
 | `--fips / --no-fips` | FIPS endpoints on/off. Default `CLOUDSITREP_FIPS=auto`: on in GovCloud, off in commercial. There's never a fallback to a non-FIPS endpoint |

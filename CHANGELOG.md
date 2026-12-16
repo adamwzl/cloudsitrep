@@ -4,6 +4,11 @@ All notable changes to CloudSitrep (named CloudCensus before 0.6.0). Dates are U
 
 Builds delivered between 0.1.0 and 0.2.0 still reported version 0.1.0; they are grouped here as 0.1.1.
 
+## [Unreleased]
+
+### Changed
+- One output folder however CloudSitrep is started: the menu and `python -m cloudsitrep scan` now default to `~/cloudsitrep-output` (or `CLOUDSITREP_OUTPUT_ROOT`), like `run.sh` and `run.cmd`. They used to default to an `output` folder in the current directory.
+
 ## [0.12.1] - 2026-12-16
 
 ### Fixed

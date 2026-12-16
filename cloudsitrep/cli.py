@@ -26,6 +26,12 @@ from .session import AwsContext
 EXIT_CODES = {"Complete": 0, "Partial": 3, "Failed": 4}   # 2 = usage / credentials error
 
 
+
+def default_output() -> Path:
+    """One place for reports whichever way CloudSitrep is started (run.sh, run.cmd, the menu or
+    `python -m cloudsitrep scan`): ~/cloudsitrep-output, or CLOUDSITREP_OUTPUT_ROOT."""
+    return Path(os.environ.get("CLOUDSITREP_OUTPUT_ROOT") or Path.home() / "cloudsitrep-output")
+
 def _csv_list(value: str) -> list[str]:
     return [v.strip() for v in value.split(",") if v.strip()]
 
@@ -45,7 +51,8 @@ def build_parser() -> argparse.ArgumentParser:
                    help=f"comma-separated groups ({', '.join(GROUPS)}) and/or collector keys; default all")
     s.add_argument("-f", "--format", type=_csv_list, default=["xlsx", "html"],
                    help=f"comma-separated output formats: {', '.join(FORMATS)} (default xlsx,html)")
-    s.add_argument("-o", "--output", type=Path, default=Path("output"), help="output directory")
+    s.add_argument("-o", "--output", type=Path, default=default_output(),
+                   help=f"output directory (default {default_output()}; CLOUDSITREP_OUTPUT_ROOT changes it)")
     s.add_argument("-n", "--account-name", default="", help="friendly account name for the report")
     s.add_argument("-w", "--workers", type=int, default=8, help="parallel API workers (default 8)")
     fips = s.add_mutually_exclusive_group()
