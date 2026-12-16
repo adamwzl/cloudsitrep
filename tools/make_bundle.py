@@ -10,7 +10,7 @@ Creates OUT_DIR/cloudsitrep/ with:
   sbom.cdx.json                             CycloneDX 1.5 SBOM, with SHA-256 of each wheel
   SHA256SUMS                                hash of every file; run.sh verifies it before each run
 and OUT_DIR/cloudsitrep-portable.zip: upload or copy it anywhere with Python 3.9+ (CloudShell, a
-Linux/macOS/Windows host, an isolated VPC with no internet), unzip, run. Nothing is installed.
+Linux/Windows host, an isolated VPC with no internet), unzip, run. Nothing is installed.
 """
 from __future__ import annotations
 

@@ -10,7 +10,7 @@ It runs the same on:
 | Where | Launcher | Reports go to |
 |---|---|---|
 | AWS CloudShell (commercial and GovCloud) | `./run.sh` | `~/cloudsitrep-output` |
-| Linux or macOS (EC2, a jump box, a laptop) | `./run.sh` | `~/cloudsitrep-output` |
+| Linux (EC2, a jump box, a laptop) | `./run.sh` | `~/cloudsitrep-output` |
 | Windows 10/11, Windows Server 2016+ | `run.cmd` (cmd or PowerShell) | `%USERPROFILE%\cloudsitrep-output` |
 
 Set `CLOUDSITREP_OUTPUT_ROOT` to write somewhere else. The CloudShell steps are in [CLOUDSHELL.md](../CLOUDSHELL.md).
@@ -24,7 +24,7 @@ To build it yourself: `python3 tools/make_bundle.py dist` (needs internet once, 
 
 ## 2. Unzip
 
-- **Linux / macOS / CloudShell:** `unzip -o cloudsitrep-portable.zip && cd cloudsitrep`
+- **Linux / CloudShell:** `unzip -o cloudsitrep-portable.zip && cd cloudsitrep`
 - **Windows:** right-click > Extract All, or `tar -xf cloudsitrep-portable.zip`, then `cd cloudsitrep`
 
 Extract the files as they are. A tool that converts line endings (`unzip -a`, some FTP transfers) changes
@@ -108,6 +108,6 @@ Errors names the VPC endpoint to create. `CLOUDSITREP_PROBE=off` turns the conne
 - **boto3:** the copy already installed for that Python is used if there is one (CloudShell keeps its own
   current); otherwise the bundled, pinned copy. `CLOUDSITREP_BUNDLED_BOTO3=1` always uses the bundled copy,
   so what runs is exactly what the SBOM lists.
-- **Private output:** files are created owner-only (umask 077 on Linux and macOS; on Windows the output folder
+- **Private output:** files are created owner-only (umask 077 on Linux; on Windows the output folder
   inherits your profile's permissions).
 - `run.cmd` is a batch file, so PowerShell execution policy doesn't block it.

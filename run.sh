@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# CloudSitrep runner for AWS CloudShell, Linux and macOS (Windows: run.cmd). Python 3.9+.
+# CloudSitrep runner for AWS CloudShell and Linux (Windows: run.cmd). Python 3.9+.
 #
 #   ./run.sh                     full scan: every service, every enabled region -> Excel + HTML + CSV, zipped
 #   ./run.sh menu                interactive menu

@@ -1,5 +1,5 @@
 @echo off
-rem CloudSitrep runner for Windows (Linux, macOS and CloudShell: run.sh). Python 3.9 or newer.
+rem CloudSitrep runner for Windows (Linux and CloudShell: run.sh). Python 3.9 or newer.
 rem
 rem   run.cmd                    full scan: every service, every enabled region, Excel + HTML + CSV, zipped
 rem   run.cmd menu               interactive menu

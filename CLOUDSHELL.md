@@ -5,7 +5,7 @@ It works in both commercial and **GovCloud** CloudShell, and needs nothing insta
 ## 1. Upload and unzip
 
 1. Open CloudShell from the AWS console, in the account you want to scan.
-2. **Actions -> Upload file** -> choose `cloudsitrep-portable.zip` (the same zip runs on Linux, macOS and Windows; see [docs/PORTABLE.md](docs/PORTABLE.md)).
+2. **Actions -> Upload file** -> choose `cloudsitrep-portable.zip` (the same zip runs on Linux and Windows; see [docs/PORTABLE.md](docs/PORTABLE.md)).
 3. Run:
    ```bash
    unzip -o cloudsitrep-portable.zip && cd cloudsitrep

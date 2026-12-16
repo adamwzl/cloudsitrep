@@ -1,4 +1,4 @@
-"""CloudSitrep portable launcher: the same steps on Linux, macOS and Windows.
+"""CloudSitrep portable launcher: the same steps on Linux and Windows.
 
 Started by run.sh / run.cmd as `python -I -B -X utf8 launch.py [command] [options]`:
   -I    isolated: no PYTHON* variables, no user site, neither this folder nor the current

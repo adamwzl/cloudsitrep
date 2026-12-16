@@ -13,7 +13,7 @@ A read-only AWS **situation report** (sitrep) with **Patch Manager status front 
 
 It works the same in both partitions: GovCloud is detected automatically and uses FIPS endpoints by default (`--fips` turns them on in commercial too), and reports carry a neutral **COMPANY CONFIDENTIAL** handling banner in both; **CUI** is your explicit choice (`--marking CUI`, or yes to the menu's CUI question), because whether information is CUI depends on what it is, not on the partition. One run can cover a single account or a whole AWS Organization. Nothing is ever changed: every call is Describe/List/Get.
 
-**Portable and offline:** `cloudsitrep-portable.zip` (attached to every release, or `python3 tools/make_bundle.py dist/`) is the whole tool in one file. Unzip it anywhere with Python 3.9+ (AWS CloudShell, a Linux or macOS host, Windows) and run `./run.sh` or `run.cmd`: nothing is downloaded or installed, and on a network with no internet it works through VPC endpoints (`preflight` lists the ones you need). See [docs/PORTABLE.md](docs/PORTABLE.md) and, for CloudShell, [CLOUDSHELL.md](CLOUDSHELL.md). Release history is in [CHANGELOG.md](CHANGELOG.md).
+**Portable and offline:** `cloudsitrep-portable.zip` (attached to every release, or `python3 tools/make_bundle.py dist/`) is the whole tool in one file. Unzip it anywhere with Python 3.9+ (AWS CloudShell, a Linux host, Windows) and run `./run.sh` or `run.cmd`: nothing is downloaded or installed, and on a network with no internet it works through VPC endpoints (`preflight` lists the ones you need). See [docs/PORTABLE.md](docs/PORTABLE.md) and, for CloudShell, [CLOUDSHELL.md](CLOUDSHELL.md). Release history is in [CHANGELOG.md](CHANGELOG.md).
 
 MIT licensed.
 

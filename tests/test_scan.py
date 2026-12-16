@@ -14,7 +14,7 @@ from cloudsitrep.runner import run_scan
 from cloudsitrep.session import AwsContext
 
 REGION = "us-east-1"
-# Owner-only file modes (umask 077, chmod 600) exist on Linux and macOS; on Windows the output
+# Owner-only file modes (umask 077, chmod 600) exist on Linux (POSIX); on Windows the output
 # folder's ACL (the user profile) decides, and st_mode only reflects the read-only flag.
 POSIX_MODES = os.name != "nt"
 MW_TASK_PARAMS: dict = {}     # window ID -> TaskInvocationParameters (moto doesn't return them)
