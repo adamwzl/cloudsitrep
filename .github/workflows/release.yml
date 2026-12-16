@@ -35,7 +35,7 @@ jobs:
           pip-audit --no-deps --disable-pip -r dist/requirements-bundled-py39.txt -f json \
             -o dist/vulnerability-report-py39.json || true   # 1.26.x residual risk is documented in SECURITY.md
       - name: Sign (Sigstore keyless)
-        uses: sigstore/gh-action-sigstore-python@f514d46b907ebcd5bedc05145c03b69c1edd8b46  # v3.0.0
+        uses: sigstore/gh-action-sigstore-python@790bc6befb9d733738f18d8f895854b453640ec9  # v3.5.0
         with:
           inputs: dist/cloudsitrep-portable.zip dist/sbom.cdx.json dist/DIGESTS.txt
       - name: Upload release assets
