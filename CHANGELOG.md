@@ -6,6 +6,8 @@ Builds delivered between 0.1.0 and 0.2.0 still reported version 0.1.0; they are 
 
 ## [Unreleased]
 
+## [0.14.0] - 2026-12-16
+
 ### Added
 - **Move old instances to the current generation (GovCloud).** In us-gov-west-1, running previous-generation instances (t2, m3, m4, c3, c4, r3, r4) get an "Upgrade generation" estimate for the same size in the current Nitro family (t3, m5, c5, r5), priced from a bundled on-demand table (Vantage, 2026-12-16). Only moves that save money are listed (t2 to t3 Windows and RHEL can cost more), and an instance Compute Optimizer already covers keeps only its row. The Fix column lists the driver prerequisites (ENA, NVMe) and the stop / change type / start commands.
 
