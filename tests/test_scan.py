@@ -2444,20 +2444,22 @@ def test_new_collectors_parse_aws_responses(monkeypatch):
     t = datetime(2026, 12, 14, 3, tzinfo=timezone.utc)
     seed()
     iid = boto3.client("ec2", region_name=REGION).describe_instances()["Reservations"][0]["Instances"][0]["InstanceId"]
-    monkeypatch.setitem(AWS_FAKES, "ListCommands", {"Commands": [
-        {"CommandId": "c-ok", "Parameters": {"Operation": ["Install"]}},
-        {"CommandId": "c-bad", "Parameters": {"Operation": ["Install"]}}]})
+    monkeypatch.setitem(AWS_FAKES, "ListCommands", lambda p: {"Commands": [
+        {"CommandId": "c-ok", "Parameters": {"Operation": ["Install"]}, "Status": "Success", "ErrorCount": 0,
+         "DeliveryTimedOutCount": 0, "RequestedDateTime": t.replace(day=7)},
+        {"CommandId": "c-bad", "Parameters": {"Operation": ["Install"]}, "Status": "Failed", "ErrorCount": 1,
+         "DeliveryTimedOutCount": 0, "RequestedDateTime": t}]}
+        if p["Filters"][0]["value"] == "AWS-RunPatchBaseline" else {"Commands": []})
     seen_filters = []
 
     def invocations(p):
-        f = {x["key"]: x["value"] for x in p["Filters"]}
-        seen_filters.append(f)
-        every = [{"CommandId": "c-ok", "InstanceId": iid, "Status": "Success", "RequestedDateTime": t.replace(day=7)},
-                 {"CommandId": "c-bad", "InstanceId": iid, "Status": "Failed", "StatusDetails": "Failed",
-                  "RequestedDateTime": t}]
-        if f["DocumentName"] != "AWS-RunPatchBaseline":
-            return {"CommandInvocations": []}
-        return {"CommandInvocations": [i for i in every if i["Status"] == f.get("Status", i["Status"])]}
+        seen_filters.append(p)
+        assert "Filters" not in p and p.get("CommandId")           # direct lookups only, never a history scan
+        every = {"c-ok": [{"CommandId": "c-ok", "InstanceId": iid, "Status": "Success",
+                           "RequestedDateTime": t.replace(day=7)}],
+                 "c-bad": [{"CommandId": "c-bad", "InstanceId": iid, "Status": "Failed", "StatusDetails": "Failed",
+                            "RequestedDateTime": t}]}
+        return {"CommandInvocations": every[p["CommandId"]]}
     monkeypatch.setitem(AWS_FAKES, "ListCommandInvocations", invocations)
     monkeypatch.setitem(AWS_FAKES, "BatchGetAccountStatus", {"accounts": [{"accountId": "123456789012",
         "state": {"status": "ENABLED"}, "resourceState": {"ec2": {"status": "ENABLED"},
@@ -2521,7 +2523,7 @@ def test_new_collectors_parse_aws_responses(monkeypatch):
     R = res.rows
     pr = R["patch_runs"][0]
     assert pr["LastFailureStatus"] == "Failed" and pr["LastFailureOperation"] == "Install" and pr["Failed30d"] == 1
-    assert all("Status" in f for f in seen_filters)          # successes are never read
+    assert [f["CommandId"] for f in seen_filters] == ["c-bad"]     # only the run that had errors is opened
     ins = R["inspector"][0]
     assert (ins["ResourceId"], ins["Critical"], ins["High"], ins["FixAvailable"]) == (iid, 1, 1, 1)
     assert ins["CriticalHighCVEs"] == "CVE-2024-6387"
@@ -2827,3 +2829,38 @@ def test_task_time_limit_stops_a_stuck_task(monkeypatch):
     monkeypatch.setenv("CLOUDSITREP_TASK_MINUTES", "0")
     res = run_scan(AwsContext(), [Collector("stuck_thing", "Stuck", "ops", "ec2", stuck)], [REGION], quiet=True)
     assert res.rows["stuck_thing"] and not res.errors
+
+
+@mock_aws
+def test_patch_runs_cost_a_few_calls_on_a_big_fleet(monkeypatch):
+    """A fleet that scans daily: 60 patch runs in 30 days, 3 with errors. Only those 3 are opened."""
+    from datetime import datetime, timezone
+    from cloudsitrep.collectors import patchops
+    calls = {"ListCommands": 0, "ListCommandInvocations": 0}
+    t = datetime(2026, 12, 15, tzinfo=timezone.utc)
+    cmds = [{"CommandId": f"c-{n:02d}", "Parameters": {"Operation": ["Scan" if n % 7 else "Install"]},
+             "Status": "Failed" if n in (3, 20, 41) else "Success", "ErrorCount": 2 if n in (3, 20, 41) else 0,
+             "DeliveryTimedOutCount": 0, "RequestedDateTime": t.replace(hour=n % 24, day=1 + n // 3)} for n in range(60)]
+
+    def list_commands(p):
+        calls["ListCommands"] += 1
+        return {"Commands": cmds if p["Filters"][0]["value"] == "AWS-RunPatchBaseline" else []}
+
+    def invocations(p):
+        calls["ListCommandInvocations"] += 1
+        return {"CommandInvocations": [{"CommandId": p["CommandId"], "InstanceId": f"i-{k:017x}",
+                                        "Status": "Failed" if k < 2 else "Success",
+                                        "RequestedDateTime": t} for k in range(1500)][:50]}
+    monkeypatch.setitem(AWS_FAKES, "ListCommands", list_commands)
+    monkeypatch.setitem(AWS_FAKES, "ListCommandInvocations", invocations)
+    res = run_scan(AwsContext(), select(["patch_runs"]), [REGION], quiet=True)
+    assert calls == {"ListCommands": 2, "ListCommandInvocations": 3}
+    assert {r["InstanceId"] for r in res.rows["patch_runs"]} == {f"i-{k:017x}" for k in range(2)}
+    assert res.rows["patch_runs"][0]["Failed30d"] == 3
+    # more failing runs than the cap: the newest are read, and the report says so
+    for c in cmds:
+        c.update(Status="Failed", ErrorCount=1)
+    calls.update(ListCommands=0, ListCommandInvocations=0)
+    res = run_scan(AwsContext(), select(["patch_runs"]), [REGION], quiet=True)
+    assert calls["ListCommandInvocations"] == patchops.MAX_FAILED_COMMANDS
+    assert any(e["Code"] == "PatchRunsCapped" and e["Severity"] == "info" for e in res.errors)

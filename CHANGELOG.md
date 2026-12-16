@@ -6,6 +6,9 @@ Builds delivered between 0.1.0 and 0.2.0 still reported version 0.1.0; they are 
 
 ## [Unreleased]
 
+### Fixed
+- **Patch Run Failures no longer takes 18+ minutes on large accounts.** 0.12.1 asked SSM for failed invocations only (`ListCommandInvocations` filtered by status), but SSM applies those filters while paging through the whole Run Command history, so a big fleet still meant hundreds of calls - one pass per status. It now lists the patch runs themselves (`ListCommands`: one record per run, a few dozen a month, each with its own error counts) and opens only the runs that had errors, by command ID (a direct lookup; newest first, at most 25). Run history is never paged through.
+
 ### Added
 - **Resume after a dropped session.** CloudShell ends sessions after 20-30 minutes without keyboard input (10 in GovCloud) and stops the scan with them. Every finished task (one collector in one region) is now saved as it completes, compressed and owner-only, under `<output>/.cloudsitrep-resume/`; running the same scan again (same account, partition, FIPS mode, services and regions) within 12 hours (`CLOUDSITREP_RESUME_HOURS`) skips the finished tasks and only runs the rest. The checkpoint is deleted once the reports are written. `--no-resume` (or `CLOUDSITREP_RESUME=off`) starts over.
 - **Time limit per task**: a task still running after 15 minutes (`CLOUDSITREP_TASK_MINUTES`) is stopped at its next AWS call and listed in Scan Errors (`TaskTimeout`), so one slow or throttled API can't hold up the whole sitrep.

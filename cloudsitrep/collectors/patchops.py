@@ -2,9 +2,9 @@
 
 Patch Coverage shows what is scheduled. These collectors show what happened:
 
-- patch_runs: failed AWS-RunPatchBaseline Run Command invocations of the last 30 days, per instance
-  (only failures are read, so a big fleet costs a few calls), plus State Manager association
-  compliance. Run Command keeps 30 days of history. Patch policies and associations don't create
+- patch_runs: failed AWS-RunPatchBaseline runs of the last 30 days, per instance. Only the runs
+  (commands) that had errors are opened, by command ID, so a big fleet costs a few calls; run
+  history is never paged through. Plus State Manager association compliance. Run Command keeps 30 days of history. Patch policies and associations don't create
   Run Command invocations; their result shows as association compliance.
 - maintenance_window_runs: the last 35 days of executions of every maintenance window.
 - inspector: Amazon Inspector coverage and findings per scanned resource. Inspector finds CVEs from
@@ -24,8 +24,7 @@ WINDOW_DAYS = 35         # a monthly window has run at least once in 35 days
 PATCH_DOCUMENTS = ("AWS-RunPatchBaseline", "AWS-RunPatchBaselineWithHooks")
 FAILED = {"Failed", "TimedOut", "DeliveryTimedOut", "ExecutionTimedOut", "Undeliverable", "InvalidPlatform",
           "Terminated", "Cancelled", "AccessDenied"}
-# Status filter values ListCommandInvocations accepts for failures (TimedOut covers delivery and execution)
-FAILED_FILTERS = ("Failed", "TimedOut", "Undeliverable", "InvalidPlatform", "AccessDenied", "Cancelled", "Terminated")
+MAX_FAILED_COMMANDS = 25   # newest patch runs with errors whose per-instance results are read
 INSPECTOR_FINDINGS_CAP = 5000   # critical/high findings read per region (CVE lists per resource)
 
 
@@ -39,31 +38,43 @@ def patch_runs(ctx):
     """One row per instance with a failed AWS-RunPatchBaseline run in the last 30 days, or with State
     Manager association compliance (patch policies run as associations).
 
-    Only failed invocations are read (ListCommandInvocations filtered by status). A large fleet that
-    scans daily has tens of thousands of successful invocations a month; each instance's last
-    successful operation is already in Patch Manager's compliance data, so the Operations Checks
-    compare the two: a failure newer than the last successful scan or install is the current state."""
+    Cheap on any fleet size: ListCommands returns one record per patch run (a few dozen a month), each
+    with its own error counts, so only the runs that had errors are opened (ListCommandInvocations
+    by CommandId - a direct lookup, newest first, at most MAX_FAILED_COMMANDS). Run Command history is
+    never paged through: filters on ListCommandInvocations are applied while SSM pages through the
+    whole history, which takes many minutes on a large account. Each instance's last successful
+    operation comes from Patch Manager's compliance data; the Operations Checks compare the two."""
     ssm = ctx.client("ssm")
     since = _iso(datetime.now(timezone.utc) - timedelta(days=RUN_DAYS))
-    ops: dict[str, str] = {}
-    inst: dict[str, dict] = {}
+    failing = []
     for doc in PATCH_DOCUMENTS:
-        base = [{"key": "DocumentName", "value": doc}, {"key": "InvokedAfter", "value": since}]
-        for c in paginate(ssm, "list_commands", "Commands", Filters=base):
-            ops[c["CommandId"]] = (c.get("Parameters", {}).get("Operation") or ["?"])[0]
-        for status in FAILED_FILTERS:
-            for inv in paginate(ssm, "list_command_invocations", "CommandInvocations",
-                                Filters=base + [{"key": "Status", "value": status}]):
-                iid = inv.get("InstanceId")
-                if not iid:
-                    continue
-                r = inst.setdefault(iid, {"InstanceId": iid, "InstanceName": inv.get("InstanceName", ""),
-                                          "Failed30d": 0, "_fail": None})
-                r["Failed30d"] += 1
-                when = inv.get("RequestedDateTime")
-                if r["_fail"] is None or (when and when > r["_fail"][0]):
-                    r["_fail"] = (when, inv.get("Status", status), ops.get(inv.get("CommandId"), "?"),
-                                  (inv.get("StatusDetails") or "")[:200], inv.get("CommandId", ""), doc)
+        for c in paginate(ssm, "list_commands", "Commands",
+                          Filters=[{"key": "DocumentName", "value": doc}, {"key": "InvokedAfter", "value": since}]):
+            if c.get("Status") in ("Pending", "InProgress", "Cancelling"):
+                continue
+            if c.get("Status") != "Success" or c.get("ErrorCount") or c.get("DeliveryTimedOutCount"):
+                failing.append((c, doc))
+    failing.sort(key=lambda cd: cd[0].get("RequestedDateTime") or datetime.min.replace(tzinfo=timezone.utc),
+                 reverse=True)
+    if len(failing) > MAX_FAILED_COMMANDS:
+        ctx.note("PatchRunsCapped", f"{len(failing)} patch runs with errors in {RUN_DAYS} days in {ctx.region}; "
+                 f"the newest {MAX_FAILED_COMMANDS} are shown", severity="info")
+    inst: dict[str, dict] = {}
+    for c, doc in failing[:MAX_FAILED_COMMANDS]:
+        op = (c.get("Parameters", {}).get("Operation") or ["?"])[0]
+        invs = ctx.try_call(f"ssm:ListCommandInvocations {c['CommandId']}", lambda: list(paginate(
+            ssm, "list_command_invocations", "CommandInvocations", CommandId=c["CommandId"])), default=[])
+        for inv in invs:
+            if inv.get("Status") not in FAILED or not inv.get("InstanceId"):
+                continue
+            iid = inv["InstanceId"]
+            r = inst.setdefault(iid, {"InstanceId": iid, "InstanceName": inv.get("InstanceName", ""),
+                                      "Failed30d": 0, "_fail": None})
+            r["Failed30d"] += 1
+            when = inv.get("RequestedDateTime") or c.get("RequestedDateTime")
+            if r["_fail"] is None or (when and when > r["_fail"][0]):
+                r["_fail"] = (when, inv.get("Status"), op, (inv.get("StatusDetails") or "")[:200],
+                              c["CommandId"], doc)
 
     assoc = ctx.try_call("ssm:ListResourceComplianceSummaries (Association)", lambda: list(paginate(
         ssm, "list_resource_compliance_summaries", "ResourceComplianceSummaryItems",
