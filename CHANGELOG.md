@@ -6,6 +6,8 @@ Builds delivered between 0.1.0 and 0.2.0 still reported version 0.1.0; they are 
 
 ## [Unreleased]
 
+## [0.13.0] - 2026-12-16
+
 ### Added
 - **Export / drill-down** (`cloudsitrep export`, menu choice 6): only the sheets you pick, filtered, as a small xlsx (a sheet per choice, marked, with header filters) or CSV - for example `export -s ec2_instances --where State=stopped`. Any resource type or report sheet (Operations Checks, Fix First, Patch Compliance, Missing Patches, SSM Not Managed, End of Support, savings...). Filters `COLUMN=A,B`, `!=`, `~` (contains) and `SHEET.COLUMN=`; a column no chosen sheet has is an error. Data comes from the last scan (each scan now saves its sheets, owner-only, under `<output>/.cloudsitrep-data`, newest 10; `CLOUDSITREP_SNAPSHOTS`) or `--scan` scans only what the sheets need. The menu lists sheets with row counts and offers each sheet's short-list columns (State, Region, Severity...) with value counts, then shows the same export as a command line. `export --list` shows every sheet.
 - **`tools/from-git.sh`**: build the portable bundle straight from a git checkout (any branch) and unpack it ready to run - for AWS CloudShell users who get CloudSitrep with `git clone` / `git pull` rather than by uploading the release zip. Same build as a release (pinned packages, SBOM, SHA256SUMS), local and unsigned. See CLOUDSHELL.md, *Get it with git instead*.
