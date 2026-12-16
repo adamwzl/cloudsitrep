@@ -1,0 +1,153 @@
+"""The workbook's sections (tab groups and colours), the one-line sheet notes, and which collector rows count as resources."""
+from __future__ import annotations
+
+
+
+
+# Workbook sections: tabs are ordered and coloured by section so related sheets sit together.
+# (name, tab colour, report sheets that lead the section, collector keys in reading order)
+SECTIONS = [
+    ("Overview", "1F3864", ["Briefing", "Summary", "Fix First", "Operations Checks", "Fix Commands", "Changes"], []),
+    ("Systems Manager", "00A3A3", [], ["ssm_managed_nodes", "__SSM Not Managed"]),
+    ("Patching", "7030A0", ["Patch Dashboard"],
+     ["patch_compliance", "__Missing Patches", "__Patch Coverage", "patch_runs", "maintenance_window_runs",
+      "inspector", "patch_details", "patch_baselines", "patch_schedules", "image_age"]),
+    ("Lifecycle", "C00000", [], ["__End of Support", "rds_engine_lifecycle", "eks_versions"]),
+    ("Cost", "806000", ["Cost Dashboard", "Savings Recommendations", "Delete Candidates"],
+     ["cost_by_service", "cost_forecast", "cost_optimization_hub", "compute_optimizer", "reservations",
+      "savings_plans"]),
+    ("Compute", "2E75B6", ["OS Summary", "Software Summary"],
+     ["ec2_instances", "ec2_health", "software_inventory", "autoscaling_groups", "beanstalk_environments",
+      "lambda_functions", "ecs_clusters", "ecr_repositories", "eks_clusters"]),
+    ("Network", "00B0F0", [],
+     ["vpcs", "subnets", "security_group_rules", "load_balancers", "nat_gateways", "vpc_endpoints",
+      "transit_gateways", "vpn_connections", "direct_connect", "elastic_ips", "network_interfaces",
+      "route53_zones", "cloudfront_distributions", "api_gateways", "acm_certificates"]),
+    ("Storage & backup", "548235", [],
+     ["ebs_volumes", "ebs_snapshots", "s3_buckets", "efs_filesystems", "backup_plans", "backup_protected_resources"]),
+    ("Databases & messaging", "C55A11", [],
+     ["rds_instances", "rds_clusters", "pending_maintenance", "dynamodb_tables", "elasticache_clusters",
+      "opensearch_domains", "sqs_queues", "sns_topics"]),
+    ("Identity & secrets", "BF8F00", [],
+     ["iam_users", "iam_roles", "iam_policies", "iam_account_settings", "secrets", "kms_keys"]),
+    ("Monitoring", "7F7F7F", [], ["account_monitoring", "cloudwatch_alarms", "log_groups", "service_quotas"]),
+]
+
+
+SECTION_NOTES = {
+    "Overview": "Start here: the bottom line, key figures, what needs doing and what changed.",
+    "Systems Manager": "Which servers SSM manages and which it doesn't (and why). Patch Manager only sees managed servers.",
+    "Patching": "Patch Manager status: who is compliant, what is missing, how patching is set up, whether it "
+                "ran, and what Amazon Inspector finds.",
+    "Lifecycle": "Everything past or near end of support: operating systems, runtimes, engines and platforms.",
+    "Cost": "What the account costs, what to right-size or delete, and next month if every recommendation is done.",
+    "Compute": "What is running: instances, operating systems, installed software, containers and functions.",
+    "Network": "How it is connected and exposed: VPCs, firewall rules, load balancers, DNS and certificates.",
+    "Storage & backup": "Where data lives and whether it is backed up.",
+    "Databases & messaging": "Databases, caches, search domains, queues and topics.",
+    "Identity & secrets": "Who and what can sign in or act: users, roles, policies, secrets (metadata only).",
+    "Monitoring": "Is anyone watching: CloudTrail, Config, GuardDuty, Inspector, alarms, logs and quota headroom.",
+    "Other": "Sheets that don't belong to a section above.",
+}
+# One line per sheet for the Briefing's workbook guide (collector key, or report sheet name)
+SHEET_NOTES = {
+    "Briefing": "One-page sitrep: bottom line, key figures against the last run, top actions, this guide.",
+    "Summary": "Run details and resource counts per service, region and account.",
+    "Fix First": "Instances to fix first, ranked: exploited CVEs x internet exposure x patch age, with why.",
+    "Fix Commands": "Ready-to-run AWS CLI fixes per check, batched per account and region (never run by CloudSitrep).",
+    "Operations Checks": "Every finding: severity, resource, suggested action, due date, fix command and finding ID.",
+    "Changes": "What changed since the last sitrep: new and resolved findings, patch status changes.",
+    "ssm_managed_nodes": "Servers registered with SSM, problems first: health, last check-in, agent version.",
+    "SSM Not Managed": "EC2 instances SSM doesn't know about, with the likely cause and the fix.",
+    "Patch Dashboard": "Fleet patch picture: compliance %, known-exploited and overdue patches, by OS.",
+    "patch_compliance": "Patch status per instance: missing, failed, reboot pending, last scan.",
+    "Missing Patches": "Every missing patch, known-exploited (CISA KEV) first, with days missing.",
+    "patch_details": "Each instance's patches, grouped per instance (+/- to expand).",
+    "patch_baselines": "Patch baselines in use: approval rules, default per OS, patch groups.",
+    "patch_schedules": "When patching runs: maintenance windows and State Manager associations.",
+    "patch_runs": "Did patching run: failed AWS-RunPatchBaseline runs per instance (30 days) and association status.",
+    "maintenance_window_runs": "Each maintenance window's runs in the last 35 days: last result and last success.",
+    "inspector": "Amazon Inspector per instance, function and repository: scan status, critical/high CVEs.",
+    "End of Support": "Everything past, in paid extended, or within 180 days of end of support - worst first.",
+    "rds_engine_lifecycle": "RDS and Aurora major versions: end of standard and Extended Support (from AWS).",
+    "eks_versions": "Kubernetes versions on EKS: end of standard and extended support (from AWS).",
+    "ec2_health": "Running instances: status checks and scheduled events (retirement, reboots).",
+    "beanstalk_environments": "Elastic Beanstalk: health, platform branch lifecycle, managed platform updates.",
+    "vpn_connections": "Site-to-Site VPN connections and how many tunnels are up.",
+    "direct_connect": "Direct Connect connections and virtual interfaces, and their state.",
+    "network_interfaces": "Every network interface (ENI): what it is attached to, security groups.",
+    "pending_maintenance": "RDS pending maintenance and ElastiCache service updates not yet applied.",
+    "kms_keys": "Customer-managed KMS keys: state, aliases, scheduled deletion.",
+    "account_monitoring": "Per region: CloudTrail logging, Config recording, GuardDuty and Inspector status.",
+    "log_groups": "CloudWatch log groups: retention and stored size.",
+    "service_quotas": "EC2/VPC quotas: limit, peak usage (CloudWatch) or count, and % used.",
+    "reservations": "Active EC2 and RDS Reserved Instances and when they end.",
+    "savings_plans": "Active Savings Plans and when they end.",
+    "image_age": "Patching at the source: age and deprecation of the AMI behind each Auto Scaling group and template.",
+    "Patch Coverage": "Per instance: which schedule patches it, next scan and install, reboot - and gaps.",
+    "Cost Dashboard": "Last month, this month so far, AWS's forecast, savings found, next month if all are done.",
+    "Savings Recommendations": "Every way to cut cost, one per resource, biggest first: AWS's estimates, then CloudSitrep's.",
+    "Delete Candidates": "What to delete or release, with the saving and the command (snapshot first where it matters).",
+    "cost_by_service": "Cost per AWS service: last full month and this month so far.",
+    "cost_forecast": "AWS's cost forecast for the rest of this month and next month (80% range).",
+    "cost_optimization_hub": "Cost Optimization Hub's recommendations exactly as AWS reports them.",
+    "compute_optimizer": "Compute Optimizer's right-sizing and idle findings exactly as AWS reports them.",
+    "OS Summary": "Instance count per operating system and version.",
+    "Software Summary": "Installed software across the fleet, with instance counts.",
+    "ec2_instances": "Every EC2 instance: state, type, OS, IPs, profile, tags.",
+    "software_inventory": "Software installed on each instance, grouped per instance (+/- to expand).",
+    "autoscaling_groups": "Auto Scaling groups: size, launch template, health checks.",
+    "lambda_functions": "Lambda functions: runtime (and deprecated runtimes), memory, last change.",
+    "ecs_clusters": "ECS clusters, services and tasks.",
+    "ecr_repositories": "Container image repositories: scanning and tag immutability.",
+    "eks_clusters": "EKS clusters: Kubernetes version and endpoint access.",
+    "vpcs": "VPCs and their CIDR ranges.",
+    "subnets": "Subnets: zone, CIDR, free IP addresses, public IP on launch.",
+    "security_group_rules": "Every security group rule, one per line: who can reach what.",
+    "load_balancers": "Load balancers: type, scheme, listeners.",
+    "nat_gateways": "NAT gateways and their public IPs.",
+    "vpc_endpoints": "VPC endpoints (private paths to AWS services).",
+    "transit_gateways": "Transit gateways and attachments.",
+    "elastic_ips": "Elastic IPs and what they are attached to (unattached ones cost money).",
+    "route53_zones": "Route 53 hosted zones.",
+    "cloudfront_distributions": "CloudFront distributions.",
+    "api_gateways": "API Gateway REST and HTTP APIs.",
+    "acm_certificates": "Certificates and when they expire.",
+    "ebs_volumes": "EBS volumes: size, type, encryption, attached or not.",
+    "ebs_snapshots": "Snapshots this account owns, with age.",
+    "s3_buckets": "S3 buckets: region, encryption, public access block, versioning.",
+    "efs_filesystems": "EFS file systems.",
+    "backup_plans": "AWS Backup plans and rules.",
+    "backup_protected_resources": "Resources AWS Backup protects, with the last backup time.",
+    "rds_instances": "RDS DB instances: engine version, Multi-AZ, backups, encryption.",
+    "rds_clusters": "Aurora / RDS clusters.",
+    "dynamodb_tables": "DynamoDB tables.",
+    "elasticache_clusters": "ElastiCache clusters.",
+    "opensearch_domains": "OpenSearch domains: version, encryption, access.",
+    "sqs_queues": "SQS queues.",
+    "sns_topics": "SNS topics.",
+    "iam_users": "IAM users: console access, MFA, key age, last used.",
+    "iam_roles": "IAM roles and when they were last used.",
+    "iam_policies": "Customer-managed IAM policies.",
+    "iam_account_settings": "Password policy and account-level IAM settings.",
+    "secrets": "Secrets Manager secrets (names and rotation only, never values).",
+    "cloudwatch_alarms": "CloudWatch alarms and their current state.",
+}
+
+
+SECTION_OF = {k: name for name, _, _, keys in SECTIONS for k in keys}
+LIFECYCLE_SOURCES = ("ec2_instances", "lambda_functions", "rds_engine_lifecycle", "eks_versions",
+                     "beanstalk_environments", "elasticache_clusters", "opensearch_domains")
+
+
+def _has_lifecycle(res) -> bool:
+    return any(k in res.rows for k in LIFECYCLE_SOURCES)
+_KEY_ORDER = [k for _, _, _, keys in SECTIONS for k in keys if not k.startswith("__")]
+
+
+def section_of(key: str) -> str:
+    return SECTION_OF.get(key, "Other")
+
+
+NOT_RESOURCES = ("software_inventory", "patch_compliance", "patch_details", "ssm_managed_nodes", "cost_by_service",
+                 "cost_forecast", "cost_optimization_hub", "compute_optimizer")  # rows about instances

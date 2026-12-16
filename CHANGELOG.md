@@ -13,6 +13,7 @@ Builds delivered between 0.1.0 and 0.2.0 still reported version 0.1.0; they are 
 
 ### Changed
 - README, *Adding a resource type*: a short scope rule - a new collector must produce a finding or a decision someone has to act on.
+- `output.py` (1,930 lines) is split by sheet family so each part can be read on its own: `summarysheets.py` (Summary, Briefing, Changes, provenance), `patchsheets.py` (Patch Dashboard, Missing Patches, Patch Coverage, End of Support, SSM Not Managed, Fix First), `costsheets.py`, `fixsheets.py` (Operations Checks, Fix Commands), `navigation.py` (workbook guide, navigation bar), `datafiles.py` (CSV, JSON), `sections.py` and `xlsxutil.py` (shared sheet helpers). `output.py` stays the entry point (`write_all`, `write_xlsx`) and still exports the names other modules import. No change to the reports: the xlsx, HTML, CSV and JSON from the test scans are identical before and after.
 
 ## [0.13.0] - 2026-12-16
 
