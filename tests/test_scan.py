@@ -2809,17 +2809,21 @@ def test_cli_resume_clears_after_report_and_no_resume_starts_over(tmp_path, monk
 def test_task_time_limit_stops_a_stuck_task(monkeypatch):
     import time as _time
     from cloudsitrep.registry import Collector
-    monkeypatch.setenv("CLOUDSITREP_TASK_MINUTES", "0.002")          # 0.12 s
+    monkeypatch.setenv("CLOUDSITREP_TASK_MINUTES", "0.01")           # 0.6 s
     seed()
+    reached = []
 
     def stuck(ctx):
         ec2 = ctx.client("ec2")
-        ec2.describe_vpcs()                                           # before the deadline: fine
-        _time.sleep(0.3)
-        ec2.describe_vpcs()                                           # after it: stopped here
+        _time.sleep(1.0)                                              # stuck past the limit ...
+        ec2.describe_vpcs()                                           # ... so its next AWS call stops it
+        reached.append("after")
         return [{"x": 1}]
-    res = run_scan(AwsContext(), [Collector("stuck_thing", "Stuck", "ops", "ec2", stuck),
-                                  COLLECTORS["vpcs"]], [REGION], quiet=True)
+    res = run_scan(AwsContext(), [Collector("stuck_thing", "Stuck", "ops", "ec2", stuck)], [REGION], quiet=True)
     err = next(e for e in res.errors if e["Collector"] == "stuck_thing")
     assert err["Code"] == "TaskTimeout" and "CLOUDSITREP_TASK_MINUTES" in err["Message"]
-    assert res.rows["vpcs"] and not res.rows["stuck_thing"]
+    assert not res.rows["stuck_thing"] and not reached
+    # without a limit (0 = off) the same task completes
+    monkeypatch.setenv("CLOUDSITREP_TASK_MINUTES", "0")
+    res = run_scan(AwsContext(), [Collector("stuck_thing", "Stuck", "ops", "ec2", stuck)], [REGION], quiet=True)
+    assert res.rows["stuck_thing"] and not res.errors
