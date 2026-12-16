@@ -41,6 +41,7 @@ else
   chmod +x "$BUILD/x/cloudsitrep/run.sh"
 fi
 rm -rf "$DEST"
+mkdir -p "$(dirname "$DEST")"
 mv "$BUILD/x/cloudsitrep" "$DEST"
 "$DEST/run.sh" verify | tail -1
 echo
