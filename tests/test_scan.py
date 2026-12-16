@@ -13,6 +13,9 @@ from cloudsitrep.runner import run_scan
 from cloudsitrep.session import AwsContext
 
 REGION = "us-east-1"
+# Owner-only file modes (umask 077, chmod 600) exist on Linux and macOS; on Windows the output
+# folder's ACL (the user profile) decides, and st_mode only reflects the read-only flag.
+POSIX_MODES = os.name != "nt"
 MW_TASK_PARAMS: dict = {}     # window ID -> TaskInvocationParameters (moto doesn't return them)
 
 
@@ -423,7 +426,8 @@ def test_audit_log(tmp_path):
     append_audit_record(log, aws, res, outs, "TestSystem")
     append_audit_record(log, aws, res, outs, "TestSystem")
     lines = [json.loads(x) for x in log.read_text().splitlines()]
-    assert len(lines) == 2 and oct(log.stat().st_mode)[-3:] == "600"
+    assert len(lines) == 2
+    assert POSIX_MODES is False or oct(log.stat().st_mode)[-3:] == "600"
     rec = lines[0]
     assert rec["target"]["account"] == aws.account and rec["operator"]["caller_arn"] == aws.arn
     assert rec["crypto"]["endpoints_contacted"] and len(rec["outputs"]) == 2
@@ -1119,7 +1123,7 @@ def test_history_changes_and_patch_aging(tmp_path):
     text = " ".join(str(c.value) for r in wb["Briefing"].iter_rows() for c in r if c.value)
     assert "First sitrep" in text and "Changes" in wb.sheetnames
     snap = next(hist.glob("aws-123456789012.json"))
-    assert oct(snap.stat().st_mode)[-3:] == "600"
+    assert POSIX_MODES is False or oct(snap.stat().st_mode)[-3:] == "600"
 
     second = _ops_res(day_offset=40, extra_finding=True)
     apply_history(second, hist)
@@ -1481,7 +1485,7 @@ def test_outputs_owner_only_without_zip(tmp_path):
     files = [p for p in tmp_path.rglob("*") if p.is_file()]
     assert files
     for p in files:
-        assert stat.S_IMODE(p.stat().st_mode) & 0o077 == 0, p
+        assert POSIX_MODES is False or stat.S_IMODE(p.stat().st_mode) & 0o077 == 0, p
 
 
 def test_schedule_next_run_expressions():
@@ -2140,5 +2144,8 @@ def test_portable_launcher_files():
         if "launch.py" in line:
             assert not line.startswith((" ", "\t")) and "(" not in line.split("launch.py")[0]
     assert "launch.py" in (root / "run.sh").read_text()
-    from tools import make_bundle
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("make_bundle", root / "tools" / "make_bundle.py")
+    make_bundle = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(make_bundle)
     assert {"launch.py", "run.sh", "run.cmd"} <= set(make_bundle.COPY)
