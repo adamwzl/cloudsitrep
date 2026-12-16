@@ -15,6 +15,7 @@ Builds delivered between 0.1.0 and 0.2.0 still reported version 0.1.0; they are 
 - **Cost labels.** CloudSitrep's own savings estimates use us-east-1 list prices; for resources in any other region the Basis column now says that prices there differ. Cost Explorer figures (Cost Dashboard and the HTML card) are labelled as unblended cost before credits, discounts and refunds, which may not match the invoice (for example when billed through a reseller).
 
 ### Changed
+- CI no longer runs the portable zip on macOS (GitHub's hosted macOS runners were often unavailable). It is still run on Linux (with networking off) and Windows on every push; `run.sh` on macOS is untested.
 - README, *Adding a resource type*: a short scope rule - a new collector must produce a finding or a decision someone has to act on.
 - `output.py` (1,930 lines) is split by sheet family so each part can be read on its own: `summarysheets.py` (Summary, Briefing, Changes, provenance), `patchsheets.py` (Patch Dashboard, Missing Patches, Patch Coverage, End of Support, SSM Not Managed, Fix First), `costsheets.py`, `fixsheets.py` (Operations Checks, Fix Commands), `navigation.py` (workbook guide, navigation bar), `datafiles.py` (CSV, JSON), `sections.py` and `xlsxutil.py` (shared sheet helpers). `output.py` stays the entry point (`write_all`, `write_xlsx`) and still exports the names other modules import. No change to the reports: the xlsx, HTML, CSV and JSON from the test scans are identical before and after.
 
