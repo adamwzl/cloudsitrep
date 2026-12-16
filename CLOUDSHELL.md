@@ -11,6 +11,24 @@ It works in both commercial and **GovCloud** CloudShell, and needs nothing insta
    unzip -o cloudsitrep-portable.zip && cd cloudsitrep
    ```
 
+## 1 (or). Get it with git instead
+
+If you get CloudSitrep onto CloudShell with git rather than by uploading the release zip, build the
+bundle from the checkout. It is built exactly as a release is (pinned packages, SBOM, `SHA256SUMS`),
+just locally and unsigned:
+
+```
+git clone https://github.com/adamwzl/cloudsitrep ~/cloudsitrep-src      # first time
+cd ~/cloudsitrep-src && git pull                                        # after that
+./tools/from-git.sh                                                     # builds and unpacks into ~/cloudsitrep
+cd ~/cloudsitrep && ./run.sh menu
+```
+
+To try a branch before it's merged: `git fetch && git checkout <branch>`, then `./tools/from-git.sh`
+again. It replaces the previous build in `~/cloudsitrep` (and refuses to touch a folder that isn't one);
+reports and resume data stay in `~/cloudsitrep-output`. For production runs, prefer the signed release
+zip (`curl -fsSLO https://github.com/adamwzl/cloudsitrep/releases/latest/download/cloudsitrep-portable.zip`).
+
 ## 2. Run
 
 ```bash

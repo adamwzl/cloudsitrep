@@ -23,6 +23,10 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09  # v5.1.0
       - run: pip install -e ".[dev]"
       - run: pytest -q
+      - name: Build and run the bundle from the git checkout (tools/from-git.sh, as in CloudShell)
+        run: |
+          ./tools/from-git.sh /tmp/from-git/cloudsitrep
+          CLOUDSITREP_BUNDLED_BOTO3=1 /tmp/from-git/cloudsitrep/run.sh --version
 
   test-windows:
     runs-on: windows-latest
@@ -98,7 +102,7 @@ jobs:
       - name: Static analysis (bandit)
         run: bandit -q -r cloudsitrep launch.py
       - name: Shell lint (shellcheck)
-        run: shellcheck -S style run.sh
+        run: shellcheck -S style run.sh tools/from-git.sh
       - name: Known vulnerabilities in the bundled packages (pip-audit)
         run: |
           python3 tools/make_bundle.py dist

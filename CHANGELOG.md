@@ -4,6 +4,14 @@ All notable changes to CloudSitrep (named CloudCensus before 0.6.0). Dates are U
 
 Builds delivered between 0.1.0 and 0.2.0 still reported version 0.1.0; they are grouped here as 0.1.1.
 
+## [Unreleased]
+
+### Added
+- **`tools/from-git.sh`**: build the portable bundle straight from a git checkout (any branch) and unpack it ready to run - for AWS CloudShell users who get CloudSitrep with `git clone` / `git pull` rather than by uploading the release zip. Same build as a release (pinned packages, SBOM, SHA256SUMS), local and unsigned. See CLOUDSHELL.md, *Get it with git instead*.
+
+### Fixed
+- `tools/make_bundle.py` failed on Python 3.9 (AWS CloudShell's Python): pip refused to unpack the urllib3 2.x wheel bundled for Python 3.10+ hosts. It now unpacks wheels for their target Python whatever Python runs the build. CI builds the bundle on 3.9 and 3.12 with `tools/from-git.sh`.
+
 ## [0.12.3] - 2026-12-16
 
 ### Fixed

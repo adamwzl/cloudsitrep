@@ -80,7 +80,10 @@ def main(out: Path) -> Path:
             pip("download", "-q", "--no-deps", "--only-binary=:all:", "--implementation", "py", "--abi", "none",
                 "--platform", "any", "--python-version", pyver, "-d", str(wheels), *reqs)
             for whl in sorted(wheels.glob("*.whl")):
-                pip("install", "-q", "--no-deps", "--no-index", "--target", str(dest / target), str(whl))
+                # The wheels are for the target Python (pyver), not the one running this build: unpacking
+                # the 3.10+ urllib3 on Python 3.9 (AWS CloudShell) must not be refused.
+                pip("install", "-q", "--no-deps", "--no-index", "--ignore-requires-python",
+                    "--target", str(dest / target), str(whl))
                 with zipfile.ZipFile(whl) as z:
                     meta_name = next(n for n in z.namelist() if n.endswith(".dist-info/METADATA"))
                     meta = Parser().parsestr(z.read(meta_name).decode("utf-8", "replace"))
