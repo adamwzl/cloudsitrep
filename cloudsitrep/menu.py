@@ -523,14 +523,46 @@ def _pick_sheets(keys: list[str], counts: dict[str, int] | None, default: list[s
 
 
 def _choose_filters(view: str, rows: list[dict]):
-    """Offer the columns with few values (State, Region, Severity...) and their real values and counts.
-    Returns None when nothing was asked (no rows, no filterable column), so going back skips the sheet."""
+    """First a quick running/stopped choice for sheets with a run state, then the columns with few values
+    (State, Region, Severity...) and their real counts. Returns None when nothing was asked (no rows, no
+    filterable column), so going back skips the sheet."""
     from . import export as ex
     title = ex.view_title(view)
     if not rows:
         print(f"\n{title}: no rows in this data.")
         return None
-    filters, current, asked = [], rows, False
+    while True:
+        start, current = [], rows
+        split = ex.run_state_split(view, rows)
+        if split:
+            col, groups = split
+            names = {"running": "Running only", "stopped": "Stopped only"}
+            opts = [None] + list(groups)
+            print(f"\n{title}: {len(rows):,} rows")
+            print(f"  {1:>2}. {'All':<15}({len(rows):,})")
+            for i, g in enumerate(groups, 2):
+                print(f"  {i:>2}. {names[g]:<15}({groups[g][0]:,})")
+            while True:
+                raw = _ask(f"Choose 1-{len(opts)}, b = back", "1")
+                if raw.isdigit() and 1 <= int(raw) <= len(opts):
+                    break
+                print(f"  Choose 1 to {len(opts)}.")
+            if opts[int(raw) - 1]:
+                start = [ex.Filter(view, col, "=", groups[opts[int(raw) - 1]][1])]
+                current = ex.apply_filters(rows, start)
+        try:
+            got = _filter_loop(view, rows, start, current)
+        except _Back:
+            if split:
+                continue                            # back to the running/stopped question
+            raise
+        return got if (got is not None or split) else None
+
+
+def _filter_loop(view: str, rows: list[dict], filters: list, current: list[dict]):
+    from . import export as ex
+    title = ex.view_title(view)
+    filters, asked = list(filters), False
     while True:
         cands = ex.filter_columns(current)
         print(f"\n{title}: {len(current):,} of {len(rows):,} rows. Filter by:")
@@ -564,7 +596,7 @@ def _choose_filters(view: str, rows: list[dict]):
         if not current:
             print("  Nothing left: the sheet will say no rows match.")
             break
-    return filters if asked else None
+    return filters if (asked or filters) else None
 
 
 def _export_formats(last: dict) -> list[str]:

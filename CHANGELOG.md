@@ -6,6 +6,10 @@ Builds delivered between 0.1.0 and 0.2.0 still reported version 0.1.0; they are 
 
 ## [Unreleased]
 
+### Added
+- **Running or stopped in Export / drill-down.** Sheets with a run state (EC2 Instances, EC2 Health and Events, RDS DB Instances, RDS / Aurora Clusters, SSM Managed, SSM Not Managed, Patch Compliance, Patch Coverage) first ask `All / Running only / Stopped only` with counts, before the usual filter list (`b` there returns to this question). The choice is a normal filter, so the printed command line shows it as `--where`.
+- `cloudsitrep export --state running|stopped` does the same on every chosen sheet that has a run state.
+
 ## [0.15.0] - 2026-12-16
 
 ### Added

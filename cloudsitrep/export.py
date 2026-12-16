@@ -52,6 +52,15 @@ PREFERRED = ("State", "Status", "Severity", "PatchStatus", "Compliance", "Compli
              "Type", "Category", "Check", "Managed", "ResourceType", "Runtime", "Classification")
 MAX_FILTER_VALUES = 30
 
+# Sheets of things that can be started and stopped, and the column that holds the run state. Anything
+# else (EBS in-use/available, key Active/Inactive, health statuses) is deliberately not here.
+RUN_STATE_COLUMNS = {"ec2_instances": "State", "ec2_health": "State", "rds_instances": "Status",
+                     "rds_clusters": "Status", "ssm_managed_nodes": "State", "ssm_not_managed": "State",
+                     "patch_compliance": "State", "patch_coverage": "State"}
+# shutting-down / terminated (and any in-between RDS status) are in neither group; they show under All
+RUN_STATE = {"running": ("running", "pending", "starting", "available", "rebooting"),
+             "stopped": ("stopped", "stopping")}
+
 
 class ExportError(Exception):
     """A user-facing problem (unknown sheet or column, no saved data): exit code 2."""
@@ -433,6 +442,26 @@ def filter_columns(rows: list[dict], limit: int = 12) -> list[tuple[str, list[tu
         if len(out) >= limit:
             break
     return out
+
+
+def run_state_split(view: str, rows: list[dict]):
+    """(column, {"running": (n, values), "stopped": (n, values)}) for a sheet with a run state, listing only
+    the groups that have rows and the values as the data spells them; None if the sheet has none."""
+    col = _match_col(rows, RUN_STATE_COLUMNS[view]) if view in RUN_STATE_COLUMNS else None
+    if col is None:
+        return None
+    groups = {}
+    for name, names in RUN_STATE.items():
+        have = {str(_cell(r.get(col))): _text(r.get(col)) for r in rows if _text(r.get(col)) in names}
+        n = sum(1 for r in rows if _text(r.get(col)) in names)
+        if n:
+            groups[name] = (n, sorted(have))
+    return (col, groups) if groups else None
+
+
+def state_filter(view: str, which: str) -> Filter:
+    """The --state running|stopped filter for one sheet (values are matched ignoring case)."""
+    return Filter(view, RUN_STATE_COLUMNS[view], "=", list(RUN_STATE[which]))
 
 
 def select_columns(rows: list[dict], wanted: list[str]) -> list[str]:

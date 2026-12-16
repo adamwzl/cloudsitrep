@@ -3134,12 +3134,13 @@ def _sheet_no(key):
 
 
 def test_menu_export_drills_down_from_saved_data(tmp_path, monkeypatch, capsys, menu_env):
-    """6 = export; 1 = last scan's data; sheet 1; filter column 1 (State), value 2 (stopped), keep; xlsx."""
+    """6 = export; 1 = last scan's data; sheet 1; filter column 1 (State), value 2 (stopped), keep; xlsx.
+    (The running/stopped question is answered All here; the generic filter list does the work.)"""
     from cloudsitrep.cli import save_export_data
     res = _synthetic({"ec2_instances": [{"InstanceId": f"i-{n}", "Name": n, "State": st}
                                         for n, st in (("a", "running"), ("b", "running"), ("c", "stopped"))]})
     save_export_data(res, menu_env, "Prod", quiet=True)
-    answers = iter(["6", "1", _sheet_no("ec2_instances"), "1", "2", "", ""])
+    answers = iter(["6", "1", _sheet_no("ec2_instances"), "1", "1", "2", "", ""])
     monkeypatch.setattr("builtins.input", lambda *_: next(answers))
     assert main(["menu"]) == 0
     printed = capsys.readouterr().out
@@ -3148,6 +3149,63 @@ def test_menu_export_drills_down_from_saved_data(tmp_path, monkeypatch, capsys, 
     assert [r["Name"] for r in _export_rows(path)[1]] == ["c"]
     from cloudsitrep.menu import load_settings
     assert load_settings()["export_views"] == ["ec2_instances"]
+
+
+def _run_state_menu(monkeypatch, menu_env, sheet, rows, answers):
+    from cloudsitrep.cli import save_export_data
+    save_export_data(_synthetic({sheet: rows}), menu_env, "Prod", quiet=True)
+    it = iter(["6", "1", _sheet_no(sheet)] + answers)
+    monkeypatch.setattr("builtins.input", lambda *_: next(it))
+    return main(["menu"])
+
+
+def test_menu_export_running_stopped_question(monkeypatch, capsys, menu_env):
+    rows = [{"InstanceId": f"i-{n}", "Name": n, "State": st, "Region": "us-east-1"}
+            for n, st in (("a", "running"), ("b", "running"), ("c", "stopped"), ("d", "terminated"))]
+    assert _run_state_menu(monkeypatch, menu_env, "ec2_instances", rows, ["3", "", ""]) == 0
+    printed = capsys.readouterr().out
+    assert "Stopped only" in printed and "Running only   (2)" in printed and "All            (4)" in printed
+    assert "--where ec2_instances.State=stopped" in printed
+    assert [r["Name"] for r in _export_rows(Path(printed.strip().splitlines()[-1]))[1]] == ["c"]
+
+
+def test_menu_export_rds_available_is_running(monkeypatch, capsys, menu_env):
+    rows = [{"DBInstanceIdentifier": "db1", "Status": "available"}, {"DBInstanceIdentifier": "db2", "Status": "stopped"}]
+    assert _run_state_menu(monkeypatch, menu_env, "rds_instances", rows, ["2", "", ""]) == 0
+    printed = capsys.readouterr().out
+    assert "--where rds_instances.Status=available" in printed
+    ws = load_workbook(Path(printed.strip().splitlines()[-1]))["RDS DB Instances"]
+    assert "db1" in [c.value for r in ws.iter_rows() for c in r] and "db2" not in [c.value for r in ws.iter_rows() for c in r]
+
+
+def test_menu_export_no_run_state_not_asked(monkeypatch, capsys, menu_env):
+    rows = [{"Name": "a", "Region": "us-east-1"}, {"Name": "b", "Region": "us-west-2"}]
+    assert _run_state_menu(monkeypatch, menu_env, "s3_buckets", rows, ["", ""]) == 0
+    assert "Running only" not in capsys.readouterr().out
+
+
+def test_menu_export_back_from_filter_list_returns_to_run_state(monkeypatch, capsys, menu_env):
+    rows = [{"InstanceId": "i-1", "State": "running", "Region": "a"}, {"InstanceId": "i-2", "State": "stopped",
+                                                                      "Region": "b"}]
+    # stopped only, b at the filter list, then All, done, format
+    assert _run_state_menu(monkeypatch, menu_env, "ec2_instances", rows, ["3", "b", "1", "", ""]) == 0
+    out = capsys.readouterr().out
+    assert out.count("Running only") == 2 and "--where" not in out
+
+
+def test_cli_export_state(tmp_path, capsys):
+    from cloudsitrep.cli import save_export_data
+    out = tmp_path / "out"
+    res = _synthetic({"ec2_instances": [{"InstanceId": "i-1", "Name": "a", "State": "running"},
+                                        {"InstanceId": "i-2", "Name": "b", "State": "stopped"}],
+                      "s3_buckets": [{"Name": "x"}]})
+    save_export_data(res, out, "Prod", quiet=True)
+    capsys.readouterr()
+    assert main(["export", "-s", "ec2_instances", "--state", "stopped", "-o", str(out), "-q"]) == 0
+    assert [r["Name"] for r in _export_rows(Path(capsys.readouterr().out.strip().splitlines()[-1]))[1]] == ["b"]
+    assert main(["export", "-s", "s3_buckets", "--state", "stopped", "-o", str(out), "-q"]) == 2
+    err = capsys.readouterr().err
+    assert "--state" in err and "ec2_instances" in err
 
 
 def test_menu_export_scan_now(tmp_path, monkeypatch, menu_env):

@@ -130,6 +130,9 @@ def build_parser() -> argparse.ArgumentParser:
     ex.add_argument("--where", action="append", default=[], metavar="COLUMN=VALUE",
                     help="keep rows where COLUMN is VALUE (comma = any of). Also COLUMN!=VALUE, COLUMN~TEXT "
                          "(contains) and SHEET.COLUMN=VALUE for one sheet only. Repeat to combine (AND)")
+    ex.add_argument("--state", choices=["running", "stopped"], default=None,
+                    help="only running or only stopped rows, on every chosen sheet that has a run state "
+                         "(EC2 instances, RDS instances and clusters, ...)")
     ex.add_argument("--columns", type=_csv_list, default=[], help="only these columns, in this order")
     ex.add_argument("--from", dest="source", default=None, metavar="FILE",
                     help="saved scan data to export from (default: the newest saved scan that has the sheets)")
@@ -218,6 +221,12 @@ def cmd_export(args) -> int:
     try:
         views = ex.resolve_views(args.services)
         filters = [ex.parse_where(w) for w in args.where]
+        if args.state:
+            have = [v for v in views if v in ex.RUN_STATE_COLUMNS]
+            if not have:
+                raise ex.ExportError("--state: none of the chosen sheets has a running/stopped state. Sheets that "
+                                     "do: " + ", ".join(ex.RUN_STATE_COLUMNS))
+            filters += [ex.state_filter(v, args.state) for v in have]
         bad = [f for f in args.format if f not in ("xlsx", "csv")]
         if bad:
             raise ex.ExportError(f"export formats are xlsx and csv (got {', '.join(bad)})")
