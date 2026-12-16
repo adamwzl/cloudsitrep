@@ -352,7 +352,7 @@ def run_more(res, check, add, R, instances) -> None:
                 add(cr2, "Low", "Region", reg, "", reg, f"Config recorder: {m.get('ConfigLastStatus')}",
                     "Turn on AWS Config recording (it is the change history you will want after an incident).",
                     acct=acct_of(m))
-        if m.get("GuardDuty"):
+        if m.get("GuardDuty") and m["GuardDuty"] != "Not offered in this region":
             cr3.checked += 1
             if m["GuardDuty"] != "ENABLED":
                 add(cr3, "Medium", "Region", reg, "", reg, f"GuardDuty: {m['GuardDuty']}",

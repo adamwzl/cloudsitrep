@@ -85,8 +85,11 @@ usual places: an instance role, `aws configure`, `aws sso login` (where IAM Iden
 `--profile`, or environment variables.
 
 **Regions and services with no route don't stall the scan.** Before the first call to each AWS host,
-CloudSitrep tries one connection to it (5 seconds at most, `CLOUDSITREP_PROBE_TIMEOUT`); calls to a host
-with no route fail at once instead of retrying. A region where nothing is reachable is listed separately
+CloudSitrep tries one connection to it (5 seconds at most, `CLOUDSITREP_PROBE_TIMEOUT`; at most 8 at once,
+`CLOUDSITREP_PROBE_PARALLEL`); calls to a host with no route fail at once instead of retrying. Only a definite
+answer counts as no route - the name doesn't exist, or the connection times out, is refused or is unreachable.
+A DNS resolver that keeps answering "try again" (busy or throttled) is retried and then left to the SDK, never
+reported as no route. A region where nothing is reachable is listed separately
 ("no network route, not scanned") and doesn't make the run Partial, like a region denied by an SCP. A single
 unreachable service in a region that is otherwise reachable is a real gap: the run is Partial and Scan
 Errors names the VPC endpoint to create. `CLOUDSITREP_PROBE=off` turns the connection test off.

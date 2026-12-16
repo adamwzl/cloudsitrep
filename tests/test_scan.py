@@ -2025,7 +2025,8 @@ def only_some_routes(monkeypatch):
 
     def connect(host, port):
         tried.append(host)
-        return not any(b in host for b in blocked)
+        ok = not any(b in host for b in blocked)
+        return ok, "" if ok else "connection to port 443 timed out after 5s"
     monkeypatch.setattr(sess._Probe, "_connect", staticmethod(connect))
     return blocked, tried
 
@@ -2548,3 +2549,88 @@ def test_end_of_support_sheet_in_report(tmp_path):
     assert "python3.8" in vals and "Windows Server 2012 R2" in vals
     js = json.loads(next(p for p in paths if p.suffix == ".json").read_text())
     assert "End of Support" in json.dumps(js)
+
+
+def test_probe_rides_out_a_throttled_resolver(monkeypatch):
+    """CloudShell/VPC resolvers throttle bursts of lookups ('Temporary failure in name resolution').
+    That must never become a false 'no network route'; only definite answers do."""
+    import socket
+    import threading
+    import time as _time
+    from cloudsitrep import session as sess
+    monkeypatch.setattr(sess.time, "sleep", lambda s: None)
+    calls = {}
+
+    class Conn:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+    def fake(addr, timeout=None):
+        host = addr[0]
+        calls[host] = calls.get(host, 0) + 1
+        if host.startswith("flaky") and calls[host] < 3:
+            raise socket.gaierror(socket.EAI_AGAIN, "Temporary failure in name resolution")
+        if host.startswith("busy"):
+            raise socket.gaierror(socket.EAI_AGAIN, "Temporary failure in name resolution")
+        if host.startswith("nxdomain"):
+            raise socket.gaierror(socket.EAI_NONAME, "Name or service not known")
+        if host.startswith("blackhole"):
+            raise socket.timeout("timed out")
+        return Conn()
+    monkeypatch.setattr(sess.socket, "create_connection", fake)
+    p = sess._Probe()
+    assert p.reachable("https://flaky.us-east-1.amazonaws.com") is True and calls["flaky.us-east-1.amazonaws.com"] == 3
+    assert p.reachable("https://busy.us-east-1.amazonaws.com") is True        # never settles: let the SDK try
+    assert p.reachable("https://nxdomain.sa-west-1.amazonaws.com") is False
+    assert p.reason("nxdomain.sa-west-1.amazonaws.com") == "DNS name not found"
+    assert p.reachable("https://blackhole.us-east-1.amazonaws.com") is False
+    assert "timed out" in p.reason("blackhole.us-east-1.amazonaws.com")
+    assert calls["nxdomain.sa-west-1.amazonaws.com"] == calls["blackhole.us-east-1.amazonaws.com"] == 1
+
+    # at most CLOUDSITREP_PROBE_PARALLEL tests at once
+    monkeypatch.setenv("CLOUDSITREP_PROBE_PARALLEL", "3")
+    live, peak, lock = [0], [0], threading.Lock()
+
+    def slow(addr, timeout=None):
+        with lock:
+            live[0] += 1
+            peak[0] = max(peak[0], live[0])
+        _time.sleep(0.02)
+        with lock:
+            live[0] -= 1
+        return Conn()
+    monkeypatch.setattr(sess.socket, "create_connection", slow)
+    p = sess._Probe()
+    ts = [threading.Thread(target=p.reachable, args=(f"https://h{n}.us-east-1.amazonaws.com",)) for n in range(20)]
+    [t.start() for t in ts]
+    [t.join() for t in ts]
+    assert peak[0] <= 3
+
+
+@mock_aws
+def test_no_route_message_names_the_reason(only_some_routes):
+    from cloudsitrep.session import NoNetworkRoute
+    blocked, _ = only_some_routes
+    blocked.add("ssm.")
+    with pytest.raises(NoNetworkRoute) as err:
+        AwsContext().client("ssm", REGION).describe_parameters()
+    msg = str(err.value)
+    assert "timed out" in msg and "CLOUDSITREP_PROBE=off" in msg and "com.amazonaws.us-east-1.ssm" in msg
+
+
+@mock_aws
+def test_account_monitoring_skips_services_not_offered(monkeypatch):
+    from cloudsitrep.session import AwsContext as Ctx
+    real = Ctx.service_regions
+    monkeypatch.setattr(Ctx, "service_regions",
+                        lambda self, svc: {"us-west-2"} if svc in ("guardduty", "inspector2") else real(self, svc))
+    res = run_scan(AwsContext(), select(["account_monitoring"]), [REGION], quiet=True)
+    row = res.rows["account_monitoring"][0]
+    assert row["GuardDuty"] == row["Inspector"] == "Not offered in this region"
+    assert not res.errors
+    from cloudsitrep.opschecks import run_ops_checks
+    found, _ = run_ops_checks(res)
+    assert not [f for f in found if f.check.startswith("GuardDuty")]

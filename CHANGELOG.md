@@ -4,6 +4,13 @@ All notable changes to CloudSitrep (named CloudCensus before 0.6.0). Dates are U
 
 Builds delivered between 0.1.0 and 0.2.0 still reported version 0.1.0; they are grouped here as 0.1.1.
 
+## [0.12.1] - 2026-12-16
+
+### Fixed
+- **False "NoNetworkRoute" errors in AWS CloudShell (and anywhere with internet).** The endpoint connection test added in 0.11 looked up hundreds of AWS host names at once at the start of a scan; a busy or throttled DNS resolver (the VPC resolver limits lookups per second) answered some with "temporary failure", and one such answer marked that endpoint unreachable for the whole run. Now at most 8 tests run at once (`CLOUDSITREP_PROBE_PARALLEL`), "temporary failure" lookups are retried with backoff, and a resolver that never settles no longer counts as "no route" - the SDK simply makes the call. Only definite answers mark an endpoint unreachable: the name doesn't exist, or the connection times out, is refused or has no route.
+- The NoNetworkRoute message now says why (for example `DNS name not found` or `connection to port 443 timed out after 5s`) and that `CLOUDSITREP_PROBE=off` skips the test on networks with internet access.
+- Account Monitoring no longer calls GuardDuty, Inspector or Config, and Pending Maintenance no longer calls ElastiCache, in regions where those services don't exist (for example sa-west-1); the sheet shows "Not offered in this region".
+
 ## [0.12.0] - 2026-12-15
 
 ### Added - patching: did it run, and a second opinion

@@ -4,6 +4,7 @@ from __future__ import annotations
 import os
 import socket
 import threading
+import time
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -33,8 +34,8 @@ HOME_REGION = {"aws": "us-east-1", "aws-us-gov": "us-gov-west-1", "aws-cn": "cn-
 class NoNetworkRoute(EndpointConnectionError):
     """No network route to an AWS endpoint (no internet and no VPC endpoint for it)."""
 
-    fmt = ("No network route to {endpoint_url} - no internet access and no VPC endpoint "
-           "({vpce}) for it")
+    fmt = ("No network route to {endpoint_url} ({reason}) - no internet access and no VPC endpoint "
+           "({vpce}) for it. On a network that has internet access, rerun with CLOUDSITREP_PROBE=off")
 
 
 AWS_DOMAINS = (".amazonaws.com", ".amazonaws.com.cn", ".api.aws", ".c2s.ic.gov", ".sc2s.sgov.gov")
@@ -70,13 +71,31 @@ def _proxy_configured() -> bool:
     return any(os.environ.get(v) for v in ("HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"))
 
 
+# DNS answers that mean "try again" (resolver busy or throttled, e.g. the VPC resolver's per-ENI
+# packet limit when hundreds of hosts are looked up at once) - not "no route".
+_DNS_AGAIN = {getattr(socket, "EAI_AGAIN", -3), 11002}          # 11002 = WSATRY_AGAIN on Windows
+_DNS_NONAME = {getattr(socket, "EAI_NONAME", -2), getattr(socket, "EAI_NODATA", -5), 11001, 11004}
+
+
 class _Probe:
-    """One TCP connection per AWS host, remembered for the run."""
+    """One TCP connection test per AWS host, remembered for the run.
+
+    Only a definite answer marks a host unreachable: its DNS name doesn't exist, or the connection
+    times out, is refused or has no route. A DNS lookup that keeps answering "try again" (a busy or
+    throttled resolver) is retried with backoff and, if it never settles, treated as reachable so the
+    SDK makes the call normally - a flaky resolver must never turn into a false "no network route".
+    At most CLOUDSITREP_PROBE_PARALLEL tests (default 8) run at once."""
 
     def __init__(self):
         self._lock = threading.Lock()
         self._hosts: dict[tuple[str, int], threading.Event] = {}
         self._ok: dict[tuple[str, int], bool] = {}
+        self.reasons: dict[str, str] = {}
+        try:
+            parallel = max(1, int(os.environ.get("CLOUDSITREP_PROBE_PARALLEL", "8")))
+        except ValueError:
+            parallel = 8
+        self._slots = threading.BoundedSemaphore(parallel)
 
     @staticmethod
     def enabled() -> bool:
@@ -92,34 +111,61 @@ class _Probe:
             if mine:
                 done = self._hosts[key] = threading.Event()
         if mine:
-            self._ok[key] = self._connect(*key)
+            try:
+                with self._slots:
+                    ok, reason = self._connect(*key)
+            except Exception as exc:  # noqa: BLE001 - never let the test itself break a scan
+                ok, reason = True, f"connection test error ({exc}); not used"
+            self._ok[key] = ok
+            if not ok:
+                self.reasons[key[0]] = reason
             done.set()
         else:
             done.wait()
         return self._ok[key]
 
+    def reason(self, host: str) -> str:
+        return self.reasons.get(host, "")
+
     @staticmethod
-    def _connect(host: str, port: int) -> bool:
+    def _connect(host: str, port: int) -> tuple[bool, str]:
         try:
             timeout = float(os.environ.get("CLOUDSITREP_PROBE_TIMEOUT", "5"))
         except ValueError:
             timeout = 5.0
-        try:
-            with socket.create_connection((host, port), timeout=timeout):
-                return True
-        except OSError:          # DNS failure, refused, unreachable, timed out
-            return False
+        delay = 0.5
+        for attempt in range(5):
+            try:
+                with socket.create_connection((host, port), timeout=timeout):
+                    return True, ""
+            except socket.gaierror as exc:
+                if exc.errno in _DNS_NONAME:
+                    return False, "DNS name not found"
+                if exc.errno in _DNS_AGAIN or exc.errno is None:
+                    if attempt < 4:
+                        time.sleep(delay)
+                        delay *= 2
+                        continue
+                    return True, ""          # resolver never settled: let the SDK try the call itself
+                return False, f"DNS lookup failed ({exc})"
+            except socket.timeout:
+                return False, f"connection to port {port} timed out after {timeout:g}s"
+            except ConnectionRefusedError:
+                return False, f"connection to port {port} refused"
+            except OSError as exc:      # network/host unreachable and the like
+                return False, f"connection failed ({exc.strerror or exc})"
+        return True, ""
 
 
 class _Unreachable:
     """Stands in for a client whose endpoint has no route: every API call raises NoNetworkRoute
     at once (no retries); meta, exceptions and can_paginate still work."""
 
-    def __init__(self, client):
+    def __init__(self, client, reason: str = ""):
         self._client = client
         url = client.meta.endpoint_url
-        self._error = NoNetworkRoute(endpoint_url=url, vpce=vpc_endpoint_name(urlsplit(url).hostname or url,
-                                                                               client.meta.region_name))
+        self._error = NoNetworkRoute(endpoint_url=url, reason=reason or "no route",
+                                     vpce=vpc_endpoint_name(urlsplit(url).hostname or url, client.meta.region_name))
 
     def _fail(self, *_, **__):
         raise self._error
@@ -194,9 +240,10 @@ class AwsContext:
         """The client, or a stand-in that fails at once when its endpoint has no network route."""
         if not _Probe.enabled() or self._probe.reachable(client.meta.endpoint_url):
             return client
+        host = urlsplit(client.meta.endpoint_url).hostname or ""
         with self._lock:
-            self.unreachable.add(urlsplit(client.meta.endpoint_url).hostname or "")
-        return _Unreachable(client)
+            self.unreachable.add(host)
+        return _Unreachable(client, self._probe.reason(host))
 
     def _sts_identity(self, region: str) -> dict:
         try:
@@ -320,3 +367,8 @@ class RegionContext:
 
     def client(self, service: str, region: str | None = None):
         return self.aws.client(service, region or self.region, self.fips)
+
+    def offers(self, service: str, region: str | None = None) -> bool:
+        """True when the SDK's endpoint data lists `service` in the region (or doesn't know)."""
+        known = self.aws.service_regions(service)
+        return not known or (region or self.region) in known

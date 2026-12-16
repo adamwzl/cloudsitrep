@@ -85,8 +85,9 @@ Each scan ends with a banner showing the **full path** of the download and, in C
 CloudSitrep calls nothing but the AWS APIs, so it runs on a network with no internet when the VPC has
 interface endpoints (private DNS on) for the services it reads. `cloudsitrep preflight` (or `./run.sh preflight`,
 `run.cmd preflight`) tests every endpoint the chosen regions and services need and lists the VPC endpoints to
-create, such as `com.amazonaws.us-east-1.ssm`. During a scan, each AWS host gets one quick connection test; a
-host with no route fails at once instead of retrying for minutes, a region with no route at all is listed
+create, such as `com.amazonaws.us-east-1.ssm`. During a scan, each AWS host gets one quick connection test (a busy DNS resolver is retried, never
+taken for "no route"; `CLOUDSITREP_PROBE=off` skips the test); a host with no route fails at once instead of
+retrying for minutes, a region with no route at all is listed
 separately (like a region denied by an SCP), and a single unreachable service is reported with the endpoint
 to create. Custom endpoint URLs (`AWS_ENDPOINT_URL_<SERVICE>`, `endpoint_url` in `~/.aws/config`) and
 `HTTPS_PROXY` are honored. Details: [docs/PORTABLE.md](docs/PORTABLE.md).

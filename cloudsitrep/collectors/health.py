@@ -132,7 +132,7 @@ def pending_maintenance(ctx):
                 "AppliesBy": min(dates) if dates else None, "CurrentApplyDate": a.get("CurrentApplyDate"),
                 "Status": a.get("OptInStatus", "") or "not scheduled", "_arn": arn,
             })
-    ec = ctx.try_call("elasticache:DescribeUpdateActions", lambda: list(paginate(
+    ec = [] if not ctx.offers("elasticache") else ctx.try_call("elasticache:DescribeUpdateActions", lambda: list(paginate(
         ctx.client("elasticache"), "describe_update_actions", "UpdateActions",
         ServiceUpdateStatus=["available"],
         UpdateActionStatus=["not-applied", "waiting-to-start", "scheduling", "scheduled", "stopped"])), default=[])
@@ -227,15 +227,18 @@ def account_monitoring(ctx):
     row.update({"CloudTrailLogging": bool(logging), "Trails": join(logging) or "(none logging)",
                 "MultiRegionTrail": any(t.get("IsMultiRegionTrail") for t in trails)})
 
-    rec = ctx.try_call("config:DescribeConfigurationRecorderStatus", lambda: ctx.client(
-        "config").describe_configuration_recorder_status().get("ConfigurationRecordersStatus", []), default=None)
+    rec = None if not ctx.offers("config") else ctx.try_call(
+        "config:DescribeConfigurationRecorderStatus", lambda: ctx.client(
+            "config").describe_configuration_recorder_status().get("ConfigurationRecordersStatus", []), default=None)
     row.update({"ConfigRecording": None if rec is None else any(r.get("recording") for r in rec),
                 "ConfigLastStatus": "" if rec is None else join(r.get("lastStatus", "") for r in rec) or "(no recorder)"})
 
     gd = ctx.client("guardduty")
-    dets = ctx.try_call("guardduty:ListDetectors", lambda: list(paginate(gd, "list_detectors", "DetectorIds")),
-                        default=None)
-    status, high, medium = ("" if dets is None else "Not enabled"), None, None
+    offered = ctx.offers("guardduty")
+    dets = None if not offered else ctx.try_call(
+        "guardduty:ListDetectors", lambda: list(paginate(gd, "list_detectors", "DetectorIds")), default=None)
+    status, high, medium = ("Not offered in this region" if not offered else "" if dets is None
+                            else "Not enabled"), None, None
     for d in dets or []:
         info = ctx.try_call(f"guardduty:GetDetector {d}", lambda: gd.get_detector(DetectorId=d), default={}) or {}
         status = info.get("Status", "")
@@ -247,9 +250,12 @@ def account_monitoring(ctx):
             high = sum(n for s, n in by.items() if float(s) >= 7)
             medium = sum(n for s, n in by.items() if 4 <= float(s) < 7)
     row.update({"GuardDuty": status, "GuardDutyHighFindings": high, "GuardDutyMediumFindings": medium})
-    ins = ctx.try_call("inspector2:BatchGetAccountStatus", lambda: ctx.client("inspector2").batch_get_account_status(
-        accountIds=[ctx.account]).get("accounts", []), default=None)
-    if ins is None:
+    ins = None if not ctx.offers("inspector2") else ctx.try_call(
+        "inspector2:BatchGetAccountStatus", lambda: ctx.client("inspector2").batch_get_account_status(
+            accountIds=[ctx.account]).get("accounts", []), default=None)
+    if not ctx.offers("inspector2"):
+        row["Inspector"] = "Not offered in this region"
+    elif ins is None:
         row["Inspector"] = ""
     else:
         st = (ins[0].get("state") or {}).get("status", "") if ins else "Not enabled"
