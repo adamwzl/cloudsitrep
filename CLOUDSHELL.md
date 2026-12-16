@@ -57,16 +57,16 @@ Groups for `-s`: `core`, `ssm`, `patching`, `ops`, `iam`, `stack`. Formats for `
 When the run finishes it prints one path, for example:
 
 ```
- Download:   /home/cloudshell-user/cloudsitrep-output/<System name> - AWS Sitrep - Dec 2026.zip
+ Download:   /home/cloudshell-user/cloudsitrep-output/<System name> - AWS Situation Report - Dec 2026.zip
 ```
 
 Go to **Actions -> Download file**, paste that path (it contains spaces; copy everything after "Download:"), and download it. That one zip holds everything:
 
 | Folder | File(s) | Contains |
 |---|---|---|
-| `Report/` | `<name> - AWS Sitrep - <Mon YYYY>.html` | The whole sitrep as one HTML page with dashboards: double-click it after downloading; it opens offline in any browser |
+| `Report/` | `<name> - AWS Situation Report - <Mon YYYY>.html` | The whole sitrep as one HTML page with dashboards: double-click it after downloading; it opens offline in any browser |
 | `Report/` | `... - Fix Commands.txt` and `... Tickets/` | Ready-to-run fix commands (never run by CloudSitrep), and Jira / ServiceNow import files with a how-to for each |
-| `Report/` | `<name> - AWS Sitrep - <Mon YYYY>.xlsx` and `... CSV/` | The report: **Briefing**, Summary, **Operations Checks**, **Patch Dashboard**, **Patch Compliance**, **Missing Patches**, OS and Software summaries, then one sheet per resource type (EC2 with OS and installed software, Patch Details, Patch Baselines, Patch Schedules, Security Group Rules, ...) |
+| `Report/` | `<name> - AWS Situation Report - <Mon YYYY>.xlsx` and `... CSV/` | The report: **Briefing**, Summary, **Operations Checks**, **Patch Dashboard**, **Patch Compliance**, **Missing Patches**, OS and Software summaries, then one sheet per resource type (EC2 with OS and installed software, Patch Details, Patch Baselines, Patch Schedules, Security Group Rules, ...) |
 | `Scan Errors/` | `... - Scan Errors.xlsx` | Only present if something could not be read |
 
 ## Notes

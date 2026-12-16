@@ -99,7 +99,7 @@ def build_parser() -> argparse.ArgumentParser:
                    help="append a JSON audit record of this run to this file")
     s.add_argument("--no-zip", dest="zip", action="store_false", default=True,
                    help="leave the reports as separate files instead of one zip "
-                        "(default: one '<name> - AWS Sitrep - <Mon YYYY>.zip')")
+                        "(default: one '<name> - AWS Situation Report - <Mon YYYY>.zip')")
 
     sub.add_parser("list", help="list collectors and groups")
     pol = sub.add_parser("policy", help="print a least-privilege read-only IAM policy")
@@ -437,7 +437,7 @@ def _do_scan(profile, regions, services, formats, output, account_name="", worke
     if not results:
         print("error: no account could be scanned", file=sys.stderr)
         return 4
-    result = merge_results(results, access_errors)
+    result = merge_results(results, access_errors, arn=aws.arn)
     from .marking import clean_org
     if mark == "CUI" and not designation and clean_org(organization):
         designation = f"Controlled by: {clean_org(organization)}"

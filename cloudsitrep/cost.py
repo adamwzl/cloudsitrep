@@ -3,7 +3,7 @@
 Sources, best first, one recommendation per resource (no double counting):
   1. Cost Optimization Hub   - AWS's consolidated recommendations with estimated monthly savings
   2. Compute Optimizer       - right-sizing / idle (EC2, Auto Scaling, EBS, Lambda)
-  3. CloudSitrep estimates   - things the scan itself found (unattached volumes, idle Elastic IPs,
+  3. Own estimates          - things the scan itself found (unattached volumes, idle Elastic IPs,
                                old snapshots, load balancers with no targets, gp2 -> gp3, stopped
                                instances' storage), priced from a small bundled list-price table;
                                in GovCloud us-gov-west-1, previous-generation (Xen) instances that
@@ -104,12 +104,12 @@ def _estimates(res: ScanResult) -> list[dict]:
             basis=None, effort="Low"):
         # prices.json holds one region's list prices: say so where the resource is somewhere else
         if basis is None:
-            basis = ("CloudSitrep estimate (list price)" if not region or region in (base_region, "global")
-                     else f"CloudSitrep estimate ({base_region} list price; {region} prices differ)")
+            basis = ("Estimate (list price)" if not region or region in (base_region, "global")
+                     else f"Estimate ({base_region} list price; {region} prices differ)")
         out.append({"Action": action, "ResourceType": rtype, "ResourceId": rid, "Name": name or "",
                     "Account": acct or res.account, "Region": region or "", "Current": current,
                     "Recommended": recommended, "MonthlySavings": round(monthly, 2), "Basis": basis,
-                    "Source": "CloudSitrep scan", "Why": why,
+                    "Source": "This scan", "Why": why,
                     "Effort": effort, "Fix": fix})
     for v in vols:
         size, vt = _n(v.get("SizeGiB")), str(v.get("VolumeType") or "gp3")
@@ -221,7 +221,7 @@ def _instance_moves(res: ScanResult, est) -> None:
             f"aws ec2 modify-instance-attribute --instance-id {iid} --instance-type '{{\"Value\": \"{new}\"}}' "
             f"--region {region}\n"
             f"aws ec2 start-instances --instance-ids {iid} --region {region}",
-            basis=f"CloudSitrep estimate ({T['source']}, {T['as_of']}; on-demand)", effort="Medium")
+            basis=f"Estimate ({T['source']}, {T['as_of']}; on-demand)", effort="Medium")
 
 
 def savings_rows(res: ScanResult) -> list[dict]:

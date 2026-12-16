@@ -31,10 +31,10 @@ def os_summary(res: ScanResult) -> list[dict]:
 
 
 def report_title(res: ScanResult, account_name: str = "") -> str:
-    """e.g. "PROD-GOV - AWS Sitrep - Dec 2026" (friendly name omitted if not given)."""
+    """e.g. "PROD-GOV - AWS Situation Report - Dec 2026" (friendly name omitted if not given)."""
     month = res.started.strftime("%b %Y")
     name = account_name.strip()
-    return f"{name} - AWS Sitrep - {month}" if name else f"AWS Sitrep - {month}"
+    return f"{name} - AWS Situation Report - {month}" if name else f"AWS Situation Report - {month}"
 
 
 def _status_text(res: ScanResult) -> str:
@@ -90,12 +90,8 @@ def resumed_text(res: ScanResult) -> str:
 def _provenance(wb, res: ScanResult) -> None:
     """Custom document properties an assessor can check (File > Info > Properties > Custom)."""
     from openpyxl.packaging.custom import StringProperty
-    from . import __version__
-    from .audit import build_manifest_digest
     from .runner import scan_status
-    values = {"CloudSitrep version": __version__,
-              "Build manifest SHA-256": build_manifest_digest() or "(not run from a verified bundle)",
-              "Scan status": scan_status(res),
+    values = {"Scan status": scan_status(res),
               "Scanned by": res.arn,
               "Scan started (UTC)": res.started.strftime("%Y-%m-%d %H:%M:%S"),
               "Marking": res.marking or "(none)"}
@@ -215,7 +211,7 @@ BRIEFING_ROWS = (
 
 
 def write_briefing(sh, res: ScanResult, ops, account_name, Font, head_font, head_fill, link_font) -> None:
-    """One printable page: bottom line, key figures against the last sitrep, top actions."""
+    """One printable page: bottom line, key figures against the last run, top actions."""
     from openpyxl.styles import Alignment
     from .kev import as_of as kev_as_of
     from .marking import handling_note
@@ -292,7 +288,7 @@ def write_briefing(sh, res: ScanResult, ops, account_name, Font, head_font, head
         sh.append(())
 
     have_prev = bool(prev)
-    header("Key figure", "Now", "Last sitrep" if have_prev else "", "Change" if have_prev else "")
+    header("Key figure", "Now", "Last run" if have_prev else "", "Change" if have_prev else "")
     for key, label in BRIEFING_ROWS:
         if key not in now:
             continue
@@ -337,16 +333,16 @@ def write_briefing(sh, res: ScanResult, ops, account_name, Font, head_font, head
     sh.cell(row=sh.max_row, column=2).font = link_font
     sh.append(())
 
-    # Changes since the last sitrep
-    sh.append(("Since the last sitrep",))
+    # Changes since the last run
+    sh.append(("Since the last run",))
     sh.cell(row=sh.max_row, column=1).font = Font(bold=True)
     if chg is None:
         sh.append(("History is off for this run (--no-history).",))
     elif chg["first_run"]:
-        sh.append(("First sitrep for these accounts: changes and patch aging start from the next run.",))
+        sh.append(("First report for these accounts: changes and patch aging start from the next run.",))
     else:
         new_high = sum(f.severity == "High" for f in chg["new"])
-        sh.append((f"Previous sitrep {chg['previous_taken'][:10]}: {len(chg['new'])} new findings ({new_high} High), "
+        sh.append((f"Previous run {chg['previous_taken'][:10]}: {len(chg['new'])} new findings ({new_high} High), "
                    f"{len(chg['resolved'])} resolved, {len(chg['status'])} instance(s) changed patch status"
                    + (f"; {len(chg['not_rechecked'])} not re-checked (data unreadable this run)"
                       if chg.get("not_rechecked") else "") + ".",))
@@ -371,12 +367,12 @@ def write_briefing(sh, res: ScanResult, ops, account_name, Font, head_font, head
 def write_changes(sh, res: ScanResult, Font, head_font, head_fill) -> None:
     chg = res.extras["changes"]
     banner(sh, res)
-    sh.append(("Changes since the last sitrep",))
+    sh.append(("Changes since the last run",))
     sh.cell(row=sh.max_row, column=1).font = Font(bold=True, size=14)
     if chg["first_run"]:
-        sh.append(("This is the first sitrep for these accounts; the next run will list what changed.",))
+        sh.append(("This is the first report for these accounts; the next run will list what changed.",))
         return
-    sh.append((f"Compared with the sitrep of {chg['previous_taken'][:10]}.",))
+    sh.append((f"Compared with the run of {chg['previous_taken'][:10]}.",))
     sh.cell(row=sh.max_row, column=1).font = Font(italic=True, color="666666")
 
     def table(title, cols, rows):
@@ -570,7 +566,7 @@ def write_os_summary_sheet(wb, res: ScanResult, summary: list[dict], pos: int, k
     from .osinfo import support_table_as_of
     sh.append(())
     sh.append((f"End-of-support dates as of {support_table_as_of()}, from vendor lifecycle pages "
-               "(cloudsitrep/data/os_support.csv, one source per row). Versions not listed are not flagged.",))
+               "(bundled end-of-support table, one source per row). Versions not listed are not flagged.",))
     sh.cell(row=sh.max_row, column=1).font = Font(italic=True, color="666666")
 
 

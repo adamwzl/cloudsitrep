@@ -37,7 +37,7 @@ def _not_commercial(ctx, what: str) -> bool:
     if ctx.partition != "aws":
         ctx.note("NotInPartition", f"{what} is only offered in the AWS commercial partition; in GovCloud, "
                  "costs and savings are reported by the associated commercial (billing) account. Run "
-                 "CloudSitrep with -s cost there to see them.", severity="info")
+                 "the scan with -s cost there to see them.", severity="info")
         return True
     return False
 

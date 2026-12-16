@@ -70,7 +70,7 @@ def _run_patch(ids, region, operation="Install") -> str:
     return ("aws ssm send-command --document-name AWS-RunPatchBaseline "
             f"--parameters Operation={operation},RebootOption={reboot} "
             f"--targets Key=InstanceIds,Values={','.join(ids)} --region {_q(region)} "
-            f"--comment {_q('CloudSitrep fix: ' + operation.lower())}")
+            f"--comment {_q('Patch fix: ' + operation.lower())}")
 
 
 def replacement_command(replaced_by: str, region: str) -> str:

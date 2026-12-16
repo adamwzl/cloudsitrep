@@ -11,7 +11,7 @@
 # Exit codes: 0 complete, 3 partial (some data unreadable), 4 failed, 2 usage error, 5 integrity check failed.
 #
 # Nothing is downloaded or installed: boto3 and openpyxl are in this folder. Every run produces ONE
-# download, ~/cloudsitrep-output/"<Friendly name> - AWS Sitrep - <Mon YYYY>.zip". The integrity
+# download, ~/cloudsitrep-output/"<Friendly name> - AWS Situation Report - <Mon YYYY>.zip". The integrity
 # check, import path and defaults are in launch.py, shared with run.cmd, so every OS behaves the same.
 set -euo pipefail
 

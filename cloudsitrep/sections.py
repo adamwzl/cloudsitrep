@@ -51,12 +51,12 @@ SECTION_NOTES = {
 }
 # One line per sheet for the Briefing's workbook guide (collector key, or report sheet name)
 SHEET_NOTES = {
-    "Briefing": "One-page sitrep: bottom line, key figures against the last run, top actions, this guide.",
+    "Briefing": "One-page report: bottom line, key figures against the last run, top actions, this guide.",
     "Summary": "Run details and resource counts per service, region and account.",
     "Fix First": "Instances to fix first, ranked: exploited CVEs x internet exposure x patch age, with why.",
-    "Fix Commands": "Ready-to-run AWS CLI fixes per check, batched per account and region (never run by CloudSitrep).",
+    "Fix Commands": "Ready-to-run AWS CLI fixes per check, batched per account and region (never run automatically).",
     "Operations Checks": "Every finding: severity, resource, suggested action, due date, fix command and finding ID.",
-    "Changes": "What changed since the last sitrep: new and resolved findings, patch status changes.",
+    "Changes": "What changed since the last run: new and resolved findings, patch status changes.",
     "ssm_managed_nodes": "Servers registered with SSM, problems first: health, last check-in, agent version.",
     "SSM Not Managed": "EC2 instances SSM doesn't know about, with the likely cause and the fix.",
     "Patch Dashboard": "Fleet patch picture: compliance %, known-exploited and overdue patches, by OS.",
@@ -86,7 +86,7 @@ SHEET_NOTES = {
     "image_age": "Patching at the source: age and deprecation of the AMI behind each Auto Scaling group and template.",
     "Patch Coverage": "Per instance: which schedule patches it, next scan and install, reboot - and gaps.",
     "Cost Dashboard": "Last month, this month so far, AWS's forecast, savings found, next month if all are done.",
-    "Savings Recommendations": "Every way to cut cost, one per resource, biggest first: AWS's estimates, then CloudSitrep's.",
+    "Savings Recommendations": "Every way to cut cost, one per resource, biggest first: AWS's estimates, then this report's own.",
     "Delete Candidates": "What to delete or release, with the saving and the command (snapshot first where it matters).",
     "cost_by_service": "Cost per AWS service: last full month and this month so far.",
     "cost_forecast": "AWS's cost forecast for the rest of this month and next month (80% range).",

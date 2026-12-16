@@ -156,7 +156,7 @@ def test_cli_scan_subset(tmp_path, capsys, monkeypatch):
                "-o", str(tmp_path / "out"), "-q"])
     assert rc == 0
     out = capsys.readouterr().out.strip().splitlines()
-    assert len(out) == 1 and out[0].endswith("Example - AWS Sitrep - " + out[0].split(" - ")[-1])
+    assert len(out) == 1 and out[0].endswith("Example - AWS Situation Report - " + out[0].split(" - ")[-1])
     zpath = Path(out[0])
     assert zpath.suffix == ".zip" and result_file.read_text() == str(zpath)
     # only the zip (plus the history and the run log) is left behind - no staging or resume folder
@@ -291,9 +291,9 @@ def test_report_title(tmp_path):
     res = run_scan(AwsContext(), select(["vpcs"]), [REGION], quiet=True)
     month = res.started.strftime("%b %Y")
     wb = load_workbook(write_xlsx(res, tmp_path / "a.xlsx", "TestSystem"))
-    assert wb["Summary"]["A1"].value == f"TestSystem - AWS Sitrep - {month}"
+    assert wb["Summary"]["A1"].value == f"TestSystem - AWS Situation Report - {month}"
     wb = load_workbook(write_xlsx(res, tmp_path / "b.xlsx", ""))
-    assert wb["Summary"]["A1"].value == f"AWS Sitrep - {month}"
+    assert wb["Summary"]["A1"].value == f"AWS Situation Report - {month}"
 
 
 @mock_aws
@@ -303,15 +303,15 @@ def test_file_names_and_properties(tmp_path):
     res = run_scan(AwsContext(), select(["vpcs"]), [REGION], quiet=True)
     month = res.started.strftime("%b %Y")
     p1 = write_all(res, tmp_path, ["xlsx", "csv"], "example_system")
-    assert p1[0].name == f"example_system - AWS Sitrep - {month}.xlsx"
+    assert p1[0].name == f"example_system - AWS Situation Report - {month}.xlsx"
     assert (p1[1] / "VPCs.csv").exists()
     p2 = write_all(res, tmp_path, ["xlsx"], "example_system")
     assert p2[0].name.endswith(f"{month} (2).xlsx")
     with zipfile.ZipFile(p1[0]) as z:
         blob = (z.read("docProps/core.xml") + z.read("docProps/app.xml")).decode().lower()
-    assert "openpyxl" not in blob and "microsoft excel" not in blob and "cloudsitrep" in blob
+    assert "openpyxl" not in blob and "microsoft excel" not in blob and "cloudsitrep" not in blob
     custom = {p.name: p.value for p in load_workbook(p1[0]).custom_doc_props.props}
-    assert custom["Scan status"] == "Complete" and custom["CloudSitrep version"]
+    assert custom["Scan status"] == "Complete" and not {"CloudSitrep version", "Build manifest SHA-256"} & set(custom)
     wb = load_workbook(p1[0])
     assert wb.properties.creator == wb.properties.lastModifiedBy == res.arn.split("/")[-1]
 
@@ -323,7 +323,7 @@ def test_errors_go_to_separate_workbook(tmp_path):
     res.errors.append({"Collector": "vpcs", "Region": REGION, "Severity": "error",
                        "Code": "AccessDenied", "Message": "not authorized to perform ec2:DescribeVpcs"})
     paths = write_all(res, tmp_path, ["xlsx", "csv", "json"], "TestSystem")
-    report = next(p for p in paths if p.name.endswith("Sitrep - " + p.name.split(" - ")[-1]) and p.suffix == ".xlsx")
+    report = next(p for p in paths if p.name.endswith("Situation Report - " + p.name.split(" - ")[-1]) and p.suffix == ".xlsx")
     csvdir = next(p for p in paths if p.is_dir() and "CSV" in p.name)
     js = next(p for p in paths if p.suffix == ".json")
     errs = next(p for p in paths if p.name.endswith(" - Scan Errors.xlsx"))
@@ -383,7 +383,7 @@ def test_menu_us_regions(tmp_path, monkeypatch, capsys, menu_env):
     import zipfile
     with zipfile.ZipFile(zpath) as z:
         z.extractall(tmp_path / "x")
-    wb = load_workbook(next((tmp_path / "x").rglob("*Sitrep*.xlsx")))
+    wb = load_workbook(next((tmp_path / "x").rglob("*Situation Report*.xlsx")))
     assert wb["Summary"]["A1"].value == "ACME CORP CONFIDENTIAL"
     assert wb["Summary"].oddFooter.center.text == "ACME CORP CONFIDENTIAL"
 
@@ -1158,7 +1158,7 @@ def test_history_changes_and_patch_aging(tmp_path):
     apply_history(first, hist)
     wb = load_workbook(write_all(first, tmp_path / "a", ["xlsx"], "T")[0])
     text = " ".join(str(c.value) for r in wb["Briefing"].iter_rows() for c in r if c.value)
-    assert "First sitrep" in text and "Changes" in wb.sheetnames
+    assert "First report" in text and "Changes" in wb.sheetnames
     snap = next(hist.glob("aws-123456789012.json"))
     assert POSIX_MODES is False or oct(snap.stat().st_mode)[-3:] == "600"
 
@@ -1427,7 +1427,7 @@ def test_menu_cui_opt_in(tmp_path, monkeypatch, menu_env):
     import zipfile
     with zipfile.ZipFile(next(tmp_path.glob("*.zip"))) as z:
         z.extractall(tmp_path / "x")
-    wb = load_workbook(next((tmp_path / "x").rglob("*Sitrep*.xlsx")))
+    wb = load_workbook(next((tmp_path / "x").rglob("*Situation Report*.xlsx")))
     assert wb["Summary"]["A1"].value == "CUI"
     assert "Controlled by: ACME CORP" in " ".join(str(c.value) for r in wb["Summary"].iter_rows(max_row=3)
                                                  for c in r if c.value)
@@ -2016,8 +2016,8 @@ def test_cost_estimates_say_when_prices_are_from_another_region():
                                                                 ("us-gov-west-1", "3.3.3.3"))]}
     res = ScanResult(A, "aws", "arn", [REGION], started=now, finished=now, rows=rows, collectors=sel(list(rows)))
     by = {r["ResourceId"]: r["Basis"] for r in savings_rows(res)}
-    assert by["1.1.1.1"] == "CloudSitrep estimate (list price)"
-    assert by["2.2.2.2"] == "CloudSitrep estimate (us-east-1 list price; us-west-2 prices differ)"
+    assert by["1.1.1.1"] == "Estimate (list price)"
+    assert by["2.2.2.2"] == "Estimate (us-east-1 list price; us-west-2 prices differ)"
     assert "us-gov-west-1 prices differ" in by["3.3.3.3"]
     assert "before credits, discounts and refunds" in UNBLENDED_NOTE
 
@@ -3153,3 +3153,49 @@ def test_menu_export_scan_now(tmp_path, monkeypatch, menu_env):
     (profile, regions, services, formats, out, name), kw = calls[0]
     assert services == ["ec2_instances"] and regions == ["us"] and kw["use_history"] is False
     assert callable(kw["on_result"]) and name == "Prod"
+
+
+@mock_aws
+def test_no_xlsx_part_names_the_tool(tmp_path):
+    """No generated workbook carries the tool's name: cells, sheet names, properties, headers, comments."""
+    import datetime as dt
+    import zipfile
+    from cloudsitrep.output import write_all
+    seed()
+    res = run_scan(AwsContext(), select(["all"]), [REGION], workers=4, quiet=True)
+    res.arn = "arn:aws:iam::123456789012:user/operator"
+    res.marking, res.designation = "CUI", "Controlled by: Example Org"
+    A = res.account
+    res.rows.update({
+        "cost_by_service": [{"Account": A, "Region": "global", "Service": "EC2", "LastMonth": 1200.0,
+                             "MonthToDate": 600.0, "Currency": "USD", "LastMonthPeriod": "Nov 2026",
+                             "MonthToDatePeriod": "x"}],
+        "cost_forecast": [{"Account": A, "Region": "global", "Period": "Next month", "Forecast": 1300.0,
+                           "Low": 1100.0, "High": 1500.0}],
+        "ebs_volumes": [{"Account": A, "Region": REGION, "VolumeId": "vol-free", "SizeGiB": 500,
+                         "VolumeType": "gp2", "State": "available"}],
+        "elastic_ips": [{"Account": A, "Region": REGION, "PublicIp": "3.3.3.3", "AllocationId": "eipalloc-1",
+                         "Associated": False}]})
+    res.errors.append({"Collector": "vpcs", "Region": REGION, "Severity": "error",
+                       "Code": "AccessDenied", "Message": "not authorized to perform ec2:DescribeVpcs"})
+    paths = [p for p in write_all(res, tmp_path, ["xlsx"], "Example") if p.suffix == ".xlsx"]
+    assert len(paths) == 2 and any(p.name.endswith(" - Scan Errors.xlsx") for p in paths)
+    sheets = set(load_workbook(next(p for p in paths if "Scan Errors" not in p.name)).sheetnames)
+    assert {"Cost Dashboard", "Savings Recommendations", "Fix Commands", "Operations Checks"} <= sheets
+    for path in paths:
+        with zipfile.ZipFile(path) as z:
+            for name in z.namelist():
+                data = z.read(name).lower()
+                assert b"cloudsitrep" not in data and b"sitrep" not in data, f"{path.name}: {name}"
+        assert load_workbook(path).properties.creator == "operator"
+
+
+def test_multi_account_scan_reports_the_operator_not_the_assumed_role():
+    import datetime as dt
+    from cloudsitrep.runner import ScanResult, merge_results
+    now = dt.datetime.now(dt.timezone.utc)
+    role = "arn:aws:sts::222222222222:assumed-role/MemberReadOnly/session"
+    parts = [ScanResult(a, "aws", role, [REGION], started=now, finished=now) for a in ("222222222222", "333333333333")]
+    operator = "arn:aws:iam::111111111111:user/operator"
+    assert merge_results(parts, arn=operator).arn == operator
+    assert merge_results(parts).arn == role

@@ -53,7 +53,7 @@ def test_existing_estimates_keep_low_effort_and_basis():
     vol = {"VolumeId": "vol-1", "State": "available", "SizeGiB": 10, "VolumeType": "gp2",
            "Account": "123456789012", "Region": "us-east-1"}
     (r,) = savings_rows(_res(ebs_volumes=[vol]))
-    assert r["Effort"] == "Low" and r["Basis"] == "CloudSitrep estimate (list price)"
+    assert r["Effort"] == "Low" and r["Basis"] == "Estimate (list price)"
 
 
 def test_moves_table_is_consistent():

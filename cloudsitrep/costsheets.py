@@ -23,11 +23,11 @@ def write_cost_dashboard(sh, res: ScanResult, Font, head_font, head_fill, link_f
     sh.append(("Cost Dashboard",))
     sh.cell(row=sh.max_row, column=1).font = Font(bold=True, size=14)
     note = (f"Costs from AWS Cost Explorer (this account only; {UNBLENDED_NOTE}); savings from Cost Optimization "
-            "Hub and Compute Optimizer, plus CloudSitrep's own estimates for what the scan found.")
+            "Hub and Compute Optimizer, plus this report's own estimates for what the scan found.")
     if res.partition != "aws":
         note = ("GovCloud: Cost Explorer and Cost Optimization Hub aren't offered here - costs are billed to the "
-                "associated commercial account (run CloudSitrep with -s cost there). Savings below come from Compute "
-                "Optimizer and CloudSitrep's own estimates.")
+                "associated commercial account (run the scan with -s cost there). Savings below come from Compute "
+                "Optimizer and this report's own estimates.")
     sh.append((note,))
     sh.cell(row=sh.max_row, column=1).font = Font(italic=True, color="666666")
     sh.append(())
@@ -89,7 +89,7 @@ def write_cost_dashboard(sh, res: ScanResult, Font, head_font, head_fill, link_f
     sh.cell(row=sh.max_row, column=1).font = Font(bold=True)
     for line in (["AWS estimates come from Cost Optimization Hub and Compute Optimizer and are used whenever AWS has "
                   "one for a resource; each resource is counted once.",
-                  f"CloudSitrep estimates use list prices for {prices()['region']} ({prices()['as_of']}): other "
+                  f"Own estimates use list prices for {prices()['region']} ({prices()['as_of']}): other "
                   "regions, GovCloud and discounts change the real figure.",
                   "Cost Explorer bills $0.01 per API request; a run makes four."]
                  + sorted({f"{e.get('Collector')}: {str(e.get('Message'))[:220]}" for e in notes})):

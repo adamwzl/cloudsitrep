@@ -36,7 +36,7 @@ Reviewed 2026-12-15 for v0.12.0 (CloudSitrep code, `run.sh`, the release pipelin
 - **The integrity check catches accidents, not tampering.** `SHA256SUMS` ships inside the bundle it describes, so anyone who can change a file can also regenerate it. The real control is comparing the bundle and manifest digests with the values recorded when the version was approved. They're published in the GitHub Release notes for each version and printed by `./run.sh verify` (`run.cmd verify` on Windows).
 - **The audit log is a convenience, not a protected audit record.** It's an append-mode file in the CloudShell home directory, so the user can edit it and AWS removes inactive home directories. CloudTrail is the authoritative record of every API call.
 - **Bundled botocore freezes AWS endpoint data** at build time. Regions or FIPS hosts AWS adds later need a newer CloudSitrep release.
-- **Workbook properties name CloudSitrep** as the producing application (with version, manifest digest and scan status). They're informational, not a signature.
+- **Workbooks carry no tool name.** Their properties hold the scan status, who scanned, the start time and the handling marking, and nothing that names the tool, its version or the build. The tool, version and build-manifest digest are recorded in the local audit log instead. Properties are informational, not a signature.
 
 ## Residual risk (accepted)
 

@@ -46,7 +46,7 @@ cloudsitrep policy > cloudsitrep-readonly.json   # least-privilege IAM policy fo
 
 `python -m cloudsitrep ...` works without installing.
 
-Each scan ends with a banner showing the **full path** of the download and, in CloudShell, how to get it (Actions -> Download file -> paste the path). It writes **one zip** to the output folder, `<name> - AWS Sitrep - <Mon YYYY>.zip`, containing `Report/` (the report workbook, plus CSV/JSON if asked for) and, only if something couldn't be read, `Scan Errors/`. Use `--no-zip` for the separate files.
+Each scan ends with a banner showing the **full path** of the download and, in CloudShell, how to get it (Actions -> Download file -> paste the path). It writes **one zip** to the output folder, `<name> - AWS Situation Report - <Mon YYYY>.zip`, containing `Report/` (the report workbook, plus CSV/JSON if asked for) and, only if something couldn't be read, `Scan Errors/`. Use `--no-zip` for the separate files.
 
 | Option | Meaning |
 |---|---|
@@ -114,7 +114,7 @@ cloudsitrep export --list                                           # every shee
 
 ## The HTML report
 
-Every run also writes `<name> - AWS Sitrep - <Mon YYYY>.html` (`-f html`; on by default). It's one file that opens straight from disk in any modern browser - no server, no network, nothing to install - and it holds the whole sitrep:
+Every run also writes `<name> - AWS Situation Report - <Mon YYYY>.html` (`-f html`; on by default). It's one file that opens straight from disk in any modern browser - no server, no network, nothing to install - and it holds the whole sitrep:
 
 - **Dashboard:** the bottom line; tiles for patch compliance, missing exploited-CVE fixes, overdue patching, instances nothing will patch, unmanaged instances, High findings and scan status, each with the change since the last sitrep; **Fix these 5 first** with the why; patch status, compliance by OS, schedule coverage, findings by category and severity, image age, the compliance trend, top actions, and changes since the last run. Every chart has a "Show data" table, and every tile and card links to the sheet behind it.
 - **Every sheet of the workbook**, in the same sections and tab colours (the side menu is the legend, with each sheet's size): sortable columns, a filter box, paging for big sheets, the per-instance +/- groups on Patch Details and Software Inventory, the same status colours, and the same links (instance IDs to EC2 Instances, Briefing to findings, Previous / Next). Any filtered view downloads as CSV.
@@ -128,7 +128,7 @@ Sheets, in order. Tabs are grouped by section and coloured by it (Excel can't fo
 
 | Sheet | What it shows |
 |---|---|
-| **Briefing** | One printable page: bottom line, key figures against the last sitrep with the change, compliance trend, top 10 actions, what changed. Key figures and top actions are links to the sheet (or finding) behind them. Below it, the **workbook guide**: the tab-colour legend, and each section as a +/- group of links to its sheets with a line on what each shows and its size |
+| **Briefing** | One printable page: bottom line, key figures against the last run with the change, compliance trend, top 10 actions, what changed. Key figures and top actions are links to the sheet (or finding) behind them. Below it, the **workbook guide**: the tab-colour legend, and each section as a +/- group of links to its sheets with a line on what each shows and its size |
 | **Summary** | Account(s), regions, scan status (and regions denied by organization SCPs, listed separately), patch compliance headline, resource counts with links |
 | **Fix First** | The instances to fix first, ranked by a published score: missing fixes for exploited CVEs (CISA KEV), critical/security patches and how long they've been missing, a public IP, an internet-facing load balancer, security groups open to the internet, IMDSv1. Every point is spelled out in **Why**. The Briefing opens with the top 5 |
 | **Operations Checks** | Every finding with severity, resource, detail, suggested action, **due date**, **fix command** and a stable **finding ID**, highest severity first (patching leads), then a status line per check |

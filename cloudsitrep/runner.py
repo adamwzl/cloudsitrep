@@ -306,11 +306,12 @@ def run_scan(aws: AwsContext, collectors: list[Collector], regions: list[str],
     return result
 
 
-def merge_results(results: list[ScanResult], extra_errors: list[dict] | None = None) -> ScanResult:
-    """One sitrep from several accounts' scans (rows keep their own Account column)."""
+def merge_results(results: list[ScanResult], extra_errors: list[dict] | None = None, arn: str = "") -> ScanResult:
+    """One report from several accounts' scans (rows keep their own Account column). `arn` is the operator's
+    own identity; without it the first scan's (possibly an assumed member-account role) is used."""
     first = results[0]
     merged = ScanResult(account=first.account if len(results) == 1 else f"{len(results)} accounts",
-                        partition=first.partition, arn=first.arn,
+                        partition=first.partition, arn=arn or first.arn,
                         regions=sorted({r for x in results for r in x.regions}),
                         started=min(x.started for x in results), finished=max(x.finished or x.started for x in results),
                         collectors=first.collectors, fips=first.fips,

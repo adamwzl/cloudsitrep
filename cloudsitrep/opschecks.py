@@ -197,7 +197,7 @@ def run_ops_checks(res: ScanResult) -> tuple[list[OpsFinding], list[CheckResult]
             r = names.get((acct, iid), {})
             worst = max(d["DaysMissing"] for d in late)
             add(cr, "High", "EC2 Instance", iid, r.get("Name") or items[0].get("InstanceName"), items[0].get("Region"),
-                f"{len(late)} patch(es) missing for up to {worst} days (first seen by CloudSitrep)",
+                f"{len(late)} patch(es) missing for up to {worst} days (first seen by these scans)",
                 "Escalate: past the patching window. Install, or record an approved exception.", acct=acct)
 
     cr = check("Missing other patches", "Patching", src)
@@ -668,7 +668,7 @@ def run_ops_checks(res: ScanResult) -> tuple[list[OpsFinding], list[CheckResult]
 NOT_COVERED = (
     "Not covered by these checks: utilisation and right-sizing (needs CloudWatch metrics over time), "
     "Savings Plans/Reserved Instance utilisation, costs in dollars, application-level health, "
-    "backup restore testing, and resources in services CloudSitrep does not inventory."
+    "backup restore testing, and resources in services this report does not cover."
 )
 
 

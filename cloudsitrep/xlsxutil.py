@@ -67,7 +67,7 @@ def caller_name(arn: str) -> str:
 def safe_filename(text: str) -> str:
     """Keep letters, digits, spaces and . _ - so the name survives every OS and download path."""
     cleaned = re.sub(r"[^\w .\-]", "", text, flags=re.UNICODE)
-    return re.sub(r"\s+", " ", cleaned).strip(" .-") or "AWS Sitrep"
+    return re.sub(r"\s+", " ", cleaned).strip(" .-") or "AWS Situation Report"
 
 
 def _unique(path: Path) -> Path:
@@ -83,12 +83,11 @@ def _unique(path: Path) -> Path:
 
 
 def _app_xml() -> str:
-    """Extended properties naming the real producing application (never a false one)."""
-    from . import __version__
+    """Extended properties with no producing-application name (never a false one)."""
     return ('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n'
             '<Properties xmlns="http://schemas.openxmlformats.org/officeDocument/2006/extended-properties" '
             'xmlns:vt="http://schemas.openxmlformats.org/officeDocument/2006/docPropsVTypes">'
-            f"<Application>CloudSitrep {__version__}</Application><DocSecurity>0</DocSecurity>"
+            "<DocSecurity>0</DocSecurity>"
             "<ScaleCrop>false</ScaleCrop><LinksUpToDate>false</LinksUpToDate><SharedDoc>false</SharedDoc>"
             "<HyperlinksChanged>false</HyperlinksChanged></Properties>")
 

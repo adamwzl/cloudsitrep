@@ -85,6 +85,6 @@ def write_fix_commands(wb, ops, kit) -> None:
                             max_col=cols.index("Command") + 1):
         row[0].alignment = Alignment(wrap_text=True, vertical="top")
     sh.append(())
-    sh.append(("", "", "CloudSitrep never runs these. Review each command, run it with an operator role, "
-                       "then re-run the sitrep to confirm. Also saved as '... - Fix Commands.txt'."))
+    sh.append(("", "", "These are never run automatically. Review each command, run it with an operator role, "
+                       "then re-run the scan to confirm. Also saved as '... - Fix Commands.txt'."))
     sh.cell(row=sh.max_row, column=3).font = Font(italic=True, color="666666")
