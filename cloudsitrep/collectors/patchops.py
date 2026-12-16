@@ -17,7 +17,7 @@ from datetime import datetime, timedelta, timezone
 
 
 from ..registry import collector
-from ..util import join, paginate
+from ..util import days_since, join, paginate, tags_str
 
 RUN_DAYS = 30            # Run Command keeps 30 days of command history
 WINDOW_DAYS = 35         # a monthly window has run at least once in 35 days
@@ -269,3 +269,75 @@ def inspector_reachability(ctx):
                 "FirstSeen": f.get("firstObservedAt"), "LastSeen": f.get("lastObservedAt"),
             })
     return sorted(rows, key=lambda r: (r["InstanceId"], r["Protocol"], r["Ports"]))
+
+
+# ---- EC2 Image Builder --------------------------------------------------------------------------
+IMAGE_PIPELINE_BUILDS_CAP = 100   # newest-first order isn't promised, so read up to this many builds per pipeline
+
+
+def _paged(client, op: str, key: str, **kwargs):
+    """Items of a list call. Image Builder's token is lowercase `nextToken`, so the shared helper's
+    NextToken fallback would cut an older SDK (no paginator) to its first page."""
+    if client.can_paginate(op):
+        for page in client.get_paginator(op).paginate(**kwargs):
+            yield from page.get(key, [])
+        return
+    token = None
+    for _ in range(1000):
+        resp = getattr(client, op)(**kwargs, **({"nextToken": token} if token else {}))
+        yield from resp.get(key, [])
+        token = resp.get("nextToken")
+        if not token:
+            return
+
+
+def _arn_name(arn) -> str:
+    """'recipe-name' from .../image-recipe/recipe-name/1.0.0 (the name is the segment after the type)."""
+    parts = str(arn or "").split(":")[-1].split("/")
+    return parts[1] if len(parts) > 1 else ""
+
+
+@collector("imagebuilder", "Image Builder Pipelines", "patching", "imagebuilder",
+           actions=["imagebuilder:ListImagePipelines", "imagebuilder:ListImagePipelineImages"])
+def imagebuilder_pipelines(ctx):
+    """One row per image pipeline: is it enabled, on what schedule, and did it produce an image lately.
+    Golden AMIs that are never rebuilt are patching debt, so the newest build and the newest successful
+    build (state AVAILABLE) are read from the pipeline's images."""
+    ib = ctx.client("imagebuilder")
+    rows = []
+    for p in _paged(ib, "list_image_pipelines", "imagePipelineList"):
+        sch = p.get("schedule") or {}
+        builds = ctx.try_call(f"imagebuilder:ListImagePipelineImages {p.get('name')}", lambda a=p["arn"]: [
+            x for _, x in zip(range(IMAGE_PIPELINE_BUILDS_CAP),
+                              _paged(ib, "list_image_pipeline_images", "imageSummaryList", imagePipelineArn=a))],
+            default=None)
+        latest = ok = None
+        if builds:     # dateCreated is ISO 8601 (Z), so the strings sort in time order
+            latest = max(builds, key=lambda b: b.get("dateCreated", ""))
+            good = [b for b in builds if (b.get("state") or {}).get("status") == "AVAILABLE"]
+            ok = max(good, key=lambda b: b.get("dateCreated", "")) if good else None
+        rows.append({
+            "PipelineName": p.get("name"),
+            "Status": p.get("status"),
+            "Platform": p.get("platform", ""),
+            "Schedule": sch.get("scheduleExpression", "") or "manual only",
+            "StartCondition": sch.get("pipelineExecutionStartCondition", ""),
+            "Timezone": sch.get("timezone", ""),
+            "LastRun": p.get("dateLastRun"),
+            "LastRunStatus": p.get("lastRunStatus", ""),
+            "NextRun": p.get("dateNextRun"),
+            "ConsecutiveFailures": p.get("consecutiveFailures", 0),
+            "LatestBuild": "<not readable>" if builds is None else (latest or {}).get("dateCreated", ""),
+            "LatestBuildStatus": "" if not latest else (latest.get("state") or {}).get("status", ""),
+            "LastSuccessfulBuild": "" if not ok else ok.get("dateCreated", ""),
+            "LastSuccessDays": days_since(ok["dateCreated"]) if ok and ok.get("dateCreated") else "",
+            "ImageRecipe": _arn_name(p.get("imageRecipeArn") or p.get("containerRecipeArn")),
+            "InfrastructureConfig": _arn_name(p.get("infrastructureConfigurationArn")),
+            "DistributionConfig": _arn_name(p.get("distributionConfigurationArn")),
+            "Created": p.get("dateCreated"),
+            "Updated": p.get("dateUpdated"),
+            "Tags": tags_str(p.get("tags")),
+            "_arn": p.get("arn", ""),
+            "_builds_read": builds is not None,
+        })
+    return rows

@@ -27,7 +27,7 @@ EXPORT_DIR = "exports"
 PATCHING = ["core", "ssm", "patching"]
 LIFECYCLE = ["ec2_instances", "lambda_functions", "rds_engine_lifecycle", "eks_versions", "eks_clusters",
              "beanstalk_environments", "elasticache_clusters", "opensearch_domains", "rds_instances",
-             "rds_clusters"]
+             "rds_clusters", "workspaces", "mq_brokers", "msk_clusters", "emr_clusters", "sagemaker_notebooks"]
 
 # Report sheets built from several resource types: key -> (title, what a --scan has to collect).
 # patch_compliance and ssm_managed_nodes keep their collector key but export the report's view of them.
@@ -56,10 +56,13 @@ MAX_FILTER_VALUES = 30
 # else (EBS in-use/available, key Active/Inactive, health statuses) is deliberately not here.
 RUN_STATE_COLUMNS = {"ec2_instances": "State", "ec2_health": "State", "rds_instances": "Status",
                      "rds_clusters": "Status", "ssm_managed_nodes": "State", "ssm_not_managed": "State",
-                     "patch_compliance": "State", "patch_coverage": "State"}
+                     "patch_compliance": "State", "patch_coverage": "State",
+                     "workspaces": "State", "appstream": "State",   # WorkSpaces AVAILABLE / STOPPED, AppStream RUNNING / STOPPED
+                     "emr_clusters": "State", "sagemaker_notebooks": "State", "redshift_clusters": "State"}  # EMR WAITING = idle but running, SageMaker InService / Stopped, Redshift available / paused
 # shutting-down / terminated (and any in-between RDS status) are in neither group; they show under All
-RUN_STATE = {"running": ("running", "pending", "starting", "available", "rebooting"),
-             "stopped": ("stopped", "stopping")}
+RUN_STATE = {"running": ("running", "pending", "starting", "available", "rebooting", "bootstrapping", "waiting",
+                         "inservice", "resuming"),
+             "stopped": ("stopped", "stopping", "paused", "pausing")}
 
 
 class ExportError(Exception):

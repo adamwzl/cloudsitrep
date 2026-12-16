@@ -1,7 +1,7 @@
 from botocore.exceptions import ClientError
 
 from ..registry import collector
-from ..util import error_code, join
+from ..util import error_code, join, name_tag, paginate, tags_str
 
 
 def _bucket_region(s3, name):
@@ -98,3 +98,42 @@ def _bucket_row(ctx, s3, b):
         if isinstance(v, str) and v.startswith("<"):
             ctx.note(v.strip("<>").split(":")[0], f"s3 {name}: {k} not readable ({v})")
     return row
+
+
+# ---- FSx ----------------------------------------------------------------------------------------
+# Each FSx type keeps its settings in its own block of the file system description.
+FSX_CONFIG = {"WINDOWS": "WindowsConfiguration", "ONTAP": "OntapConfiguration",
+              "OPENZFS": "OpenZFSConfiguration", "LUSTRE": "LustreConfiguration"}
+
+
+@collector("fsx", "FSx File Systems", "ops", "fsx", actions=["fsx:DescribeFileSystems"])
+def fsx_filesystems(ctx):
+    rows = []
+    for f in paginate(ctx.client("fsx"), "describe_file_systems", "FileSystems"):
+        kind = f.get("FileSystemType")
+        cfg = f.get(FSX_CONFIG.get(kind, "")) or {}
+        ad = cfg.get("ActiveDirectoryId") or (cfg.get("SelfManagedActiveDirectoryConfiguration") or {}).get("DomainName", "")
+        rows.append({
+            "FileSystemId": f["FileSystemId"],
+            "Name": name_tag(f.get("Tags")),
+            "Type": kind,
+            "Lifecycle": f.get("Lifecycle"),
+            "StorageGiB": f.get("StorageCapacity"),
+            "StorageType": f.get("StorageType", ""),
+            "DeploymentType": cfg.get("DeploymentType", ""),
+            # ONTAP gen 2 and 3 state throughput per HA pair; Lustre per TiB of storage
+            "ThroughputMBps": cfg.get("ThroughputCapacity") or cfg.get("ThroughputCapacityPerHAPair", ""),
+            "ThroughputPerTiB": cfg.get("PerUnitStorageThroughput", ""),
+            "WeeklyMaintenance": cfg.get("WeeklyMaintenanceStartTime", ""),
+            "BackupRetentionDays": cfg.get("AutomaticBackupRetentionDays", ""),   # 0 = automatic backups off
+            "DailyBackupStart": cfg.get("DailyAutomaticBackupStartTime", ""),
+            "KmsKey": f.get("KmsKeyId") or "service-managed key",
+            "ActiveDirectory": ad,
+            "VpcId": f.get("VpcId", ""),
+            "SubnetIds": join(f.get("SubnetIds", [])),
+            "DNSName": f.get("DNSName", ""),
+            "CreationTime": f.get("CreationTime"),
+            "Tags": tags_str(f.get("Tags")),
+            "_subnets": list(f.get("SubnetIds", [])),
+        })
+    return rows

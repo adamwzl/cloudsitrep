@@ -11,25 +11,26 @@ SECTIONS = [
     ("Systems Manager", "00A3A3", [], ["ssm_managed_nodes", "__SSM Not Managed"]),
     ("Patching", "7030A0", ["Patch Dashboard"],
      ["patch_compliance", "__Missing Patches", "__Patch Coverage", "patch_runs", "maintenance_window_runs",
-      "inspector", "inspector_reachability", "patch_details", "patch_baselines", "patch_schedules", "image_age"]),
+      "inspector", "inspector_reachability", "patch_details", "patch_baselines", "patch_schedules", "image_age", "imagebuilder"]),
     ("Lifecycle", "C00000", [], ["__End of Support", "rds_engine_lifecycle", "eks_versions"]),
     ("Cost", "806000", ["Cost Dashboard", "Savings Recommendations", "Delete Candidates"],
      ["cost_by_service", "cost_forecast", "cost_optimization_hub", "compute_optimizer", "reservations",
       "savings_plans"]),
     ("Compute", "2E75B6", ["OS Summary", "Software Summary"],
      ["ec2_instances", "ec2_health", "software_inventory", "autoscaling_groups", "beanstalk_environments",
-      "lambda_functions", "ecs_clusters", "ecr_repositories", "eks_clusters"]),
+      "lambda_functions", "ecs_clusters", "ecr_repositories", "eks_clusters", "workspaces", "appstream",
+      "emr_clusters", "sagemaker_notebooks"]),
     ("Network", "00B0F0", ["Network Diagram"],
      ["vpcs", "subnets", "route_tables", "internet_gateways", "vpc_peering", "security_group_rules", "load_balancers", "nat_gateways", "vpc_endpoints",
       "transit_gateways", "vpn_connections", "direct_connect", "elastic_ips", "network_interfaces",
       "route53_zones", "cloudfront_distributions", "api_gateways", "acm_certificates"]),
     ("Storage & backup", "548235", [],
-     ["ebs_volumes", "ebs_snapshots", "s3_buckets", "efs_filesystems", "backup_plans", "backup_protected_resources"]),
+     ["ebs_volumes", "ebs_snapshots", "s3_buckets", "efs_filesystems", "fsx", "backup_plans", "backup_protected_resources"]),
     ("Databases & messaging", "C55A11", [],
      ["rds_instances", "rds_clusters", "pending_maintenance", "dynamodb_tables", "elasticache_clusters",
-      "opensearch_domains", "sqs_queues", "sns_topics"]),
+      "opensearch_domains", "redshift_clusters", "mq_brokers", "msk_clusters", "sqs_queues", "sns_topics"]),
     ("Identity & secrets", "BF8F00", [],
-     ["iam_users", "iam_roles", "iam_policies", "iam_account_settings", "secrets", "kms_keys"]),
+     ["iam_users", "iam_roles", "iam_policies", "iam_account_settings", "ds", "secrets", "kms_keys"]),
     ("Monitoring", "7F7F7F", [], ["account_monitoring", "cloudwatch_alarms", "log_groups", "service_quotas"]),
 ]
 
@@ -86,6 +87,23 @@ SHEET_NOTES = {
     "service_quotas": "EC2/VPC quotas: limit, peak usage (CloudWatch) or count, and % used.",
     "reservations": "Active EC2 and RDS Reserved Instances and when they end.",
     "savings_plans": "Active Savings Plans and when they end.",
+    "imagebuilder": "EC2 Image Builder pipelines: enabled or not, schedule, last run and last successful build "
+                    "(are golden AMIs rebuilt?).",
+    "workspaces": "WorkSpaces desktops: user, state, operating system, bundle, running mode, volume encryption, "
+                  "last user connection.",
+    "appstream": "AppStream 2.0 fleets and image builders: state, platform, instance type, age of the image behind them.",
+    "ds": "Directory Service directories (Microsoft AD, AD Connector, Simple AD): stage, VPC, DNS, domain controllers.",
+    "fsx": "FSx file systems (Windows, ONTAP, OpenZFS, Lustre): capacity, throughput, backup retention, encryption.",
+    "mq_brokers": "Amazon MQ brokers: engine and version (and whether Amazon MQ still offers it), auto minor upgrades, "
+                  "public access, instance type, maintenance window.",
+    "msk_clusters": "MSK clusters (provisioned and serverless): Kafka version and its ACTIVE / DEPRECATED status, brokers, "
+                    "instance type, encryption in transit.",
+    "emr_clusters": "EMR clusters that are starting, running or waiting: release, applications, instances, "
+                    "auto-termination idle timeout and days running.",
+    "sagemaker_notebooks": "SageMaker notebook instances: status, platform identifier (AL1 / AL2 are past end of support), "
+                           "direct internet access, root access, days since last change.",
+    "redshift_clusters": "Redshift provisioned clusters: node type, version, maintenance track, encryption, public access, "
+                         "automated snapshot retention.",
     "image_age": "Patching at the source: age and deprecation of the AMI behind each Auto Scaling group and template.",
     "Patch Coverage": "Per instance: which schedule patches it, next scan and install, reboot - and gaps.",
     "Cost Dashboard": "Last month, this month so far, AWS's forecast, savings found, next month if all are done.",
@@ -143,7 +161,8 @@ SHEET_NOTES = {
 
 SECTION_OF = {k: name for name, _, _, keys in SECTIONS for k in keys}
 LIFECYCLE_SOURCES = ("ec2_instances", "lambda_functions", "rds_engine_lifecycle", "eks_versions",
-                     "beanstalk_environments", "elasticache_clusters", "opensearch_domains")
+                     "beanstalk_environments", "elasticache_clusters", "opensearch_domains", "workspaces", "mq_brokers",
+                     "msk_clusters", "emr_clusters", "sagemaker_notebooks")
 
 
 def _has_lifecycle(res) -> bool:

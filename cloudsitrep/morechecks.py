@@ -18,6 +18,11 @@ SUBNET_FREE_MIN = 16
 RESERVATION_DAYS = 60        # reservation or Savings Plan ending within this many days
 LOG_GB = 1                   # never-expiring log groups at least this large
 WINDOW_IDLE_OK = ("SUCCESS",)
+WORKSPACE_IDLE_DAYS = 60     # WorkSpace nobody has connected to for this long is paid for and unused
+IMAGE_PIPELINE_DAYS = 30     # Image Builder pipeline with no successful build for this long
+WORKSPACE_BAD = ("ERROR", "UNHEALTHY", "IMPAIRED")
+EMR_IDLE_DAYS = 7            # a cluster up this long without auto-termination is probably forgotten
+NOTEBOOK_IDLE_DAYS = 30      # SageMaker notebook InService this long without a stop, start or change
 INSPECTOR_IGNORE = {"EC2_INSTANCE_STOPPED", "EXCLUDED_BY_TAG", "RESOURCE_TERMINATED", "PENDING_INITIAL_SCAN",
                     "UNSUPPORTED_OS"}
 
@@ -68,6 +73,19 @@ def run_more(res, check, add, R, instances) -> None:
     from .lifecycle import DEPRECATED, EXTENDED, PAST, SOON, support_rows
     sup = support_rows(res, today)
     plans = (
+        ("WorkSpace operating system past or near end of support", "WorkSpace", ("workspaces",),
+         "Rebuild the WorkSpace on a bundle with a supported operating system, or move the user to a new one."),
+        ("Amazon MQ engine version past end of support", "MQ Broker", ("mq_brokers",),
+         "Upgrade the broker's engine version (Amazon MQ > broker > Edit) in a maintenance window; Amazon MQ upgrades "
+         "brokers on an unsupported version automatically within 45 days of the end-of-support date."),
+        ("MSK Kafka version deprecated", "MSK Cluster", ("msk_clusters",),
+         "Upgrade the cluster to a recommended Apache Kafka version (in-place rolling update); MSK auto-upgrades "
+         "clusters after a version's end of support date, with no notice."),
+        ("SageMaker notebook platform past end of support", "SageMaker Notebook", ("sagemaker_notebooks",),
+         "Stop the notebook, change its platform identifier to notebook-al2023-v1 (UpdateNotebookInstance), start it, "
+         "and check lifecycle scripts (yum becomes dnf); EBS data is kept."),
+        ("EMR release past or near end of support", "EMR Cluster", ("emr_clusters",),
+         "EMR can't upgrade a running cluster: launch a replacement on a current release, test, and cut over."),
         ("Lambda runtime deprecated or ending soon", "Lambda Function", ("lambda_functions",),
          "Move the function to a supported runtime ({0}); test, then update the runtime setting."),
         ("Database engine past standard support (Extended Support charges)", "RDS", ("rds_engine_lifecycle",),
@@ -450,6 +468,183 @@ def run_more(res, check, add, R, instances) -> None:
                 add(cr, "Low", "Security Group", r.get("GroupId"), r.get("GroupName"), r.get("Region"),
                     "No network interface uses it and no rule references it",
                     "Check launch templates and IaC before deleting it.", acct=key[0])
+
+    _end_user_checks(res, check, add, R, now, acct_of)
+    _data_service_checks(check, add, R, acct_of)
+
+
+def _end_user_checks(res, check, add, R, now, acct_of) -> None:
+    """WorkSpaces, AppStream, FSx, Directory Service and Image Builder (collected in 0.17)."""
+    from .collectors.operations import AMI_MAX_DAYS
+    from .opschecks import _age
+
+    cr = check(f"WorkSpace not connected for {WORKSPACE_IDLE_DAYS}+ days", "Cost", ("workspaces",))
+    cr2 = check("WorkSpace in an error or unhealthy state", "Reliability & backup", ("workspaces",))
+    cr3 = check("WorkSpace volume not encrypted", "Security", ("workspaces",))
+    for w in R.get("workspaces", []):
+        cr.checked += 1
+        cr2.checked += 1
+        cr3.checked += 1
+        wid, who = w.get("WorkspaceId"), w.get("UserName")
+        days = _age(w.get("LastUserConnection"))
+        if days is not None and days >= WORKSPACE_IDLE_DAYS and w.get("State") not in ("TERMINATING", "TERMINATED"):
+            mode = w.get("RunningMode")
+            add(cr, "Low", "WorkSpace", wid, who, w.get("Region"),
+                f"Last user connection {days} days ago ({w.get('State')}, {mode or 'running mode unknown'})",
+                "Ask the user whether it is still needed; if not, terminate it. If it is, AUTO_STOP "
+                "(hourly billing) costs far less than ALWAYS_ON for a desktop that is rarely used.",
+                acct=acct_of(w))
+        if str(w.get("State")) in WORKSPACE_BAD:
+            add(cr2, "Medium", "WorkSpace", wid, who, w.get("Region"),
+                f"State {w.get('State')}" + (f": {w.get('ErrorCode')} {w.get('ErrorMessage')}".rstrip()
+                                             if w.get("ErrorCode") else ""),
+                "Reboot it; if it stays unhealthy, rebuild or restore it from the last snapshot, or open an "
+                "AWS Support case (WorkSpaces > select the WorkSpace > Actions).", acct=acct_of(w))
+        off = [n for n, k in (("root", "RootVolumeEncrypted"), ("user", "UserVolumeEncrypted")) if w.get(k) is False]
+        if off:
+            add(cr3, "Medium", "WorkSpace", wid, who, w.get("Region"), f"{' and '.join(off)} volume not encrypted",
+                "Volumes can't be encrypted in place: create a new WorkSpace from an encrypted bundle (KMS key) "
+                "and migrate the user, or rebuild this one with encryption on.", acct=acct_of(w))
+
+    cr = check(f"AppStream image older than {AMI_MAX_DAYS} days", "Patching", ("appstream",))
+    for a in R.get("appstream", []):
+        cr.checked += 1
+        age = a.get("ImageAgeDays")
+        if isinstance(age, int) and age > AMI_MAX_DAYS:
+            add(cr, "Low" if a.get("Kind") == "Image builder" else "Medium", f"AppStream {a.get('Kind')}",
+                a.get("Name"), a.get("ImageName"), a.get("Region"),
+                f"Image {a.get('ImageName') or '?'} ({a.get('Platform') or 'platform unknown'}) is based on an image "
+                f"released {age} days ago: new streaming instances start that far behind on OS patches",
+                "Build a new image from the latest AppStream base image (or turn on Managed Image Updates), "
+                "then update the fleet to it.", acct=acct_of(a))
+
+    cr = check("FSx automatic backups off", "Reliability & backup", ("fsx",))
+    for f in R.get("fsx", []):
+        cr.checked += 1
+        if f.get("BackupRetentionDays") == 0 and f.get("Lifecycle") not in ("CREATING", "DELETING"):
+            add(cr, "High", "FSx File System", f.get("FileSystemId"), f.get("Name"), f.get("Region"),
+                f"{f.get('Type')} file system with automatic backups off (retention 0 days)",
+                "Set a backup retention (7-35 days is typical) and a daily backup window; also check AWS Backup "
+                "covers it if you manage backups there.", acct=acct_of(f))
+
+    cr = check("Directory Service directory not Active", "Reliability & backup", ("ds",))
+    for d in R.get("ds", []):
+        cr.checked += 1
+        if d.get("Stage") in ("Impaired", "Inoperable", "Failed", "RestoreFailed"):
+            add(cr, "High", "Directory", d.get("DirectoryId"), d.get("Name"), d.get("Region"),
+                f"{d.get('Type')} is {d.get('Stage')}" + (f": {d.get('StageReason')}" if d.get("StageReason") else ""),
+                "Open the directory in the console for the cause (a domain controller down, a security group or "
+                "subnet change); restore from a snapshot only if AWS Support advises it.", acct=acct_of(d))
+
+    cr = check("Image Builder pipeline disabled or not building", "Patching", ("imagebuilder",))
+    for p in R.get("imagebuilder", []):
+        cr.checked += 1
+        name, region = p.get("PipelineName"), p.get("Region")
+        if p.get("Status") == "DISABLED":
+            add(cr, "Medium", "Image Builder Pipeline", name, name, region,
+                f"Pipeline is DISABLED (last run {str(p.get('LastRun') or 'never')[:10]}, "
+                f"{p.get('ConsecutiveFailures') or 0} consecutive failures)",
+                "Find why it was disabled (Image Builder disables a pipeline after repeated scheduled failures), "
+                "fix the build, then enable it so the golden image keeps being rebuilt.", acct=acct_of(p))
+        elif p.get("_builds_read") is not False:
+            days = p.get("LastSuccessDays")
+            created = _age(p.get("Created"))
+            if days == "" and created is not None and created <= IMAGE_PIPELINE_DAYS:
+                continue                              # too new to have had a run
+            if days == "" or (isinstance(days, int) and days > IMAGE_PIPELINE_DAYS):
+                add(cr, "Medium", "Image Builder Pipeline", name, name, region,
+                    "No successful build yet" if days == "" else f"Last successful build {days} days ago "
+                    f"(schedule: {p.get('Schedule')}; latest build {p.get('LatestBuildStatus') or 'none'})",
+                    "Check the latest build's failure in Image Builder > Images, or add a schedule; images that "
+                    "aren't rebuilt fall behind on OS patches.", acct=acct_of(p))
+
+
+def _data_service_checks(check, add, R, acct_of) -> None:
+    """Amazon MQ, MSK, EMR, SageMaker notebook instances and Redshift (collected in 0.17)."""
+    cr = check("Amazon MQ broker publicly accessible", "Security", ("mq_brokers",))
+    cr2 = check("Amazon MQ broker auto minor version upgrade off", "Patching", ("mq_brokers",))
+    for b in R.get("mq_brokers", []):
+        cr.checked += 1
+        cr2.checked += 1
+        n, region = b.get("BrokerName"), b.get("Region")
+        if b.get("PubliclyAccessible") is True:
+            add(cr, "High", "MQ Broker", n, n, region, f"{b.get('Engine')} broker has public endpoints (PubliclyAccessible)",
+                "Recreate the broker with public access off (it can't be changed in place) and reach it through the VPC; "
+                "until then restrict its security group to known addresses.", acct=acct_of(b))
+        if b.get("AutoMinorVersionUpgrade") is False:
+            add(cr2, "Low", "MQ Broker", n, n, region, f"Auto minor version upgrade is off on {b.get('Engine')} {b.get('EngineVersion')}",
+                "Turn on auto minor version upgrades (Edit broker) so patch releases are applied in the maintenance window.",
+                acct=acct_of(b))
+
+    cr = check("MSK cluster without encryption in transit", "Security", ("msk_clusters",))
+    for c in R.get("msk_clusters", []):
+        if c.get("Type") != "PROVISIONED":
+            continue                                    # serverless clusters always use TLS
+        cr.checked += 1
+        cb, inc = c.get("ClientBrokerEncryption"), c.get("InClusterEncryption")
+        if cb in ("PLAINTEXT", "TLS_PLAINTEXT") or inc is False:
+            what = [x for x in (f"client-broker {cb}" if cb != "TLS" else "", "in-cluster traffic unencrypted" if inc is False else "") if x]
+            add(cr, "Medium", "MSK Cluster", c.get("ClusterName"), c.get("ClusterName"), c.get("Region"),
+                "Encryption in transit: " + ", ".join(what),
+                "Set client-broker encryption to TLS (UpdateSecurity; clients move to the TLS listener first). "
+                "In-cluster encryption can only be set when the cluster is created.", acct=acct_of(c))
+
+    cr = check(f"EMR cluster running {EMR_IDLE_DAYS}+ days without auto-termination", "Cost", ("emr_clusters",))
+    for e in R.get("emr_clusters", []):
+        cr.checked += 1
+        days = e.get("DaysRunning")
+        if (e.get("State") in ("RUNNING", "WAITING") and isinstance(days, int) and days >= EMR_IDLE_DAYS
+                and not e.get("AutoTerminate") and e.get("IdleTimeoutSeconds") in ("none", "n/a (release)")):
+            add(cr, "Low", "EMR Cluster", e.get("ClusterId"), e.get("Name"), e.get("Region"),
+                f"{e.get('State')} for {days} days on {e.get('ReleaseLabel')}, {e.get('Instances') or '?'} instance(s), "
+                + ("no auto-termination policy" if e.get("IdleTimeoutSeconds") == "none"
+                   else "its release has no auto-termination policy"),
+                "If it is not a permanent cluster, add an auto-termination idle timeout (aws emr put-auto-termination-policy "
+                "--cluster-id ID --auto-termination-policy IdleTimeout=3600) or terminate it; releases before 5.30 or "
+                "6.0.x have to be terminated by hand.", acct=acct_of(e))
+
+    cr = check("SageMaker notebook has direct internet access", "Security", ("sagemaker_notebooks",))
+    cr2 = check(f"SageMaker notebook InService for {NOTEBOOK_IDLE_DAYS}+ days", "Cost", ("sagemaker_notebooks",))
+    for n in R.get("sagemaker_notebooks", []):
+        cr.checked += 1
+        cr2.checked += 1
+        name, region = n.get("NotebookName"), n.get("Region")
+        if n.get("DirectInternetAccess") == "Enabled":
+            add(cr, "Medium", "SageMaker Notebook", name, name, region,
+                f"Direct internet access is enabled ({n.get('State')}, root access {n.get('RootAccess') or 'unknown'})",
+                "Recreate the notebook in a VPC subnet with direct internet access disabled and reach AWS services "
+                "through VPC endpoints or a NAT gateway.", acct=acct_of(n))
+        days = n.get("DaysSinceModified")
+        if n.get("State") == "InService" and isinstance(days, int) and days >= NOTEBOOK_IDLE_DAYS:
+            add(cr2, "Low", "SageMaker Notebook", name, name, region,
+                f"InService with no stop, start or change for {days} days ({n.get('InstanceType')})",
+                "Stop it when not in use (a stopped notebook costs only its storage), or add an idle-shutdown "
+                "lifecycle configuration.", acct=acct_of(n))
+
+    cr = check("Redshift cluster not encrypted", "Security", ("redshift_clusters",))
+    cr2 = check("Redshift cluster publicly accessible", "Security", ("redshift_clusters",))
+    cr3 = check("Redshift automated snapshots off", "Reliability & backup", ("redshift_clusters",))
+    cr4 = check("Redshift cluster on DC1 node type (previous generation)", "Lifecycle", ("redshift_clusters",))
+    for c in R.get("redshift_clusters", []):
+        for x in (cr, cr2, cr3, cr4):
+            x.checked += 1
+        cid, region = c.get("ClusterIdentifier"), c.get("Region")
+        if c.get("Encrypted") is False:
+            add(cr, "High", "Redshift Cluster", cid, cid, region, "Cluster encryption at rest is off",
+                "Turn on encryption with a KMS key (modify-cluster --encrypted); Redshift migrates the data in the background.",
+                acct=acct_of(c))
+        if c.get("PubliclyAccessible") is True:
+            add(cr2, "High", "Redshift Cluster", cid, cid, region, "Cluster has a public endpoint (PubliclyAccessible)",
+                "modify-cluster --no-publicly-accessible, and keep the security group closed to 0.0.0.0/0.", acct=acct_of(c))
+        if c.get("SnapshotRetentionDays") == 0:
+            add(cr3, "High", "Redshift Cluster", cid, cid, region, "Automated snapshot retention is 0 days",
+                "modify-cluster --automated-snapshot-retention-period 7 (or more) so the cluster can be restored.",
+                acct=acct_of(c))
+        if str(c.get("NodeType") or "").startswith("dc1."):
+            add(cr4, "Medium", "Redshift Cluster", cid, cid, region,
+                f"Node type {c.get('NodeType')} is first-generation (DC2 is its same-price successor)",
+                "Resize to dc2 or, better, RA3 (elastic or classic resize); exchange DC1 reserved nodes for DC2 "
+                "(accept-reserved-node-exchange).", acct=acct_of(c))
 
 
 def mark_replaced(findings, instances, account) -> None:

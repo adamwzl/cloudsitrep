@@ -14,9 +14,9 @@ GROUPS: dict[str, str] = {
             "security groups, ELB, RDS and engine support dates, S3)",
     "ssm": "Systems Manager: which servers are managed by SSM, and which are not (and why)",
     "patching": "Patch Manager: per-instance patch compliance, patch details, baselines, patch schedules, image age, "
-                "patch run results, maintenance window runs, Amazon Inspector findings",
+                "patch run results, maintenance window runs, Amazon Inspector findings, EC2 Image Builder pipelines",
     "ops": "IT operations (NAT/endpoints/TGW/EIPs, VPN/Direct Connect, network interfaces, Auto Scaling, ECS/ECR, "
-           "DynamoDB, ElastiCache, EFS, SQS/SNS, Secrets metadata, CloudFront, API Gateway, AWS Backup, CloudWatch "
+           "DynamoDB, ElastiCache, EFS, FSx, WorkSpaces, AppStream, Directory Service, Amazon MQ, MSK, EMR, SageMaker notebooks, Redshift, SQS/SNS, Secrets metadata, CloudFront, API Gateway, AWS Backup, CloudWatch "
            "alarms and log groups, pending maintenance, service quotas, KMS keys, CloudTrail/Config/GuardDuty status)",
     "iam": "IAM users, roles, policies and account settings",
     "stack": "Platform services (Elastic Beanstalk, OpenSearch, EKS and version support dates, Lambda, Route 53, ACM)",
@@ -57,7 +57,7 @@ def collector(key: str, title: str, group: str, service: str, *, is_global: bool
 def load_all() -> dict[str, Collector]:
     """Import every collector module so they register themselves."""
     from .collectors import compute, network, storage, database, iam, platform, software, operations, cost  # noqa: F401
-    from .collectors import patchops, health, lifecycle  # noqa: F401
+    from .collectors import patchops, health, lifecycle, endusers, datasvc  # noqa: F401
     return COLLECTORS
 
 

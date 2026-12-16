@@ -4,12 +4,15 @@ One place for all lifecycle dates, worst first:
 
 | Resource | Where the date comes from |
 |---|---|
-| EC2 operating systems | data/os_support.csv (vendor pages) - only the flagged ones; OS Summary has the rest |
+| EC2 and WorkSpaces operating systems | data/os_support.csv (vendor pages) - only the flagged ones; OS Summary has the rest |
 | Lambda runtimes | data/lambda_runtimes.csv (AWS Lambda runtime tables) |
 | RDS and Aurora engines | rds:DescribeDBMajorEngineVersions (live) |
 | EKS clusters | eks:DescribeClusterVersions (live) |
 | Elastic Beanstalk platforms | elasticbeanstalk:DescribePlatformVersion branch lifecycle (live) |
 | ElastiCache (Redis OSS) and OpenSearch / Elasticsearch | data/engine_support.csv (AWS pages) |
+| Amazon MQ engine versions | mq:DescribeBrokerEngineTypes (live): a version AWS no longer offers is unsupported |
+| MSK Kafka versions | kafka:ListKafkaVersions (live): status DEPRECATED |
+| SageMaker notebook platforms, EMR releases | AWS documentation tables kept in this module (no API) |
 
 Past standard support, RDS, Aurora, EKS, ElastiCache and OpenSearch keep running on paid
 Extended Support (security fixes only), so "Extended support" is both a lifecycle and a cost finding.
@@ -35,6 +38,39 @@ UNKNOWN = "Unknown"
 ORDER = {PAST: 0, EXTENDED: 1, DEPRECATED: 2, SOON: 3, UNKNOWN: 4, SUPPORTED: 5}
 
 DATA = Path(__file__).parent / "data"
+
+# SageMaker notebook platform identifier -> end of support. No API reports it; checked 2026-12-16 against
+# https://docs.aws.amazon.com/sagemaker/latest/dg/nbi-al2.html (AL1 and AL2 maintenance plans) and
+# https://docs.aws.amazon.com/sagemaker/latest/dg/nbi-jl.html (JupyterLab 1 and 3 ended 2025-06-30).
+NOTEBOOK_PLATFORMS = {
+    "notebook-al1-v1": ("2024-03-31", "Amazon Linux 1: end of life 2024-03-31"),
+    "notebook-al2-v1": ("2025-06-30", "Amazon Linux 2 with JupyterLab 1: end of standard support 2025-06-30"),
+    "notebook-al2-v2": ("2025-06-30", "Amazon Linux 2 with JupyterLab 3: end of standard support 2025-06-30"),
+    "notebook-al2-v3": ("2026-06-30", "Amazon Linux 2: end of support 2026-06-30 (no restart from 2026-07-01, "
+                                      "upgrade to AL2023 from 2026-08-01)"),
+}
+# EMR release -> support, from the Support Lifecycle table at
+# https://docs.aws.amazon.com/emr/latest/ReleaseGuide/emr-standard-support.html (checked 2026-12-16): releases before
+# 5.36 and 6.0-6.5 have no extended support (end of support 2026-09-01, end of life 2027-09-01); 5.36 and 6.6-6.15 got free
+# best-effort Extended Support until 2027-06-30. 7.x is not listed (still in standard or extended support).
+EMR_BRIDGE_END = "2026-08-31"
+EMR_EXTENDED_END = "2027-06-30"
+
+
+def emr_support(label: str, today: date) -> tuple[str, str | None, str | None, str] | None:
+    """(status, standard end, extended end, note) for an EMR release label, None when it is not flagged."""
+    try:
+        major, minor = (int(p) for p in str(label).replace("emr-", "").split(".")[:2])
+    except ValueError:
+        return None
+    if major in (2, 3, 4) or (major == 5 and minor < 36) or (major == 6 and minor <= 5):
+        return (classify(today, EMR_BRIDGE_END), EMR_BRIDGE_END, None,
+                f"EMR {major}.{minor}: end of support 2026-09-01, end of life 2027-09-01 (no extended support)")
+    if (major, minor) == (5, 36) or (major == 6 and 6 <= minor <= 15):
+        return (DEPRECATED, EMR_BRIDGE_END, EMR_EXTENDED_END,
+                f"EMR {major}.{minor}: standard support ended {EMR_BRIDGE_END}; free best-effort Extended Support "
+                f"(critical security fixes) until {EMR_EXTENDED_END}")
+    return None
 
 
 @lru_cache(maxsize=4)
@@ -101,6 +137,12 @@ def support_rows(res: ScanResult, today: date | None = None) -> list[dict]:
         if sup:
             add("EC2 Instance", i.get("InstanceId"), i.get("Name"), i.get("Region"), i.get("Account"),
                 i.get("OS"), SOON if sup.startswith("Support ends") else PAST, None, None, sup, "os_support.csv")
+
+    for w in R.get("workspaces", []):        # the desktop OS, like an EC2 instance (not SSM-managed, so no live inventory)
+        sup = str(w.get("OSSupport") or "")
+        if sup:
+            add("WorkSpace", w.get("WorkspaceId"), w.get("UserName"), w.get("Region"), w.get("Account"),
+                w.get("OS"), SOON if sup.startswith("Support ends") else PAST, None, None, sup, "os_support.csv")
 
     runtimes = lambda_runtimes()
     for f in R.get("lambda_functions", []):
@@ -196,6 +238,34 @@ def support_rows(res: ScanResult, today: date | None = None) -> list[dict]:
         elif eng:
             add("OpenSearch Domain", d.get("DomainName"), d.get("DomainName"), d.get("Region"), d.get("Account"),
                 raw, SUPPORTED, None, None, "no end of support announced", "engine_support.csv")
+
+    for b in R.get("mq_brokers", []):
+        if b.get("EngineSupported") in (True, False):
+            add("MQ Broker", b.get("BrokerName"), b.get("BrokerName"), b.get("Region"), b.get("Account"),
+                f"{b.get('Engine')} {b.get('EngineVersion')}", SUPPORTED if b["EngineSupported"] else PAST, None, None,
+                "version is offered by Amazon MQ" if b["EngineSupported"] else
+                "version is no longer in the list Amazon MQ offers (DescribeBrokerEngineTypes): past end of support, "
+                "upgrade the engine" + (f"; pending upgrade to {b['PendingEngineVersion']}" if b.get("PendingEngineVersion") else ""),
+                "mq:DescribeBrokerEngineTypes")
+    for c in R.get("msk_clusters", []):
+        if c.get("VersionStatus") in ("ACTIVE", "DEPRECATED"):
+            dep = c["VersionStatus"] == "DEPRECATED"
+            add("MSK Cluster", c.get("ClusterName"), c.get("ClusterName"), c.get("Region"), c.get("Account"),
+                f"Kafka {c.get('KafkaVersion')}", DEPRECATED if dep else SUPPORTED, None, None,
+                "ListKafkaVersions marks this version DEPRECATED: MSK auto-upgrades clusters after a version's end "
+                "of support date, without notice" if dep else "ACTIVE Kafka version", "kafka:ListKafkaVersions")
+    for n in R.get("sagemaker_notebooks", []):
+        plat = str(n.get("PlatformIdentifier") or "")
+        if plat.startswith("<") or not plat:
+            continue
+        std, note = NOTEBOOK_PLATFORMS.get(plat, (None, "platform with no announced end of support"))
+        add("SageMaker Notebook", n.get("NotebookName"), n.get("NotebookName"), n.get("Region"), n.get("Account"),
+            plat, classify(today, std) if std else SUPPORTED, std, None, note, "aws docs (nbi-al2, nbi-jl)")
+    for e in R.get("emr_clusters", []):
+        s = emr_support(e.get("ReleaseLabel"), today)
+        if s:
+            add("EMR Cluster", e.get("ClusterId"), e.get("Name"), e.get("Region"), e.get("Account"),
+                e.get("ReleaseLabel"), s[0], s[1], s[2], s[3], "aws docs (emr-standard-support)")
 
     out.sort(key=lambda r: (ORDER.get(r["Status"], 9), r["DaysLeft"] if r["DaysLeft"] is not None else 99999,
                             r["ResourceType"], str(r["Resource"])))
