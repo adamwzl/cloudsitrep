@@ -52,7 +52,7 @@ Each scan ends with a banner showing the **full path** of the download and, in C
 | `-p/--profile` | AWS profile (defaults to `AWS_PROFILE` / the default credential chain, so SSO, env vars and instance roles all work) |
 | `-r/--regions` | Comma-separated regions, `all` (default: every enabled region) or `us` (enabled US regions). Mixable, e.g. `us,eu-west-1` |
 | `--boundary FILE` | A file listing the regions to scan (and optionally account IDs, one per line). The scan is limited to them and refuses unlisted accounts. Also `CLOUDSITREP_BOUNDARY` |
-| `-s/--services` | Groups (`core`, `ssm`, `patching`, `ops`, `iam`, `stack`) and/or collector keys |
+| `-s/--services` | Groups (`core`, `ssm`, `patching`, `ops`, `iam`, `stack`, `cost`) and/or collector keys |
 | `-f/--format` | `xlsx`, `html`, `csv`, `json` (comma-separated). Default `xlsx,html` |
 | `--jira-issues FILE` | Your Jira export of CloudSitrep issues, so existing issues get updated instead of created again (default: `jira-issues.csv` in the output folder, if present) |
 | `-o/--output` | Output directory (default `~/cloudsitrep-output`, or `CLOUDSITREP_OUTPUT_ROOT`) |
@@ -65,6 +65,7 @@ Each scan ends with a banner showing the **full path** of the download and, in C
 | `--organization NAME` | Company or organization name for the banner: reports are marked `NAME CONFIDENTIAL` (default `COMPANY CONFIDENTIAL`). With `--marking CUI` the banner stays `CUI` and the name becomes the "Controlled by" line, unless `--cui-designation` is given. Also `CLOUDSITREP_ORGANIZATION`, and asked in the menu |
 | `--cui-designation TEXT` | CUI designation indicator under the banner, e.g. `"Controlled by: ACME IT \| CUI Category: CRIT \| POC: ops@example.mil"` |
 | `--history DIR`, `--no-history` | Where the sitrep history is kept (default `<output>/.cloudsitrep-history`), or turn it off |
+| `--no-resume` | Start over instead of resuming an interrupted scan of the same account and selection (finished tasks are kept 12 hours, so a CloudShell session timeout loses only the task in progress; see CLOUDSHELL.md) |
 | `--no-zip` | Leave the files separate instead of one zip |
 | `--audit-log PATH` | Append a JSON record of the run (`run.sh` always does, to `~/cloudsitrep-output/audit.log`) |
 

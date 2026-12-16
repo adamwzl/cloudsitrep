@@ -194,6 +194,30 @@ class _Unreachable:
         return self._fail if callable(attr) else attr
 
 
+# ---- per-task time limit --------------------------------------------------------------------------
+# The runner gives each task (one collector, one region) a deadline in its worker thread. Every AWS call
+# checks it first, so a task stuck behind a slow or throttled API stops at its next call instead of
+# holding up the whole sitrep. Not a BotoCoreError: it ends the task (reported), it isn't a detail.
+
+_TASK = threading.local()
+
+
+class TaskTimeout(Exception):
+    pass
+
+
+def set_task_deadline(deadline: float | None) -> None:
+    _TASK.deadline = deadline
+
+
+def _check_deadline(**_kwargs) -> None:
+    deadline = getattr(_TASK, "deadline", None)
+    if deadline is not None and time.monotonic() > deadline:
+        minutes = float(os.environ.get("CLOUDSITREP_TASK_MINUTES", "15") or 15)
+        raise TaskTimeout(f"stopped after {minutes:g} minutes; the data read so far is not in the report. "
+                          f"Raise the limit with CLOUDSITREP_TASK_MINUTES, or scan this service on its own")
+
+
 class AwsContext:
     """Account-level context shared by every collector task."""
 
@@ -278,6 +302,7 @@ class AwsContext:
             with self._lock:
                 self.endpoints.add(host)
         client.meta.events.register("before-send", hook)
+        client.meta.events.register("before-call", _check_deadline)
 
     def _region_in_partition(self, region: str) -> bool:
         return region in self.session.get_available_regions("ec2", partition_name=self.partition)

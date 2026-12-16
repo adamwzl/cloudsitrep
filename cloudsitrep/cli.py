@@ -91,6 +91,9 @@ def build_parser() -> argparse.ArgumentParser:
                         "Default: <output>/.cloudsitrep-history")
     s.add_argument("--no-history", dest="use_history", action="store_false", default=True,
                    help="don't read or write history")
+    s.add_argument("--no-resume", dest="resume", action="store_false", default=True,
+                   help="start over instead of resuming an interrupted scan of the same account and selection "
+                        "(CloudShell ends idle sessions; finished tasks are kept 12 hours)")
     s.add_argument("--audit-log", type=Path, default=None,
                    help="append a JSON audit record of this run to this file")
     s.add_argument("--no-zip", dest="zip", action="store_false", default=True,
@@ -302,6 +305,8 @@ def _do_scan(profile, regions, services, formats, output, account_name="", worke
         if cui_hint(aws.partition, mark):
             print(f"  note: {cui_hint(aws.partition, mark)}", file=sys.stderr)
     from .runner import merge_results
+    from . import resume
+    checkpoints = []
     results, access_errors, contexts = [], [], []
     for acct in wanted:
         try:
@@ -319,7 +324,11 @@ def _do_scan(profile, regions, services, formats, output, account_name="", worke
             print(f"error: {exc}", file=sys.stderr)
             return 2
         contexts.append(ctx)
-        results.append(run_scan(ctx, collectors, scan_regions, workers=workers, quiet=quiet))
+        cp = resume.Checkpoint(output, ctx.account, ctx.partition, getattr(ctx, "fips", None), collectors,
+                               scan_regions) if resume.enabled() else None
+        if cp is not None:
+            checkpoints.append(cp)
+        results.append(run_scan(ctx, collectors, scan_regions, workers=workers, quiet=quiet, checkpoint=cp))
     if not results:
         print("error: no account could be scanned", file=sys.stderr)
         return 4
@@ -362,6 +371,8 @@ def _do_scan(profile, regions, services, formats, output, account_name="", worke
             append_audit_record(Path(audit_log), aws, result, paths, account_name, contexts)
         for p in paths:
             print(p)
+    for cp in checkpoints:            # the reports are written: nothing left to resume
+        cp.clear()
     from .runner import scan_status
     status = scan_status(result)
     if not quiet and status != "Complete":
@@ -377,13 +388,27 @@ def do_scan(*args, **kwargs) -> int:
     """Run a scan with a private umask, so every file written (reports, CSV folder, zip, history,
     audit log) is owner-only even without the zip or run.sh."""
     import inspect
-    if inspect.signature(_do_scan).bind(*args, **kwargs).arguments.get("quiet"):
+    bound = inspect.signature(_do_scan).bind(*args, **kwargs).arguments
+    if bound.get("quiet"):
         os.environ["CLOUDSITREP_QUIET"] = "1"
     old = os.umask(0o077)
+    # Progress also goes to <output>/last-run.log for this scan, so a dropped session (CloudShell) still
+    # shows how far it got and what was slow. CLOUDSITREP_RUN_LOG set by the user wins.
+    own_log = not os.environ.get("CLOUDSITREP_RUN_LOG")
+    if own_log:
+        try:
+            out = Path(bound.get("output") or default_output()).expanduser()
+            out.mkdir(parents=True, exist_ok=True)
+            (out / "last-run.log").write_text("", encoding="utf-8")
+            os.environ["CLOUDSITREP_RUN_LOG"] = str(out / "last-run.log")
+        except OSError:
+            own_log = False
     try:
         return _do_scan(*args, **kwargs)
     finally:
         os.umask(old)
+        if own_log:
+            os.environ.pop("CLOUDSITREP_RUN_LOG", None)
 
 def in_cloudshell() -> bool:
     return os.environ.get("AWS_EXECUTION_ENV", "").startswith("CloudShell")
@@ -442,6 +467,8 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if getattr(args, "jira_issues", None):
         os.environ["CLOUDSITREP_JIRA_ISSUES"] = str(args.jira_issues)
+    if not getattr(args, "resume", True):
+        os.environ["CLOUDSITREP_RESUME"] = "off"
     return do_scan(args.profile, args.regions, args.services, args.format, args.output,
                    args.account_name, args.workers, args.fips, args.quiet, args.audit_log, args.zip,
                    args.boundary, args.accounts, args.org, args.role_name, args.marking, args.cui_designation,

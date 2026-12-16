@@ -158,8 +158,9 @@ def test_cli_scan_subset(tmp_path, capsys, monkeypatch):
     assert len(out) == 1 and out[0].endswith("Example - AWS Sitrep - " + out[0].split(" - ")[-1])
     zpath = Path(out[0])
     assert zpath.suffix == ".zip" and result_file.read_text() == str(zpath)
-    # only the zip is left behind - no loose files, no staging folder
-    assert sorted(p.name for p in (tmp_path / "out").iterdir()) == [".cloudsitrep-history", zpath.name]
+    # only the zip (plus the history and the run log) is left behind - no staging or resume folder
+    assert sorted(p.name for p in (tmp_path / "out").iterdir()) == [".cloudsitrep-history", zpath.name,
+                                                                   "last-run.log"]
     names = zipfile.ZipFile(zpath).namelist()
     tops = {n.split("/")[0] for n in names}
     assert tops == {"Report"}                      # one report, nothing failed
@@ -2731,3 +2732,94 @@ def test_menu_validates_and_cancels_cleanly(tmp_path, monkeypatch, capsys, menu_
         raise KeyboardInterrupt
     monkeypatch.setattr("builtins.input", interrupt)
     assert main(["menu"]) == 130 and "Cancelled - nothing was scanned" in capsys.readouterr().out
+
+
+def test_interrupted_scan_resumes_where_it_stopped(tmp_path):
+    """A CloudShell session that times out kills the scan; the next run skips the finished tasks."""
+    from datetime import datetime, timezone
+    from cloudsitrep import runner
+    from cloudsitrep.registry import Collector
+    from cloudsitrep.resume import Checkpoint
+
+    calls = {"a": 0, "b": 0}
+    t = datetime(2026, 12, 16, 6, 0, tzinfo=timezone.utc)
+    state = {"break_b": True}
+
+    def a(ctx):
+        calls["a"] += 1
+        ctx.note("Throttling", "one detail call throttled")
+        return [{"Id": "x", "When": t, "Tags": {"k": "v"}}]
+
+    def b(ctx):
+        calls["b"] += 1
+        if state["break_b"]:
+            raise RuntimeError("session ended")          # stands in for the process being killed mid-task
+        return [{"Id": "y"}]
+    cols = [Collector("a_thing", "A", "ops", "ec2", a), Collector("b_thing", "B", "ops", "ec2", b)]
+
+    class Fake:
+        account, partition, arn, fips = "123456789012", "aws", "arn:aws:iam::123456789012:user/x", False
+        unreachable = set()
+
+        def service_regions(self, s):
+            return set()
+    cp = Checkpoint(tmp_path, "123456789012", "aws", False, cols, [REGION, "us-west-2"])
+    first = runner.run_scan(Fake(), cols, [REGION, "us-west-2"], quiet=True, checkpoint=cp)
+    assert calls == {"a": 2, "b": 2} and len(first.rows["a_thing"]) == 2
+    state["break_b"] = False
+    cp2 = Checkpoint(tmp_path, "123456789012", "aws", False, cols, [REGION, "us-west-2"])
+    second = runner.run_scan(Fake(), cols, [REGION, "us-west-2"], quiet=True, checkpoint=cp2)
+    assert calls == {"a": 2, "b": 4}                      # a: resumed, not re-run; b: failed, so re-run
+    assert second.rows["a_thing"] == first.rows["a_thing"] and second.rows["a_thing"][0]["When"] == t
+    assert len(second.rows["b_thing"]) == 2
+    assert [e["Code"] for e in second.errors] == ["Throttling", "Throttling"]   # notes come back too
+    assert POSIX_MODES is False or all(oct(f.stat().st_mode)[-3:] == "600" for f in cp2.dir.iterdir())
+    # a different selection never reuses it
+    other = Checkpoint(tmp_path, "123456789012", "aws", False, cols[:1], [REGION, "us-west-2"])
+    assert other.load() == {}
+    cp2.clear()
+    assert not (tmp_path / ".cloudsitrep-resume").exists()
+
+
+@mock_aws
+def test_cli_resume_clears_after_report_and_no_resume_starts_over(tmp_path, monkeypatch):
+    from cloudsitrep import resume
+    out = tmp_path / "out"
+    seed()
+    # simulate an earlier interrupted run: one finished task on disk
+    aws = AwsContext()
+    cols = select(["vpcs"])
+    cp = resume.Checkpoint(out, aws.account, aws.partition, aws.fips, cols, [REGION])
+    cp.save("vpcs", REGION, [{"VpcId": "vpc-from-checkpoint", "Name": "", "FlowLogsEnabled": True}], [])
+    assert main(["scan", "-r", REGION, "-s", "vpcs", "-o", str(out), "-q", "--no-zip", "-f", "json"]) == 0
+    js = json.loads(next(out.glob("*.json")).read_text())
+    assert "vpc-from-checkpoint" in json.dumps(js)           # resumed from the checkpoint
+    assert not (out / ".cloudsitrep-resume").exists()         # report written: checkpoint gone
+    assert "Resuming" in (out / "last-run.log").read_text()
+    cp.save("vpcs", REGION, [{"VpcId": "vpc-from-checkpoint"}], [])
+    for f in out.glob("*.json"):
+        f.unlink()
+    assert main(["scan", "-r", REGION, "-s", "vpcs", "-o", str(out), "-q", "--no-zip", "-f", "json",
+                 "--no-resume"]) == 0
+    monkeypatch.delenv("CLOUDSITREP_RESUME", raising=False)
+    assert "vpc-from-checkpoint" not in next(out.glob("*.json")).read_text()
+
+
+@mock_aws
+def test_task_time_limit_stops_a_stuck_task(monkeypatch):
+    import time as _time
+    from cloudsitrep.registry import Collector
+    monkeypatch.setenv("CLOUDSITREP_TASK_MINUTES", "0.002")          # 0.12 s
+    seed()
+
+    def stuck(ctx):
+        ec2 = ctx.client("ec2")
+        ec2.describe_vpcs()                                           # before the deadline: fine
+        _time.sleep(0.3)
+        ec2.describe_vpcs()                                           # after it: stopped here
+        return [{"x": 1}]
+    res = run_scan(AwsContext(), [Collector("stuck_thing", "Stuck", "ops", "ec2", stuck),
+                                  COLLECTORS["vpcs"]], [REGION], quiet=True)
+    err = next(e for e in res.errors if e["Collector"] == "stuck_thing")
+    assert err["Code"] == "TaskTimeout" and "CLOUDSITREP_TASK_MINUTES" in err["Message"]
+    assert res.rows["vpcs"] and not res.rows["stuck_thing"]

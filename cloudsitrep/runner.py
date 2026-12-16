@@ -1,6 +1,7 @@
 """Run collectors concurrently across regions and gather rows and errors."""
 from __future__ import annotations
 
+import os
 import sys
 import threading
 import time
@@ -124,8 +125,33 @@ def scan_status(result: "ScanResult") -> str:
     return "Failed" if not collected else "Partial"
 
 
+def task_minutes() -> float:
+    """How long one task (one collector in one region) may run: CLOUDSITREP_TASK_MINUTES, default 15."""
+    try:
+        return float(os.environ.get("CLOUDSITREP_TASK_MINUTES", "15"))
+    except ValueError:
+        return 15.0
+
+
+def _run_log(msg: str) -> None:
+    """Progress also goes to a file (CLOUDSITREP_RUN_LOG), so it survives a dropped terminal session."""
+    path = os.environ.get("CLOUDSITREP_RUN_LOG")
+    if not path:
+        return
+    try:
+        old = os.umask(0o077)
+        try:
+            with open(path, "a", encoding="utf-8") as fh:
+                fh.write(f"{datetime.now().strftime('%H:%M:%S')} {msg}\n")
+        finally:
+            os.umask(old)
+    except OSError:
+        pass
+
+
 def run_scan(aws: AwsContext, collectors: list[Collector], regions: list[str],
-             workers: int = 8, quiet: bool = False, timeout_minutes: float = 60) -> ScanResult:
+             workers: int = 8, quiet: bool = False, timeout_minutes: float = 60,
+             checkpoint=None) -> ScanResult:
     result = ScanResult(aws.account, aws.partition, aws.arn, regions,
                         started=datetime.now(timezone.utc), collectors=collectors,
                         fips=bool(getattr(aws, "fips", False)))
@@ -142,8 +168,26 @@ def run_scan(aws: AwsContext, collectors: list[Collector], regions: list[str],
             tasks.append((col, region))
 
     def log(msg: str) -> None:
+        _run_log(msg)
         if not quiet:
             print(msg, file=sys.stderr, flush=True)
+
+    def record(col, region, rows, problems):
+        where = "global" if col.is_global else region
+        result.rows[col.key].extend(rows)
+        for p in problems:
+            result.errors.append({"Account": aws.account, "Collector": col.key, "Region": where,
+                                  "Severity": p.get("Severity", "partial"), "Code": p["Code"], "Message": p["Message"]})
+
+    # Resume: tasks an earlier, interrupted run of this same scan already finished
+    done_before = checkpoint.load() if checkpoint is not None else {}
+    resumed = [(c, r) for c, r in tasks if (c.key, r) in done_before]
+    if resumed:
+        for c, r in resumed:
+            record(c, r, *done_before[(c.key, r)])
+        tasks = [(c, r) for c, r in tasks if (c.key, r) not in done_before]
+        log(f"Resuming an interrupted scan: {len(resumed)} task(s) already done, {len(tasks)} to go "
+            f"(--no-resume starts over)")
 
     per_region: dict[str, int] = {}
     for c, r in tasks:
@@ -159,9 +203,19 @@ def run_scan(aws: AwsContext, collectors: list[Collector], regions: list[str],
     last_done = [time.monotonic()]
     stop = threading.Event()
 
+    limit = task_minutes()
+
     def timed(c, r):
+        from .session import set_task_deadline
         started[(c.key, r)] = time.monotonic()
-        return _run_one(aws, c, r)
+        set_task_deadline(time.monotonic() + limit * 60 if limit > 0 else None)
+        try:
+            out = _run_one(aws, c, r)
+        finally:
+            set_task_deadline(None)
+        if checkpoint is not None:
+            checkpoint.save(c.key, r, *out)
+        return out
 
     def heartbeat():
         """When nothing has finished for a minute, say what is still running (and for how long)."""
@@ -191,11 +245,7 @@ def run_scan(aws: AwsContext, collectors: list[Collector], regions: list[str],
             where = "global" if col.is_global else region
             try:
                 rows, problems = fut.result()
-                result.rows[col.key].extend(rows)
-                for p in problems:
-                    result.errors.append({"Account": aws.account, "Collector": col.key, "Region": where,
-                                          "Severity": p.get("Severity", "partial"),
-                                          "Code": p["Code"], "Message": p["Message"]})
+                record(col, region, rows, problems)
                 n_bad = sum(p.get("Severity", "partial") == "partial" for p in problems)
                 flag = f"  ({n_bad} detail calls failed)" if n_bad else ""
                 log(f"  [{done}/{len(tasks)}] {col.key:<24} {where:<16} {len(rows)} rows{flag}")
