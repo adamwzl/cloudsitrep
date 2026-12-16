@@ -143,6 +143,10 @@ def write_xlsx(res: ScanResult, path: Path, account_name: str = "", ops=None, ca
         write_savings_sheets(wb, res, kit)
         write_cost_dashboard(wb.create_sheet("Cost Dashboard"), res, kit.Font, kit.head_font, kit.head_fill,
                              kit.link_font)
+    from .netdiagram import diagrams_for
+    if diagrams_for(res):
+        from .netsheet import SHEET, write_network_sheet
+        write_network_sheet(wb.create_sheet(SHEET), res, diagrams_for(res), account_name, kit.Font)
     if ops is not None and ops[0]:
         write_fix_commands(wb, ops, kit)
     if ops is not None:
@@ -235,6 +239,12 @@ def write_all(res: ScanResult, out_dir: Path, formats: list[str], account_name: 
         else:
             raise ValueError(f"unknown format {fmt!r}; choose from {', '.join(FORMATS)}")
         _progress(f"  done in {_clock() - t0:.0f}s", detail=True)
+    from .netdiagram import diagrams_for
+    if diagrams_for(inv) and ("xlsx" in formats or "html" in formats):
+        from .drawio import to_drawio
+        dpath = _unique(out_dir / f"{base} - Network Diagram.drawio")
+        dpath.write_text(to_drawio(diagrams_for(inv), res.marking, report_title(res, account_name)), encoding="utf-8")
+        written.append(dpath)
     if ops[0]:
         from .tickets import fix_command_rows, write_fix_commands_txt, write_ticket_csvs
         fixes = fix_command_rows(ops[0])

@@ -451,6 +451,31 @@ def dashboard_html(res: ScanResult, ops, sheet_names: set[str]) -> str:
     return "".join(parts)
 
 
+# ---- network diagram ------------------------------------------------------------------------------
+
+NET_NOTE = ("One diagram per account and region, drawn from the scan: VPCs, availability zones, subnets and what runs "
+            "in them. Subnet colour comes from the route tables (public = default route to an internet gateway, "
+            "private = via NAT or a transit / virtual private gateway, isolated = no default route), not from the "
+            "public-IP setting. Solid lines are attachments, dashed lines are VPN and VPC peering. "
+            "Scroll sideways for wide diagrams; hover a shape for details.")
+
+
+def network_html(res: ScanResult, account_name: str = "") -> tuple[str, int]:
+    """The 'Network diagram' section (inline SVG per account and region) and how many diagrams it holds."""
+    from .netdiagram import build, clean, to_svg
+    diagrams = build(res)
+    if not diagrams:
+        return "", 0
+    single = len({d.account for d in diagrams}) == 1
+    parts = []
+    for d in diagrams:
+        if account_name and single:
+            d.title = f"{clean(account_name)} ({d.account}) {d.region}"
+        parts.append(f'<h4>{_e(d.title)}</h4><div class="netscroll">{to_svg(d)}</div>')
+    return (f'<section class="netdiag" id="network"><h3>Network diagram</h3><p class="muted small">{_e(NET_NOTE)}</p>'
+            f'{"".join(parts)}</section>'), len(diagrams)
+
+
 # ---- page -----------------------------------------------------------------------------------------
 
 def write_html(res: ScanResult, path: Path, account_name: str, ops, xlsx: Path | None = None,
@@ -474,6 +499,9 @@ def write_html(res: ScanResult, path: Path, account_name: str, ops, xlsx: Path |
             "regions": len(res.regions), "fips": bool(res.fips), "kev": kev_as_of(),
             "handling": handling_note(marking)}
     dash = dashboard_html(res, ops, names)
+    net, net_count = network_html(res, account_name)
+    dash += net
+    meta["network"] = net_count
     banner = (f'<div class="marking top" role="note">{_e(marking)}'
               + (f'<span class="desig">{_e(res.designation)}</span>' if res.designation else "") + "</div>"
               + f'<div class="marking bottom" role="note">{_e(marking)}</div>') if marking else ""
@@ -555,6 +583,9 @@ svg .axis{stroke:var(--axis);stroke-width:1}svg .grid{stroke:var(--hair);stroke-
 .legend{display:flex;flex-wrap:wrap;gap:6px 14px;margin-top:8px;font-size:12px;color:var(--ink2)}
 .key{display:inline-flex;align-items:center;gap:6px}.key i{width:10px;height:10px;border-radius:3px;display:inline-block}
 .key b{color:var(--ink)}
+.netdiag{margin-top:16px;background:var(--surface);border:1px solid var(--hair);border-radius:10px;padding:14px 16px}
+.netdiag h3{margin:0 0 6px;font-size:14px}.netdiag h4{margin:14px 0 6px;font-size:13px}
+.netscroll{overflow:auto;border:1px solid var(--hair);border-radius:8px;max-height:85vh;background:#fff}.netscroll svg{display:block}
 .muted{color:var(--ink2)}.small{font-size:12px}
 table.mini{border-collapse:collapse;width:100%;font-size:13px}
 table.mini th{text-align:left;color:var(--ink2);font-weight:600;border-bottom:1px solid var(--axis);padding:4px 8px}
@@ -643,6 +674,7 @@ $("foot").textContent = (D.meta.handling ? D.meta.handling + " " : "") + "CloudS
 // ---- side navigation: sections in tab colours (the legend), sheets with sizes
 var side = $("side");
 var home = el("a", "home", "Dashboard"); home.href = "#dashboard"; side.appendChild(home);
+if (D.meta.network){ var nd = el("a", "home", "Network diagram"); nd.href = "#network"; side.appendChild(nd); }
 D.sections.forEach(function(sec, n){
   var d = el("details"); if (n < 3) d.open = true;
   var sm = el("summary"); var sw = el("span", "sw"); sw.style.background = sec.tab; sm.appendChild(sw);
@@ -779,6 +811,7 @@ function route(){
   var m = /^sheet=(.*?)(?:&row=(\d+))?$/.exec(h);
   if (m && idx(m[1]) >= 0){ showSheet(idx(m[1]), m[2] ? +m[2] : 0); return; }
   state.i = -1; $("sheet").classList.add("hidden"); $("dash").classList.remove("hidden");
+  if (h === "network" && $("network")) $("network").scrollIntoView();
   document.querySelectorAll("nav.side a.sheet").forEach(function(a){ a.classList.remove("on"); });
 }
 window.addEventListener("hashchange", route);

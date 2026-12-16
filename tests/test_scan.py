@@ -3562,3 +3562,201 @@ def test_inspector_reachability_off_or_no_ec2_scanning(monkeypatch):
     res = run_scan(AwsContext(), select(["inspector_reachability"]), [REGION], quiet=True)
     assert res.rows["inspector_reachability"] == []
     assert [e["Code"] for e in res.errors] == ["InspectorEc2ScanningOff"]
+
+
+# ---- network diagram ----------------------------------------------------------------------------
+
+def _network_seed():
+    ec2 = boto3.client("ec2", region_name=REGION)
+    vpc = ec2.create_vpc(CidrBlock="10.20.0.0/16")["Vpc"]["VpcId"]
+    ec2.create_tags(Resources=[vpc], Tags=[{"Key": "Name", "Value": "prod-<b>&"}])
+    pub = ec2.create_subnet(VpcId=vpc, CidrBlock="10.20.1.0/24", AvailabilityZone=f"{REGION}a")["Subnet"]["SubnetId"]
+    priv = ec2.create_subnet(VpcId=vpc, CidrBlock="10.20.2.0/24", AvailabilityZone=f"{REGION}a")["Subnet"]["SubnetId"]
+    iso = ec2.create_subnet(VpcId=vpc, CidrBlock="10.20.3.0/24", AvailabilityZone=f"{REGION}b")["Subnet"]["SubnetId"]
+    igw = ec2.create_internet_gateway()["InternetGateway"]["InternetGatewayId"]
+    ec2.attach_internet_gateway(InternetGatewayId=igw, VpcId=vpc)
+    eip = ec2.allocate_address(Domain="vpc")["AllocationId"]
+    nat = ec2.create_nat_gateway(SubnetId=pub, AllocationId=eip)["NatGateway"]["NatGatewayId"]
+    rt_pub = ec2.create_route_table(VpcId=vpc)["RouteTable"]["RouteTableId"]
+    ec2.create_route(RouteTableId=rt_pub, DestinationCidrBlock="0.0.0.0/0", GatewayId=igw)
+    ec2.associate_route_table(RouteTableId=rt_pub, SubnetId=pub)
+    rt_priv = ec2.create_route_table(VpcId=vpc)["RouteTable"]["RouteTableId"]
+    ec2.create_route(RouteTableId=rt_priv, DestinationCidrBlock="0.0.0.0/0", NatGatewayId=nat)
+    ec2.associate_route_table(RouteTableId=rt_priv, SubnetId=priv)
+    # the isolated subnet has no association: it uses the main table, which has only the local route
+    other = ec2.create_vpc(CidrBlock="10.30.0.0/16")["Vpc"]["VpcId"]
+    pcx = ec2.create_vpc_peering_connection(VpcId=vpc, PeerVpcId=other)["VpcPeeringConnection"]["VpcPeeringConnectionId"]
+    ec2.accept_vpc_peering_connection(VpcPeeringConnectionId=pcx)
+    ami = ec2.describe_images(Owners=["amazon"])["Images"][0]["ImageId"]
+    ec2.run_instances(ImageId=ami, MinCount=1, MaxCount=1, InstanceType="t3.micro", SubnetId=priv,
+                      TagSpecifications=[{"ResourceType": "instance", "Tags": [{"Key": "Name", "Value": "app1"}]}])
+    return {"vpc": vpc, "pub": pub, "priv": priv, "iso": iso, "igw": igw, "nat": nat, "pcx": pcx, "other": other}
+
+
+@mock_aws
+def test_network_collectors_and_diagram(tmp_path):
+    import xml.etree.ElementTree as ET
+    from cloudsitrep.netdiagram import Box, Line, build, classify_subnets, to_svg
+    ids = _network_seed()
+    res = run_scan(AwsContext(), select(["vpcs", "subnets", "route_tables", "internet_gateways", "vpc_peering",
+                                         "nat_gateways", "ec2_instances"]), [REGION], quiet=True)
+    assert not [e for e in res.errors if e["Severity"] == "error"], res.errors
+    R = res.rows
+    assert any(r["InternetGatewayId"] == ids["igw"] and r["VpcId"] == ids["vpc"] for r in R["internet_gateways"])
+    assert any(r["VpcPeeringConnectionId"] == ids["pcx"] and r["Status"] == "active" for r in R["vpc_peering"])
+    rt = next(r for r in R["route_tables"] if ids["pub"] in r["_subnets"])
+    assert "0.0.0.0/0 -> " + ids["igw"] in rt["Routes"]
+
+    kinds = {k: v[0] for k, v in classify_subnets(R["subnets"], R["route_tables"]).items()}
+    assert kinds[ids["pub"]] == "subnet_public" and kinds[ids["priv"]] == "subnet_private_nat"
+    assert kinds[ids["iso"]] == "subnet_isolated"
+
+    diagrams = build(res)
+    assert len(diagrams) == 1 and diagrams[0].region == REGION and diagrams[0].account == res.account
+    d = diagrams[0]
+    boxes = [s for s in d.shapes if isinstance(s, Box)]
+    assert {"vpc", "az", "subnet_public", "subnet_private_nat", "subnet_isolated", "igw", "nat", "instance"} \
+        <= {b.kind for b in boxes}
+    assert any(isinstance(s, Line) and s.kind == "peering" for s in d.shapes)
+    assert all(0 <= b.x and b.x + b.w <= d.width and 0 <= b.y and b.y + b.h <= d.height for b in boxes)
+
+    svg = to_svg(d)
+    root = ET.fromstring(svg)                       # well-formed XML
+    text = " ".join(root.itertext())
+    for want in ("app1", ids["pub"], "10.20.1.0/24", "Public", "Isolated", ids["igw"], ids["pcx"], "prod-<b>&"):
+        assert want in text, want
+    assert "<b>" not in svg                         # escaped, never markup
+    assert "cloudsitrep" not in svg.lower() and "sitrep" not in svg.lower()
+
+
+def test_network_diagram_is_bounded_and_skips_empty_scans():
+    from cloudsitrep.netdiagram import MAX_ITEMS, MAX_VPCS, Box, build, to_svg
+    from cloudsitrep.runner import ScanResult
+    empty = ScanResult(account="1", partition="aws", arn="", regions=[REGION], started=datetime.now(timezone.utc))
+    assert build(empty) == []
+    base = {"Account": "111111111111", "Region": REGION}
+    rows = {"vpcs": [{**base, "VpcId": f"vpc-{n:04d}", "Name": "x" * 90} for n in range(MAX_VPCS + 5)],
+            "subnets": [{**base, "SubnetId": "subnet-1", "VpcId": "vpc-0000", "CidrBlock": "10.0.0.0/24",
+                         "AvailabilityZone": f"{REGION}a"}],
+            "ec2_instances": [{**base, "InstanceId": f"i-{n:05d}", "SubnetId": "subnet-1", "State": "running"}
+                              for n in range(MAX_ITEMS + 25)]}
+    res = ScanResult(account="111111111111", partition="aws", arn="", regions=[REGION],
+                     started=datetime.now(timezone.utc), rows=rows)
+    (d,) = build(res)
+    assert sum(b.kind == "vpc" for b in d.shapes if isinstance(b, Box)) == MAX_VPCS
+    assert sum(b.kind == "instance" and b.dot != "" for b in d.shapes if isinstance(b, Box)) == MAX_ITEMS   # not the legend swatch
+    assert any(isinstance(b, Box) and b.label == "+25 more" for b in d.shapes)
+    assert any("more VPC" in n for n in d.notes)
+    assert "..." in to_svg(d)                       # the 90-character names were shortened
+
+
+@mock_aws
+def test_html_report_network_section(tmp_path):
+    from cloudsitrep.output import write_all
+    ids = _network_seed()
+    res = run_scan(AwsContext(), select(["vpcs", "subnets", "route_tables", "internet_gateways", "ec2_instances"]),
+                   [REGION], quiet=True)
+    html_path = next(p for p in write_all(res, tmp_path, ["html"], "Net") if str(p).endswith(".html"))
+    text = html_path.read_text(encoding="utf-8")
+    assert 'id="network"' in text and ids["pub"] in text and "Network diagram" in text
+    svg = text[text.index('<svg xmlns="http://www.w3.org/2000/svg"'):]
+    svg = svg[:svg.index("</svg>") + 6]
+    assert "cloudsitrep" not in svg.lower() and "sitrep" not in svg.lower()
+
+    bare = run_scan(AwsContext(), select(["s3_buckets"]), [REGION], quiet=True)   # no VPC data collected
+    (tmp_path / "bare").mkdir()
+    bare_html = next(p for p in write_all(bare, tmp_path / "bare", ["html"], "Bare") if str(p).endswith(".html"))
+    assert 'id="network"' not in bare_html.read_text(encoding="utf-8")
+
+
+def _png_pixels(data):
+    """(width, height, rows of RGB bytes) from our own PNG (8-bit RGB, filter 0)."""
+    import struct
+    import zlib
+    assert data[:8] == b"\x89PNG\r\n\x1a\n"
+    w, h = struct.unpack(">II", data[16:24])
+    idat, pos = b"", 8
+    while pos < len(data):
+        n = struct.unpack(">I", data[pos:pos + 4])[0]
+        if data[pos + 4:pos + 8] == b"IDAT":
+            idat += data[pos + 8:pos + 8 + n]
+        pos += 12 + n
+    raw = zlib.decompress(idat)
+    stride = 1 + w * 3
+    assert len(raw) == h * stride
+    return w, h, [raw[y * stride + 1:(y + 1) * stride] for y in range(h)]
+
+
+@mock_aws
+def test_network_diagram_png_xlsx_and_drawio(tmp_path):
+    import re
+    import xml.etree.ElementTree as ET
+    import zipfile
+    from cloudsitrep import drawio, rasterdiagram
+    from cloudsitrep.netdiagram import PALETTE, Box, build
+    from cloudsitrep.output import write_all
+    ids = _network_seed()
+    res = run_scan(AwsContext(), select(["vpcs", "subnets", "route_tables", "internet_gateways", "vpc_peering",
+                                         "nat_gateways", "ec2_instances"]), [REGION], quiet=True)
+    res.marking = "CUI"
+    (d,) = build(res)
+
+    assert all(chr(c) in rasterdiagram.FONT or chr(c) == " " for c in range(32, 127))
+    png = rasterdiagram.to_png(d, 2, "CUI")
+    w, h, rows = _png_pixels(png)
+    lw, lh = rasterdiagram.canvas_size(d, "CUI")
+    assert (w, h) == (d.width * 2, d.height * 2 + 2 * rasterdiagram.BANNER_H * 2) == (lw * 2, lh * 2)
+    assert tuple(rows[3][6:9]) == (0x50, 0x2B, 0x85) and tuple(rows[h - 3][6:9]) == (0x50, 0x2B, 0x85)   # CUI banners
+    pub = next(b for b in d.shapes if isinstance(b, Box) and b.kind == "subnet_public")
+    px, py = int(pub.x * 2) + 6, int((pub.y + pub.h - 3) * 2) + rasterdiagram.BANNER_H * 2
+    fill = PALETTE["subnet_public"][0].lstrip("#")
+    assert rows[py][px * 3:px * 3 + 3].hex() == fill
+    w1, h1, _ = _png_pixels(rasterdiagram.to_png(d, 1))
+    assert (w1, h1) == (d.width, d.height)           # no marking: no banner strips
+
+    out = write_all(res, tmp_path, ["xlsx", "html"], "Net")
+    xlsx = next(p for p in out if p.suffix == ".xlsx" and "Scan Errors" not in p.name)
+    drawio_path = next(p for p in out if p.suffix == ".drawio")
+    assert drawio_path.name.endswith(" - Network Diagram.drawio")
+    with zipfile.ZipFile(xlsx) as z:
+        assert "xl/media/image1.png" in z.namelist()
+        assert z.read("xl/media/image1.png")[:8] == b"\x89PNG\r\n\x1a\n"
+        assert not [n for n in z.namelist() if b"sitrep" in z.read(n).lower()]
+    import openpyxl
+    wb = openpyxl.load_workbook(xlsx)
+    assert "Network Diagram" in wb.sheetnames
+    ws = wb["Network Diagram"]
+    assert ws["A1"].value == "CUI" and ws["A2"].value == "Net - Network Diagram"
+    assert f"123456789012 {REGION}" in [c.value for c in ws["A"]]
+    wb2 = openpyxl.Workbook()
+    from cloudsitrep.netsheet import write_network_sheet
+    write_network_sheet(wb2.active, res, [d], "", openpyxl.styles.Font)
+    assert len(wb2.active._images) == 1 and wb2.active._images[0].width == d.width
+
+    text = drawio_path.read_text(encoding="utf-8")
+    assert "sitrep" not in text.lower()
+    root = ET.fromstring(text)
+    pages = root.findall("diagram")
+    assert len(pages) == 1 and pages[0].get("name") == f"123456789012 {REGION}"
+    values = {c.get("value") for c in root.iter("mxCell")}
+    assert any("10.20.1.0/24" in (v or "") for v in values) and "CUI" in values
+    assert any("prod-<b>&" in (v or "") for v in values)
+    cells = [c for c in root.iter("mxCell")]
+    assert len({c.get("id") for c in cells}) == len(cells)
+    styles = [c.get("style") or "" for c in cells]
+    used = {n for s in styles for n in re.findall(r"mxgraph\.aws4\.([A-Za-z0-9_]+)", s)}
+    assert used and used <= drawio.AWS4_NAMES
+    assert any("grIcon=mxgraph.aws4.group_vpc2" in s for s in styles)
+    assert any("group_security_group" in s and "7AA116" in s for s in styles)       # the public subnet
+    assert any("resIcon=mxgraph.aws4.ec2;" in s for s in styles)                    # the instance
+    assert any("resIcon=mxgraph.aws4.internet_gateway;" in s for s in styles)
+    assert any("resIcon=mxgraph.aws4.nat_gateway;" in s for s in styles)
+    assert ids["pub"] in text
+
+    bare = run_scan(AwsContext(), select(["s3_buckets"]), [REGION], quiet=True)
+    (tmp_path / "bare").mkdir()
+    bout = write_all(bare, tmp_path / "bare", ["xlsx", "html"], "Bare")
+    assert not [p for p in bout if p.suffix == ".drawio"]
+    bx = next(p for p in bout if p.suffix == ".xlsx" and "Scan Errors" not in p.name)
+    assert "Network Diagram" not in openpyxl.load_workbook(bx).sheetnames
+    assert "xl/media/image1.png" not in zipfile.ZipFile(bx).namelist()

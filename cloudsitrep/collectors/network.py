@@ -42,6 +42,75 @@ def subnets(ctx):
     return rows
 
 
+@collector("internet_gateways", "Internet Gateways", "core", "ec2", actions=["ec2:DescribeInternetGateways"])
+def internet_gateways(ctx):
+    rows = []
+    for g in paginate(ctx.client("ec2"), "describe_internet_gateways", "InternetGateways"):
+        att = g.get("Attachments", [])
+        rows.append({
+            "InternetGatewayId": g["InternetGatewayId"],
+            "Name": name_tag(g.get("Tags")),
+            "VpcId": join(a.get("VpcId") for a in att),
+            "State": join(a.get("State") for a in att) or "detached",
+            "Tags": tags_str(g.get("Tags")),
+        })
+    return rows
+
+
+# Route targets in the order they are told apart (boto3 Route keys): a route has exactly one.
+_ROUTE_TARGETS = ("GatewayId", "NatGatewayId", "TransitGatewayId", "VpcPeeringConnectionId",
+                  "EgressOnlyInternetGatewayId", "InstanceId", "NetworkInterfaceId", "LocalGatewayId",
+                  "CarrierGatewayId", "CoreNetworkArn")
+
+
+def _route(r):
+    dest = r.get("DestinationCidrBlock") or r.get("DestinationIpv6CidrBlock") or r.get("DestinationPrefixListId", "")
+    target = next((r[k] for k in _ROUTE_TARGETS if r.get(k)), "")
+    return [dest, target, r.get("State", "active")]
+
+
+@collector("route_tables", "Route Tables", "core", "ec2", actions=["ec2:DescribeRouteTables"])
+def route_tables(ctx):
+    """One row per route table. The hidden `_routes` / `_subnets` / `_vgws` drive the network diagram's
+    public / private classification (a subnet with no explicit association uses its VPC's main table)."""
+    rows = []
+    for t in paginate(ctx.client("ec2"), "describe_route_tables", "RouteTables"):
+        assoc = t.get("Associations", [])
+        routes = [_route(r) for r in t.get("Routes", []) if r.get("GatewayId") != "local"]
+        rows.append({
+            "RouteTableId": t["RouteTableId"],
+            "Name": name_tag(t.get("Tags")),
+            "VpcId": t.get("VpcId"),
+            "Main": any(a.get("Main") for a in assoc),
+            "Subnets": join(a["SubnetId"] for a in assoc if a.get("SubnetId")),
+            "Routes": join(f"{d} -> {tg}" + (" (blackhole)" if st == "blackhole" else "") for d, tg, st in routes),
+            "Tags": tags_str(t.get("Tags")),
+            "_subnets": sorted(a["SubnetId"] for a in assoc if a.get("SubnetId")),
+            "_routes": routes,
+            "_vgws": sorted({g["GatewayId"] for g in t.get("PropagatingVgws", []) if g.get("GatewayId")}
+                            | {tg for _, tg, _ in routes if tg.startswith("vgw-")}),
+        })
+    return rows
+
+
+@collector("vpc_peering", "VPC Peering Connections", "core", "ec2", actions=["ec2:DescribeVpcPeeringConnections"])
+def vpc_peering(ctx):
+    rows = []
+    for c in paginate(ctx.client("ec2"), "describe_vpc_peering_connections", "VpcPeeringConnections"):
+        req, acc = c.get("RequesterVpcInfo") or {}, c.get("AccepterVpcInfo") or {}
+        rows.append({
+            "VpcPeeringConnectionId": c["VpcPeeringConnectionId"],
+            "Name": name_tag(c.get("Tags")),
+            "Status": (c.get("Status") or {}).get("Code"),
+            "RequesterVpc": req.get("VpcId"), "RequesterAccount": req.get("OwnerId"),
+            "RequesterRegion": req.get("Region"), "RequesterCidr": req.get("CidrBlock", ""),
+            "AccepterVpc": acc.get("VpcId"), "AccepterAccount": acc.get("OwnerId"),
+            "AccepterRegion": acc.get("Region"), "AccepterCidr": acc.get("CidrBlock", ""),
+            "Tags": tags_str(c.get("Tags")),
+        })
+    return rows
+
+
 def _ports(p):
     if p.get("IpProtocol") == "-1":
         return "all"
@@ -165,6 +234,7 @@ def _elbv2_rows(ctx):
             "CreatedTime": lb.get("CreatedTime"),
             "_arn": arn,
             "_instances": sorted(targets),
+            "_subnets": sorted(z["SubnetId"] for z in lb.get("AvailabilityZones", []) if z.get("SubnetId")),
         })
     return rows
 
@@ -190,6 +260,7 @@ def _classic_rows(ctx):
             "SecurityGroups": join(lb.get("SecurityGroups", [])),
             "CreatedTime": lb.get("CreatedTime"),
             "_instances": sorted(i.get("InstanceId", "") for i in lb.get("Instances", []) if i.get("InstanceId")),
+            "_subnets": sorted(lb.get("Subnets", [])),
         })
     return rows
 

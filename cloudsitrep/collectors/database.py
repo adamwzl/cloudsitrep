@@ -27,6 +27,10 @@ def rds_instances(ctx):
             "Tags": tags_str(d.get("TagList")),
             "_tags": tag_dict(d.get("TagList")),
             "_arn": d.get("DBInstanceArn", ""),
+            # where the diagram draws it: the subnet group's subnets (and the zone the instance runs in)
+            "_subnets": [s["SubnetIdentifier"] for s in (d.get("DBSubnetGroup") or {}).get("Subnets", [])
+                         if s.get("SubnetIdentifier")],
+            "_az": d.get("AvailabilityZone", ""),
         })
     return rows
 

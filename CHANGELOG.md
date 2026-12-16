@@ -6,6 +6,11 @@ Builds delivered between 0.1.0 and 0.2.0 still reported version 0.1.0; they are 
 
 ## [Unreleased]
 
+### Added
+- **Network diagram** in the HTML report (a "Network diagram" section on the dashboard and in the side menu): one diagram per account and region, drawn from the scan. VPCs, a column per availability zone, subnets coloured by what their route table does (public / private via NAT / private via transit or virtual private gateway / isolated), the instances, load balancers, databases and NAT gateways in each subnet, internet gateways, VPC endpoints, transit gateways with their VPC attachments, Site-to-Site VPN, Direct Connect and VPC peering. Wide or busy accounts stay readable: 30 VPCs, 12 subnets per zone and 8 resources per subnet are drawn, the rest are counted.
+- The diagram is also a **Network Diagram sheet** in the Excel report (a picture per account and region, drawn in pure Python so nothing new is installed; the sheet is skipped when there is nothing to draw) and a **`<name> - Network Diagram.drawio`** file next to the reports. The .drawio opens in draw.io / diagrams.net (the free desktop app works offline), one page per region, and uses draw.io's own AWS icon set (VPC, subnet and availability-zone groups, EC2, internet / NAT / transit / virtual private gateways, Direct Connect, load balancers, RDS, VPC endpoints) by name, so no artwork is bundled. The report marking is on the picture and the .drawio too.
+- New sheets **Route Tables**, **Internet Gateways** and **VPC Peering Connections** (group `core`; the diagram needs them). New read-only IAM actions: `ec2:DescribeRouteTables`, `ec2:DescribeInternetGateways`, `ec2:DescribeVpcPeeringConnections` (all three policy files updated).
+
 ## [0.16.0] - 2026-12-16
 
 ### Added

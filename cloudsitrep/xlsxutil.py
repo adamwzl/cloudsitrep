@@ -106,6 +106,9 @@ def _rewrite_app_props(path: Path) -> None:
 DATA_HEADER_ROW = 2
 
 
+MARKING_PURPLE, MARKING_RED = "502B85", "C00000"   # CUI, everything else (the diagram picture uses them too)
+
+
 def banner(ws, res: ScanResult) -> None:
     """On-screen handling banner as the first row(s) of a sheet (the print header carries it too)."""
     from openpyxl.styles import Alignment, Font, PatternFill
@@ -114,7 +117,7 @@ def banner(ws, res: ScanResult) -> None:
     ws.append((res.marking,))
     cell = ws.cell(row=ws.max_row, column=1)
     cell.font = Font(name="Calibri", size=12, bold=True, color="FFFFFF")
-    colour = "502B85" if res.marking == "CUI" else "C00000"
+    colour = MARKING_PURPLE if res.marking == "CUI" else MARKING_RED
     cell.alignment = Alignment(horizontal="left")
     for c in range(1, 9):
         ws.cell(row=ws.max_row, column=c).fill = PatternFill("solid", fgColor=colour)

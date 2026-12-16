@@ -19,8 +19,8 @@ SECTIONS = [
     ("Compute", "2E75B6", ["OS Summary", "Software Summary"],
      ["ec2_instances", "ec2_health", "software_inventory", "autoscaling_groups", "beanstalk_environments",
       "lambda_functions", "ecs_clusters", "ecr_repositories", "eks_clusters"]),
-    ("Network", "00B0F0", [],
-     ["vpcs", "subnets", "security_group_rules", "load_balancers", "nat_gateways", "vpc_endpoints",
+    ("Network", "00B0F0", ["Network Diagram"],
+     ["vpcs", "subnets", "route_tables", "internet_gateways", "vpc_peering", "security_group_rules", "load_balancers", "nat_gateways", "vpc_endpoints",
       "transit_gateways", "vpn_connections", "direct_connect", "elastic_ips", "network_interfaces",
       "route53_zones", "cloudfront_distributions", "api_gateways", "acm_certificates"]),
     ("Storage & backup", "548235", [],
@@ -51,6 +51,7 @@ SECTION_NOTES = {
 }
 # One line per sheet for the Briefing's workbook guide (collector key, or report sheet name)
 SHEET_NOTES = {
+    "Network Diagram": "Picture of the VPCs, subnets (public / private by route table) and what runs in them, per region.",
     "Briefing": "One-page report: bottom line, key figures against the last run, top actions, this guide.",
     "Summary": "Run details and resource counts per service, region and account.",
     "Fix First": "Instances to fix first, ranked: exploited CVEs x internet exposure x patch age, with why.",
@@ -104,6 +105,9 @@ SHEET_NOTES = {
     "ecr_repositories": "Container image repositories: scanning and tag immutability.",
     "eks_clusters": "EKS clusters: Kubernetes version and endpoint access.",
     "vpcs": "VPCs and their CIDR ranges.",
+    "route_tables": "Route tables: associated subnets and routes (decides public / private in the network diagram).",
+    "internet_gateways": "Internet gateways and the VPC each is attached to.",
+    "vpc_peering": "VPC peering connections: both sides, accounts, regions and status.",
     "subnets": "Subnets: zone, CIDR, free IP addresses, public IP on launch.",
     "security_group_rules": "Every security group rule, one per line: who can reach what.",
     "load_balancers": "Load balancers: type, scheme, listeners.",
