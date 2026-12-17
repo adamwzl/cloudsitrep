@@ -316,8 +316,19 @@ def write_all(res: ScanResult, out_dir: Path, formats: list[str], account_name: 
         if fixes:
             written.append(write_fix_commands_txt(fixes, _unique(out_dir / f"{base} - Fix Commands.txt"),
                                                   report_title(res, account_name) + " - Fix Commands"))
-            written.append(write_fix_script(fixes, _unique(out_dir / f"{base} - Fix Script.sh"),
-                                            report_title(res, account_name) + " - Fix Script", res.marking))
+            from .fixrisk import risk_for
+            low = [r for r in fixes if risk_for(r["Check"], r["Command"]) == "low"]
+            review = [r for r in fixes if risk_for(r["Check"], r["Command"]) != "low"]
+            low_path = _unique(out_dir / f"{base} - Fix Script - Low Risk.sh") if low else None
+            review_path = _unique(out_dir / f"{base} - Fix Script - Review First.sh") if review else None
+            title = report_title(res, account_name)
+            if low_path:
+                written.append(write_fix_script(low, low_path, title + " - Fix Script - Low Risk", res.marking,
+                                                risk="low", other_name=review_path.name if review_path else ""))
+            if review_path:
+                written.append(write_fix_script(review, review_path, title + " - Fix Script - Review First",
+                                                res.marking, risk="review",
+                                                other_name=low_path.name if low_path else ""))
         tdir = _unique(out_dir / f"{base} Tickets")
         write_ticket_csvs(res, ops[0], tdir, base)
         written.append(tdir)

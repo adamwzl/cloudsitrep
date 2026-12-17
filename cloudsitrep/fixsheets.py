@@ -62,7 +62,7 @@ def write_operations_checks(wb, res: ScanResult, ops, kit) -> None:
 
 def write_fix_commands(wb, ops, kit) -> None:
     """The Fix Commands sheet: ready-to-run CLI fixes per check."""
-    from openpyxl.styles import Alignment
+    from openpyxl.styles import Alignment, PatternFill
     from openpyxl.utils import get_column_letter
     Font = kit.Font
     start_table, style_header, filter_all, autosize = (kit.start_table, kit.style_header, kit.filter_all,
@@ -70,7 +70,8 @@ def write_fix_commands(wb, ops, kit) -> None:
     from .tickets import fix_command_rows
     fixes = fix_command_rows(ops[0])
     sh = wb.create_sheet("Fix Commands")
-    cols = ["Severity", "Due", "Check", "Account", "Region", "Resources", "Command", "ResourceIds", "FindingIds"]
+    cols = ["Severity", "Risk", "Due", "Check", "Account", "Region", "Resources", "Command", "Impact",
+            "ResourceIds", "FindingIds"]
     start_table(sh, cols)
     for r in fixes:
         sh.append([_cell(r[c]) for c in cols])
@@ -84,8 +85,18 @@ def write_fix_commands(wb, ops, kit) -> None:
     for row in sh.iter_rows(min_row=DATA_HEADER_ROW + 1, min_col=cols.index("Command") + 1,
                             max_col=cols.index("Command") + 1):
         row[0].alignment = Alignment(wrap_text=True, vertical="top")
+    impact_col = cols.index("Impact") + 1
+    sh.column_dimensions[get_column_letter(impact_col)].width = 60
+    review_fill = PatternFill("solid", start_color="F8CBAD", end_color="F8CBAD")
+    risk_col = cols.index("Risk") + 1
+    for row in sh.iter_rows(min_row=DATA_HEADER_ROW + 1, max_row=DATA_HEADER_ROW + len(fixes)):
+        row[impact_col - 1].alignment = Alignment(wrap_text=True, vertical="top")
+        if row[risk_col - 1].value == "Review first":
+            row[risk_col - 1].fill = review_fill
     sh.append(())
     sh.append(("", "", "These are never run automatically. Review each command, run it with an operator role, "
-                       "then re-run the scan to confirm. Also saved as '... - Fix Commands.txt', and as a script that "
-                       "previews and runs them check by check: '... - Fix Script.sh'."))
+                       "then re-run the scan to confirm. Also saved as '... - Fix Commands.txt', and as two scripts "
+                       "that preview and run them check by check: '... - Fix Script - Low Risk.sh' (protection, "
+                       "logging, scanning) and '... - Fix Script - Review First.sh' (changes that can interrupt "
+                       "users or delete data, with extra safeguards)."))
     sh.cell(row=sh.max_row, column=3).font = Font(italic=True, color="666666")

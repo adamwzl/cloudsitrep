@@ -6,6 +6,10 @@ Builds delivered between 0.1.0 and 0.2.0 still reported version 0.1.0; they are 
 
 ## [Unreleased]
 
+### Changed
+
+- **The Fix Script is now two scripts, split by risk.** `... - Fix Script - Low Risk.sh` holds changes that don't interrupt anyone or delete anything: protection, logging and scanning. `... - Fix Script - Review First.sh` holds changes that can interrupt users, change running workloads or delete data: patch installs (they reboot when needed), reboots, stopping zombie instances, requiring IMDSv2, instance refreshes, Beanstalk platform updates, turning on RDS backups, gp2 to gp3, log retention, and deleting network interfaces and security groups. A fix that isn't on the low-risk list always goes to Review First. The Review First script shows each check's *Impact*, *Before you run* and *Undo* (from the AWS documentation), needs `--change TEXT` (a change ticket or approval reference, logged) with `--apply`, makes you type the account ID, takes only the full word `yes` per check with no "run all the rest", and re-checks each network interface (still `available`) and security group (no network interface uses it) just before deleting it. The Fix Commands sheet and `.txt` gain *Risk* and *Impact*, and so does the *fix_commands* source in Export / drill-down. The old `... - Fix Script.sh` name is gone.
+
 ## [0.26.0] - 2026-12-17
 
 ### Changed

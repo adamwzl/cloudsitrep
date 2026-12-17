@@ -1,6 +1,9 @@
-"""The "Fix Script.sh" file: the fix commands as a bash script a human reviews and runs.
+"""The fix scripts: the fix commands as bash scripts a human reviews and runs.
 
-CloudSitrep itself never runs a fix. The script previews by default; with --apply it asks before each check.
+CloudSitrep itself never runs a fix. There are two scripts, split by fixrisk.risk_for: "Low Risk" (protection,
+logging, scanning) and "Review First" (changes that can interrupt users or delete data; it adds a change
+reference, a typed account ID, a typed yes per check and re-checks before each delete). Both preview by
+default; with --apply they ask before each check.
 Everything that comes from AWS data (resource IDs, names) goes through shlex.quote, so nothing in it can
 break out of its quoting.
 """
@@ -33,6 +36,19 @@ _USAGE = [
     "  --log FILE                       where --apply writes its log (default ./fix-run-YYYYmmdd-HHMMSS.log)",
     "  --help",
     "Review every command before you run it. Run with an operator role for the account named on each check.",
+    "Re-run the scan afterwards to confirm.",
+]
+_USAGE_REVIEW = [
+    'bash "<file>"                      preview: print every check, its impact and command, run nothing (the default)',
+    'bash "<file>" --apply --change TEXT  run: you type the account ID, then answer each check with yes, no or quit',
+    "options:",
+    "  --change TEXT                    change ticket or approval reference; required with --apply, written to the log",
+    "  --only TEXT                      only checks whose name contains TEXT (case-insensitive; repeatable)",
+    "  --severity High|Medium|Low       that severity and above",
+    "  --log FILE                       where --apply writes its log (default ./fix-run-YYYYmmdd-HHMMSS.log)",
+    "  --help",
+    "Read the Impact, Before you run and Undo lines of every check. Run with an operator role for the account "
+    "named on each check.",
     "Re-run the scan afterwards to confirm.",
 ]
 
@@ -97,8 +113,25 @@ def _logical_lines(cmd: str) -> list[str]:
     return [ln for ln in lines if ln.strip()]
 
 
-def _build(cmd: str) -> tuple[list[str], set[str], bool]:
-    """(bash body lines, setting variables needed, needs manual values) for one command text."""
+def _guard_for(code: str):
+    """(guard function, resource id, region) when `code` is exactly the delete command command_for writes."""
+    try:
+        t = shlex.split(code)
+    except ValueError:
+        return None
+    if len(t) == 7 and t[3] == "--network-interface-id" and t[5] == "--region" and t[:3] == [
+            "aws", "ec2", "delete-network-interface"]:
+        return "guard_eni", t[4], t[6]
+    if len(t) == 7 and t[3] == "--group-id" and t[5] == "--region" and t[:3] == ["aws", "ec2", "delete-security-group"]:
+        return "guard_sg", t[4], t[6]
+    return None
+
+
+def _build(cmd: str, review: bool = False) -> tuple[list[str], set[str], bool]:
+    """(bash body lines, setting variables needed, needs manual values) for one command text.
+
+    In the review script a delete line is wrapped in a guard that re-checks the resource first; a delete
+    line it can't parse is left as a note to run by hand."""
     items: list[tuple[str, str]] = []      # ("note", text) | ("run", code with placeholders)
     manual = False
     for line in _logical_lines(cmd):
@@ -113,6 +146,8 @@ def _build(cmd: str) -> tuple[list[str], set[str], bool]:
         if code:
             unquoted = "".join(t for t, quoted in parts if not quoted)
             if _OTHER.search(_KNOWN.sub("", unquoted)):
+                manual = True
+            if review and _DELETES.match(code) and _guard_for(code) is None:
                 manual = True
             items.append(("run", code))
     body: list[str] = []
@@ -130,7 +165,11 @@ def _build(cmd: str) -> tuple[list[str], set[str], bool]:
                 part = _KNOWN.sub(lambda m: '"${%s}"' % (SETTINGS[m.group(0)][0] if m.group(0) in SETTINGS
                                                          else "PARTITION"), part)
             out.append(part)
-        body.append("run " + "".join(out))
+        line = "run " + "".join(out)
+        guard = _guard_for(text) if review else None
+        if guard:
+            line = f"if {guard[0]} {shlex.quote(guard[1])} {shlex.quote(guard[2])}; then {line}; fi"
+        body.append(line)
     return body or [":"], needs, manual
 
 
@@ -142,7 +181,13 @@ MIN_SEV=""
 LOG=""
 DRY=1
 CUR_ACCT=""
+#@LOW
 RUN_ALL=0
+#@REVIEW
+CHANGE=""
+ANSWER_TEXT=""
+N_GUARD=0
+#@END
 QUIT=0
 GROUP_FAILED=0
 CMD_OK=0
@@ -238,6 +283,13 @@ while [ $# -gt 0 ]; do
       LOG="$2"
       shift
       ;;
+#@REVIEW
+    --change)
+      [ $# -ge 2 ] || die_usage "--change needs a change ticket or approval reference"
+      CHANGE="$2"
+      shift
+      ;;
+#@END
     --help | -h)
       usage
       exit 0
@@ -246,6 +298,15 @@ while [ $# -gt 0 ]; do
   esac
   shift
 done
+
+#@REVIEW
+if [ "$MODE" = apply ] && [ -z "$(printf '%s' "$CHANGE" | tr -d '[:space:]')" ]; then
+  printf '%s: --apply needs --change TEXT, the change ticket or approval reference for this run.\n' "${0##*/}" >&2
+  printf 'Changes in this script can interrupt users or delete data, so each run is tied to an approval.\n' >&2
+  printf 'Preview (no --apply) needs nothing.\n' >&2
+  exit 2
+fi
+#@END
 
 selected() {
   local n=$1 hay t
@@ -289,6 +350,11 @@ show_group() {
   ref="G_IDS_$n[@]"
   ids=("${!ref}")
   print_ids "${ids[@]}"
+#@REVIEW
+  printf '  Impact: %s\n' "${G_IMPACT[$n]}"
+  printf '  Before you run: %s\n' "${G_BEFORE[$n]}"
+  printf '  Undo: %s\n' "${G_UNDO[$n]}"
+#@END
   DRY=1
   "g$n"
 }
@@ -304,6 +370,7 @@ missing_settings() {
 }
 
 ANSWER=""
+#@LOW
 ask() {
   local ans
   while :; do
@@ -322,6 +389,63 @@ ask() {
     esac
   done
 }
+#@REVIEW
+ask() {
+  local ans
+  while :; do
+    printf '  Type yes to run this check, no to skip, quit to stop: '
+    if ! IFS= read -r ans; then
+      printf '\n'
+      ANSWER=q
+      ANSWER_TEXT="(end of input)"
+      return
+    fi
+    ans=${ans%$'\r'}
+    ANSWER_TEXT=$ans
+    case "$(lc "$ans")" in
+      yes) ANSWER=y; return ;;
+      no) ANSWER=n; return ;;
+      quit) ANSWER=q; return ;;
+    esac
+  done
+}
+
+# Re-check just before a delete: AWS state may have changed since the scan. Return 0 to go ahead.
+guard_eni() {
+  local st
+  if [ "$DRY" = 1 ]; then
+    printf "  (before deleting %s: checks that its status is still 'available'; skips it if not)\n" "$1"
+    return 0
+  fi
+  st=$(aws ec2 describe-network-interfaces --network-interface-ids "$1" --region "$2" \
+    --query 'NetworkInterfaces[0].Status' --output text </dev/null 2>/dev/null) || st="unknown (lookup failed)"
+  [ -n "$st" ] || st="unknown"
+  if [ "$st" = available ]; then
+    return 0
+  fi
+  N_GUARD=$((N_GUARD + 1))
+  printf '  Skipped %s: status is now %s\n' "$1" "$st"
+  log "  Skipped $1: status is now $st"
+  return 1
+}
+
+guard_sg() {
+  local cnt
+  if [ "$DRY" = 1 ]; then
+    printf '  (before deleting %s: checks that no network interface uses it; skips it if one does)\n' "$1"
+    return 0
+  fi
+  cnt=$(aws ec2 describe-network-interfaces --filters "Name=group-id,Values=$1" --region "$2" \
+    --query 'length(NetworkInterfaces)' --output text </dev/null 2>/dev/null) || cnt="unknown (lookup failed)"
+  if [ "$cnt" = 0 ]; then
+    return 0
+  fi
+  N_GUARD=$((N_GUARD + 1))
+  printf '  Skipped %s: %s network interface(s) still use it\n' "$1" "$cnt"
+  log "  Skipped $1: network interfaces still use it ($cnt)"
+  return 1
+}
+#@END
 
 if [ "$MODE" = apply ]; then
   command -v aws >/dev/null 2>&1 || { echo "The aws CLI is not on PATH." >&2; exit 1; }
@@ -338,8 +462,34 @@ if [ "$MODE" = apply ]; then
   }
   read -r CUR_ACCT CUR_ARN <<<"$ident"
   PARTITION=$(printf '%s' "$CUR_ARN" | cut -d: -f2)
+#@LOW
   log "Fix script run, account $CUR_ACCT, $CUR_ARN"
   printf 'Running as account %s (%s). Log: %s\n' "$CUR_ACCT" "$CUR_ARN" "$LOG"
+#@REVIEW
+  log "Fix script run (review first), account $CUR_ACCT, $CUR_ARN"
+  log "Change reference: $CHANGE"
+  nsel=0
+  k=1
+  while [ "$k" -le "$GROUP_COUNT" ]; do
+    if selected "$k"; then
+      nsel=$((nsel + 1))
+    fi
+    k=$((k + 1))
+  done
+  printf '\nAccount:          %s\nIdentity:         %s\nChange reference: %s\nChecks selected:  %s\nLog:              %s\n' \
+    "$CUR_ACCT" "$CUR_ARN" "$CHANGE" "$nsel" "$LOG"
+  printf 'These changes can interrupt users or delete data in this account.\n'
+  printf 'Type the account ID to continue (anything else stops, and nothing is run): '
+  IFS= read -r typed || typed=""
+  typed=${typed%$'\r'}
+  log "Account ID typed: $typed"
+  if [ "$typed" != "$CUR_ACCT" ]; then
+    printf 'That is not the account ID. Nothing was run.\n'
+    log "Stopped: the account ID did not match. Nothing was run."
+    exit 1
+  fi
+  log "Account ID confirmed."
+#@END
 fi
 
 n=1
@@ -368,11 +518,16 @@ while [ "$n" -le "$GROUP_COUNT" ]; do
         printf '  Skipped: set %s at the top of this script.\n' "$miss"
         N_SKIP=$((N_SKIP + 1))
       else
+#@LOW
         if [ "$RUN_ALL" = 1 ]; then
           ANSWER=y
         else
           ask
         fi
+#@REVIEW
+        ask
+        log "[$n/$GROUP_COUNT] ${G_CHECK[$n]}: answered '$ANSWER_TEXT'"
+#@END
         case "$ANSWER" in
           q)
             QUIT=1
@@ -384,7 +539,9 @@ while [ "$n" -le "$GROUP_COUNT" ]; do
             printf '  Skipped.\n'
             ;;
           *)
+#@LOW
             [ "$ANSWER" = a ] && RUN_ALL=1
+#@END
             GROUP_FAILED=0
             log "== [$n/$GROUP_COUNT] [${G_SEV[$n]}] ${G_CHECK[$n]} (account ${G_ACCT[$n]}, ${G_REGION[$n]})"
             DRY=0
@@ -406,6 +563,12 @@ printf '\n'
 if [ "$MODE" = apply ]; then
   printf 'Checks: %s run, %s skipped, %s with failures. Commands: %s ok, %s failed.\n' \
     "$N_RUN" "$N_SKIP" "$N_FAIL" "$CMD_OK" "$CMD_FAIL"
+#@REVIEW
+  if [ "$N_GUARD" -gt 0 ]; then
+    printf '%s resource(s) skipped by the re-check just before deleting.\n' "$N_GUARD"
+    log "$N_GUARD resource(s) skipped by the re-check just before deleting."
+  fi
+#@END
   printf 'Log: %s\n' "$LOG"
   log "Checks: $N_RUN run, $N_SKIP skipped, $N_FAIL with failures. Commands: $CMD_OK ok, $CMD_FAIL failed."
   printf 'Re-run the scan to confirm the fixes.\n'
@@ -417,19 +580,38 @@ exit 0
 '''
 
 
+def _engine(review: bool, usage: list[str]) -> str:
+    """The engine text for one script: keep the lines for this variant, drop the other's."""
+    keep, out = True, []
+    for ln in _ENGINE.split("\n"):
+        if ln.startswith("#@"):
+            tag = ln[2:].strip()
+            keep = True if tag == "END" else (tag == "REVIEW") == review
+            continue
+        if keep:
+            out.append(ln)
+    return "\n".join(out).replace("@USAGE@", "\n".join(usage))
+
+
 def _arr(values) -> str:
     return " ".join(shlex.quote(str(v)) for v in values)
 
 
-def write_fix_script(rows: list[dict], path: Path, title: str, marking: str = "",
-                     generated: str = "") -> Path:
-    """Write the bash fix script for these fix_command_rows() rows."""
+def write_fix_script(rows: list[dict], path: Path, title: str, marking: str = "", generated: str = "",
+                     risk: str = "low", other_name: str = "") -> Path:
+    """Write the bash fix script for these fix_command_rows() rows.
+
+    risk="low" writes the low-risk script; risk="review" the review-first one (the caller has already split the
+    rows with fixrisk.risk_for). other_name is the file name of the other script, named in the header."""
+    from .fixrisk import notes_for
+    review = risk == "review"
     groups = []
     for r in rows:
-        body, needs, manual = _build(r["Command"])
+        body, needs, manual = _build(r["Command"], review)
         ids = r.get("_ids") or [i for i in str(r.get("ResourceIds", "")).split(", ") if i]
         groups.append({"row": r, "body": body, "needs": sorted(needs), "manual": manual, "ids": ids,
-                       "deletes": bool(_DELETES.search(r["Command"]))})
+                       "deletes": bool(_DELETES.search(r["Command"])),
+                       "notes": notes_for(r["Check"], r["Command"]) or notes_for("", "unknown")})
     used = {}
     for g in groups:
         for var in g["needs"]:
@@ -439,7 +621,20 @@ def write_fix_script(rows: list[dict], path: Path, title: str, marking: str = ""
         out.append(f"# {_one_line(marking)}")
     out.append(f"# Generated {generated or date.today().isoformat()}")
     out.append("#")
-    out += [f"# {ln}" for ln in _USAGE]
+    if review:
+        out.append("# WARNING: the changes in this script can interrupt users, change running workloads or delete "
+                   "data.")
+        out.append("# Use a change window and an approval, read every Impact line, and preview first (the default).")
+        if other_name:
+            out.append(f"# Low-risk changes (protection, logging, scanning) are in '{_one_line(other_name)}'.")
+    else:
+        line = "Low-risk changes only (protection, logging, scanning)."
+        if other_name:
+            line += (f" Changes that can interrupt users or delete data are in '{_one_line(other_name)}'.")
+        out.append(f"# {line}")
+    out.append("#")
+    usage = _USAGE_REVIEW if review else _USAGE
+    out += [f"# {ln}" for ln in usage]
     out.append("")
     out.append("set -u")
     if used:
@@ -461,11 +656,15 @@ def write_fix_script(rows: list[dict], path: Path, title: str, marking: str = ""
         out.append(f"G_NEEDS[{n}]={shlex.quote(' '.join(g['needs']))}")
         out.append(f"G_MANUAL[{n}]={1 if g['manual'] else 0}")
         out.append(f"G_DEL[{n}]={1 if g['deletes'] else 0}")
+        if review:
+            out.append(f"G_IMPACT[{n}]={shlex.quote(_one_line(g['notes']['impact']))}")
+            out.append(f"G_BEFORE[{n}]={shlex.quote(_one_line(g['notes']['before']))}")
+            out.append(f"G_UNDO[{n}]={shlex.quote(_one_line(g['notes']['undo']))}")
         out.append(f"G_IDS_{n}=({_arr(g['ids'])})")
         out.append(f"g{n}() {{")
         out += [f"  {ln}" for ln in g["body"]]
         out.append("}")
-    out.append(_ENGINE.replace("@USAGE@", "\n".join(_USAGE)))
+    out.append(_engine(review, usage))
     with open(path, "w", encoding="utf-8", newline="\n") as fh:
         fh.write("\n".join(out) + "\n")
     return path

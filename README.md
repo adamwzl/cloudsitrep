@@ -131,7 +131,7 @@ Sheets, in order. A resource type with nothing to report gets no sheet: the Summ
 | **Summary** | What the report covers, in four blocks that each say what they tell you: *What was scanned* (accounts, regions, scope, partition, endpoints, marking, times), *How complete it is* (scan status explained, regions denied by organization SCPs, missing permissions, Systems Manager and patching coverage), *What is there* (resources by section and type with links, by region, by account, and what was not found), and *How to read this workbook* (the status rules, definitions of the terms used, and the guide: the tab-colour legend, and each section as a +/- group of links to its sheets with a line on what each shows and its size) |
 | **Fix First** | The instances, and other resources past or near end of support (databases, brokers, clusters, functions), to fix first, ranked by a published score: missing fixes for exploited CVEs (CISA KEV), critical/security patches and how long they've been missing, a public IP, an internet-facing load balancer, security groups open to the internet, IMDSv1. Every point is spelled out in **Why**. The Briefing opens with the top 5 |
 | **Operations Checks** | Every finding with severity, resource, detail, suggested action, **due date**, **fix command** and a stable **finding ID**, highest severity first (patching leads), then a status line per check |
-| **Fix Commands** | The AWS CLI command that fixes each check, batched per account and region (for example one `AWS-RunPatchBaseline` Install for exactly the affected instances). Also saved as `... - Fix Commands.txt` and as a bash script, `... - Fix Script.sh`, that previews them and runs them check by check. CloudSitrep never runs them |
+| **Fix Commands** | The AWS CLI command that fixes each check, batched per account and region (for example one `AWS-RunPatchBaseline` Install for exactly the affected instances). A **Risk** column marks the ones that can interrupt users or delete data (*Review first*) and an **Impact** column says how. Also saved as `... - Fix Commands.txt` and as two bash scripts, `... - Fix Script - Low Risk.sh` and `... - Fix Script - Review First.sh`, that preview them and run them check by check. CloudSitrep never runs them |
 | **Patch Dashboard** | Fleet patch status, key figures, breakdown by OS, region and patch group, most widespread missing patches |
 | **Patch Compliance** | One row per instance, worst first |
 | **Missing Patches** | Every missing or failed patch across the fleet, known-exploited first: severity, KEV CVEs and ransomware use, classification, KB, CVEs, oldest days missing, how many and which instances |
@@ -273,17 +273,30 @@ aws ssm send-command --document-name AWS-RunPatchBaseline --parameters Operation
 
 CloudSitrep never runs them, and its role can't: review each command and run it with an operator role.
 
-Going one command at a time is slow when a check covers many resources, so the same fixes are also written as `... - Fix Script.sh` (bash; works in AWS CloudShell, Linux and Git Bash). It does nothing until you ask:
+Going one command at a time is slow when a check covers many resources, so the same fixes are also written as two bash scripts (they work in AWS CloudShell, Linux and Git Bash), split by risk:
+
+- **`... - Fix Script - Low Risk.sh`**: changes that don't interrupt anyone or delete anything. It turns on protection, logging and scanning: deletion and delete protection, flow logs, VPN connection logs, point-in-time recovery, Security Hub, Access Analyzer, ECR scan on push, a Patch Manager scan (no reboot), the SSM agent update and instance profile, and cancelling a KMS key deletion.
+- **`... - Fix Script - Review First.sh`**: changes that can interrupt users, change running workloads or delete data. That covers patch installs (they reboot when a patch needs it), reboots, stopping zombie instances, requiring IMDSv2, Auto Scaling instance refreshes, Beanstalk platform updates, turning on RDS backups (an outage when retention goes from 0), gp2 to gp3, log retention (older events are deleted), and deleting network interfaces and security groups. A fix that isn't on the low-risk list always lands here.
+
+Both do nothing until you ask:
 
 - With no arguments it **previews**: for each check it prints the severity, account, region, due date, every resource ID and every command, and runs nothing.
-- `--apply` runs the checks, **asking before each one** (`y` run it, `n` skip, `a` run this and all the rest, `q` quit). `--only TEXT` (repeatable) limits it to checks whose name contains the text, and `--severity High|Medium|Low` to that severity and above.
+- `--apply` runs the checks, **asking before each one**. In the Low Risk script: `y` run it, `n` skip, `a` run this and all the rest, `q` quit. `--only TEXT` (repeatable) limits it to checks whose name contains the text, and `--severity High|Medium|Low` to that severity and above.
+- The **Review First** script adds safeguards:
+  - every check shows its **Impact**, **Before you run** and **Undo**;
+  - `--apply` needs `--change TEXT`, a change ticket or approval reference that goes into the log;
+  - you type the account ID before anything runs;
+  - each check needs the full word `yes` (`y` doesn't count, and there is no "run all the rest");
+  - just before each delete it re-checks the resource (a network interface must still be `available`, a security group still unused by any network interface) and skips it if not.
 - A check for another account than the credentials you are using is skipped, with a note naming the account to use.
 - Values the script cannot know (the instance profile for Systems Manager, the flow-log bucket, the Client VPN log group) are variables in a **Settings** block at the top; a check that needs an empty one is skipped until you fill it in. Commands that still need a value found by hand (a Beanstalk action ID or platform ARN) are shown but never run.
 - Every `--apply` run writes a log of each command and its exit status (`--log FILE`, default `fix-run-<date>.log`), and exits 1 if any command failed.
 
 ```
-bash "Prod - AWS Situation Report - Dec 2026 - Fix Script.sh"            # preview
-bash "Prod - AWS Situation Report - Dec 2026 - Fix Script.sh" --apply --severity High
+bash "Prod - AWS Situation Report - Dec 2026 - Fix Script - Low Risk.sh"                 # preview
+bash "Prod - AWS Situation Report - Dec 2026 - Fix Script - Low Risk.sh" --apply --severity High
+bash "Prod - AWS Situation Report - Dec 2026 - Fix Script - Review First.sh"             # preview: read every Impact line
+bash "Prod - AWS Situation Report - Dec 2026 - Fix Script - Review First.sh" --apply --change CHG0012345 --only "reboot pending"
 ```
 
 Run it with an operator role, and read the preview first. Re-run the scan afterwards to confirm.

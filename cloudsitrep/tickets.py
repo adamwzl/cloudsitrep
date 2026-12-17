@@ -216,14 +216,18 @@ def fix_command_rows(findings) -> list[dict]:
         g["due"] = min(g["due"], f.due)
         if {"High": 0, "Medium": 1, "Low": 2}.get(f.severity, 9) < {"High": 0, "Medium": 1, "Low": 2}.get(g["severity"], 9):
             g["severity"] = f.severity
+    from .fixrisk import notes_for, risk_for, risk_label
     rows = []
     for (acct, region, check, rtype, rb), g in groups.items():
         ids = sorted(dict.fromkeys(g["ids"]))
         batches = [ids[n:n + 50] for n in range(0, len(ids), 50)] if not rb else [ids]
         for b in batches:
             cmd = replacement_command(rb, region) if rb else command_for(check, rtype, b, region)
-            rows.append({"Severity": g["severity"], "Due": g["due"], "Check": check, "Account": acct,
+            level = risk_for(check, cmd)
+            rows.append({"Severity": g["severity"], "Risk": risk_label(level),
+                         "Due": g["due"], "Check": check, "Account": acct,
                          "Region": region, "Resources": len(b), "Command": cmd,
+                         "Impact": notes_for(check, cmd).get("impact", ""),
                          "ResourceIds": ", ".join(b), "_ids": list(b), "FindingIds": ", ".join(sorted(set(g["fids"])))[:2000]})
     sev = {"High": 0, "Medium": 1, "Low": 2}
     rows.sort(key=lambda r: (sev.get(r["Severity"], 9), r["Due"], r["Check"], r["Account"], r["Region"]))
@@ -233,10 +237,14 @@ def fix_command_rows(findings) -> list[dict]:
 def write_fix_commands_txt(rows: list[dict], path: Path, title: str) -> Path:
     lines = [f"# {title}",
              "# Commands that fix the findings in this report. Nothing here has been run.",
-             "# Review each one, run it with an operator role, and re-run the scan to confirm.", ""]
+             "# Review each one, run it with an operator role, and re-run the scan to confirm.",
+             "# Commands marked 'Risk: Review first' can interrupt users or delete data: use a change window.", ""]
     for r in rows:
         lines += [f"# [{r['Severity']}] {r['Check']} - {r['Resources']} resource(s), account {r['Account']}, "
-                  f"{r['Region']}, due {r['Due']}", r["Command"], ""]
+                  f"{r['Region']}, due {r['Due']}"]
+        if r.get("Risk") == "Review first":
+            lines.append(" ".join(f"# Risk: Review first - {r.get('Impact', '')}".split()))
+        lines += [r["Command"], ""]
     path.write_text("\n".join(lines), encoding="utf-8")
     return path
 
