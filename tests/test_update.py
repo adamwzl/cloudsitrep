@@ -622,3 +622,16 @@ def test_make_bundle_writes_build_info_only_with_source(tmp_path, monkeypatch):
 def test_from_git_passes_the_source():
     text = (ROOT / "tools" / "from-git.sh").read_text()
     assert '--source "$SRC"' in text
+
+
+def test_make_bundle_git_info_without_git(tmp_path, monkeypatch):
+    """CI's container has no git: the build still records the checkout, with branch and commit blank."""
+    spec = importlib.util.spec_from_file_location("make_bundle_nogit", ROOT / "tools" / "make_bundle.py")
+    mb = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mb)
+
+    def no_git(*a, **k):
+        raise FileNotFoundError(2, "No such file or directory", "git")
+    monkeypatch.setattr(mb.subprocess, "run", no_git)
+    info = mb.git_info(tmp_path)
+    assert info == {"built_from": "git", "source": str(tmp_path.resolve()), "branch": "", "commit": ""}

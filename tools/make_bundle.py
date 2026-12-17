@@ -59,7 +59,10 @@ def pip(*args: str) -> None:
 def git_info(source: Path) -> dict:
     """What the Update check needs to know about the checkout a bundle is built from."""
     def git(*args: str) -> str:
-        r = subprocess.run(["git", "-C", str(source), *args], capture_output=True, text=True)  # nosec B603 B607
+        try:
+            r = subprocess.run(["git", "-C", str(source), *args], capture_output=True, text=True)  # nosec B603 B607
+        except OSError:                             # no git on this build host: branch/commit stay blank
+            return ""
         return r.stdout.strip() if r.returncode == 0 else ""
     return {"built_from": "git", "source": str(source.resolve()),
             "branch": git("rev-parse", "--abbrev-ref", "HEAD"), "commit": git("rev-parse", "--short", "HEAD")}
