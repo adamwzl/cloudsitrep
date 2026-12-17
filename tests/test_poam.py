@@ -187,7 +187,7 @@ def test_no_findings_one_row_and_no_csv(tmp_path):
     res = _res()
     wb = Workbook()
     write_poam_sheet(wb, res, [], _kit())
-    assert any(c.value == "No open findings" for r in wb["POA&M"].iter_rows() for c in r)
+    assert any(c.value == "No open findings (Cost and Housekeeping findings are not listed here)" for r in wb["POA&M"].iter_rows() for c in r)
 
 
 def test_export_source_poam():
@@ -199,3 +199,38 @@ def test_export_source_poam():
     enrich_findings(res, ops[0])
     views = ex.build_views(res, ops)
     assert views["poam"] and list(views["poam"][0]) == POAM_COLUMNS
+
+
+def test_cost_findings_are_left_out_and_dates_are_explained():
+    from cloudsitrep.poam import due_note
+    res = _res()
+    rows = poam_rows(res, _enriched(res, [
+        _f("gp2 volume (gp3 is cheaper)", "Low", "vol-1", "EBS Volume", cat="Cost"),
+        _f("EC2 instance idle for 30 days (zombie)", "Medium", "i-9", "EC2 Instance", cat="Cost"),
+        _f("Security group not used", "Low", "sg-1", "Security Group", cat="Housekeeping"),
+        _f()]))
+    assert sorted(r["Category"] for r in rows) == ["Security"]
+    assert "Original Detection Date (first scan)" in POAM_COLUMNS and "Original Detection Date" not in POAM_COLUMNS
+    note = due_note()
+    assert "Cost" in note and "Housekeeping" in note and "left out" in note and "first scan" in note and "Days Open starts at 0" in note
+    assert "sitrep" not in note.lower()
+
+
+def test_categories_match_what_belongs_on_a_poam():
+    """Health, capacity and tidy-up checks are Housekeeping (off the POA&M); credential rotation and image
+    scanning are Security weaknesses (on it)."""
+    from cloudsitrep.opschecks import run_ops_checks
+    cols = select(None)
+    res = ScanResult(ACCT, "aws", f"arn:aws:iam::{ACCT}:user/x", [REGION], started=NOW, finished=NOW,
+                     rows={c.key: [] for c in cols}, collectors=cols)
+    cat = {r.check: r.category for r in run_ops_checks(res)[1]}
+    for c in ("Secret not rotated", "ECR repository without scan on push"):
+        assert cat[c] == "Security"
+    for c in ("EC2 status check failing", "VPN tunnel down", "Service quota nearly used", "CloudWatch alarm in ALARM state",
+              "Previous-generation instance type", "Auto Scaling group uses a launch configuration",
+              "EC2 scheduled event (retirement, reboot, maintenance)",
+              "Redshift cluster on DC1 node type (previous generation)", "Security group not used"):
+        assert cat[c] == "Housekeeping"
+    for c in ("RDS automated backups off", "Certificate expired or expiring soon", "VPC without flow logs",
+              "Operating system past or near end of support"):
+        assert cat[c] not in ("Cost", "Housekeeping")

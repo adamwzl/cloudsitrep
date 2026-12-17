@@ -285,7 +285,7 @@ Every finding: severity, resource, detail, the action to take (the fix text), du
 | Missing Patches | Every missing patch, exploited CVEs first, and how long it has been missing |
 | Patch Coverage | Which schedule patches each instance, and missing patches no schedule will install |
 | Patch Run Failures, Maintenance Window Runs | Whether patching actually ran |
-| POA&M | Every open finding as a plan-of-action item with detection date, scheduled completion and status, for your ISSO or assessor (also `... - POA&M.csv`). Fill in Point of Contact (pre-filled from an instance's `Owner` tag) and Milestones before handing it on |
+| POA&M | Every open security or compliance finding (not Cost or Housekeeping) as a plan-of-action item with detection date (the first scan that saw it; on a new install that is the scan date), scheduled completion and status, for your ISSO or assessor (also `... - POA&M.csv`). Fill in Point of Contact (pre-filled from an instance's `Owner` tag) and Milestones before handing it on |
 | Patch Baselines | The approval rules compliance is measured against. A cutoff date more than 30 days old, a delay longer than the 30-day SLA, or a baseline that approves nothing is an Operations Check: compliant against a weak baseline means little |
 | End of Support | Everything past, or within 180 days of, end of support: operating systems, Lambda runtimes, RDS and database engines, EKS, Elastic Beanstalk, ElastiCache, OpenSearch |
 | Inspector Findings, Open Ports (Inspector) | In the Security & compliance section: Amazon Inspector CVEs and the ports reachable through AWS networking, where Inspector is on, next to Security Hub, Access Analyzer, Macie and the CloudTrail / Config / GuardDuty status |

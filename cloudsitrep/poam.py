@@ -16,12 +16,15 @@ from .xlsxutil import _csv_safe
 
 POAM_COLUMNS = [
     "POAM ID", "Weakness", "Weakness Description", "Category", "Detected By", "Asset Type", "Asset ID",
-    "Asset Name", "Account", "Region", "Risk Rating", "Original Detection Date", "Scheduled Completion Date",
+    "Asset Name", "Account", "Region", "Risk Rating", "Original Detection Date (first scan)", "Scheduled Completion Date",
     "Due Basis", "Days Open", "Status", "Status Date", "Remediation Plan", "Fix Available", "Reference",
     "Point of Contact", "Milestones", "Comments",
 ]
 SHEET = "POA&M"
 OWNER_TAGS = ("Owner", "owner")
+# Only security and compliance weaknesses belong on a POA&M. Cost findings (savings) and Housekeeping findings
+# (tidy-up, health and capacity: no control is deficient) stay on Operations Checks only.
+EXCLUDED_CATEGORIES = ("Cost", "Housekeeping")
 _SEV = {"High": 0, "Medium": 1, "Low": 2}
 
 
@@ -63,13 +66,15 @@ def _fix_available(f, ref: str) -> str:
 
 
 def poam_rows(res: ScanResult, findings) -> list[dict]:
-    """One row per (already enriched) finding: overdue first, then risk, then scheduled completion."""
+    """One row per (already enriched) finding outside EXCLUDED_CATEGORIES: overdue first, then risk, then scheduled completion."""
     from .checkdocs import reference_for
     today = scan_date(res)
     stamp = today.isoformat()
     owners = _owners(res)
     rows = []
     for f in findings:
+        if f.category in EXCLUDED_CATEGORIES:
+            continue
         try:
             days_open = max(0, (today - date.fromisoformat(str(f.first_seen)[:10])).days)
         except ValueError:
@@ -81,7 +86,7 @@ def poam_rows(res: ScanResult, findings) -> list[dict]:
             "POAM ID": f.finding_id, "Weakness": f.check, "Weakness Description": f.detail,
             "Category": f.category, "Detected By": detected_by(f.category, f.check),
             "Asset Type": f.resource_type, "Asset ID": f.resource, "Asset Name": f.name, "Account": f.account,
-            "Region": f.region, "Risk Rating": f.severity, "Original Detection Date": f.first_seen,
+            "Region": f.region, "Risk Rating": f.severity, "Original Detection Date (first scan)": f.first_seen,
             "Scheduled Completion Date": f.due, "Due Basis": f.due_basis, "Days Open": days_open,
             "Status": "Overdue" if f.overdue else "Open", "Status Date": stamp, "Remediation Plan": f.action,
             "Fix Available": _fix_available(f, ref), "Reference": ref, "Point of Contact": poc,
@@ -97,6 +102,10 @@ def due_note() -> str:
     d = due_days()
     return (f"Due dates: CISA KEV due date for known-exploited CVEs; otherwise first detected + {d['High']}/"
             f"{d['Medium']}/{d['Low']} days by risk rating (High/Medium/Low; adjustable in the scan settings). "
+            "Only security and compliance weaknesses are listed: Cost (savings) and Housekeeping (tidy-up, health "
+            "and capacity) findings are left out; they are on Operations Checks. Original "
+            "Detection Date is the first scan of this report's history that saw the finding, so on a new "
+            "install it is the scan date and Days Open starts at 0. "
             "Fill in Point of Contact and Milestones before handing it on.")
 
 
@@ -125,7 +134,7 @@ def write_poam_sheet(wb, res: ScanResult, findings, kit) -> None:
     sh.cell(row=note, column=1).font = Font(italic=True, color="666666")
     sh.cell(row=note, column=1).alignment = Alignment(wrap_text=True, vertical="top")
     sh.merge_cells(start_row=note, start_column=1, end_row=note, end_column=8)
-    sh.row_dimensions[note].height = 32
+    sh.row_dimensions[note].height = 48
     sh.append(())
     sh.append(POAM_COLUMNS)
     head = sh.max_row
@@ -148,12 +157,12 @@ def write_poam_sheet(wb, res: ScanResult, findings, kit) -> None:
         if r["Status"] == "Overdue":
             sh.cell(row=n, column=status_col).fill = overdue_fill
     if not rows:
-        sh.append(("", "No open findings"))
+        sh.append(("", "No open findings (Cost and Housekeeping findings are not listed here)"))
     sh.auto_filter.ref = f"A{head}:{get_column_letter(len(POAM_COLUMNS))}{sh.max_row}"
     sh.freeze_panes = f"A{head + 1}"
     widths = {"POAM ID": 14, "Weakness": 40, "Weakness Description": 60, "Category": 18, "Detected By": 28,
               "Asset Type": 16, "Asset ID": 24, "Asset Name": 24, "Account": 14, "Region": 14, "Risk Rating": 12,
-              "Original Detection Date": 16, "Scheduled Completion Date": 16, "Due Basis": 30, "Days Open": 10,
+              "Original Detection Date (first scan)": 16, "Scheduled Completion Date": 16, "Due Basis": 30, "Days Open": 10,
               "Status": 11, "Status Date": 12, "Remediation Plan": 60, "Fix Available": 26, "Reference": 40,
               "Point of Contact": 22, "Milestones": 30, "Comments": 30}
     for i, c in enumerate(POAM_COLUMNS, 1):

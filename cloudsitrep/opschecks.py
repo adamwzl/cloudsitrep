@@ -373,7 +373,7 @@ def run_ops_checks(res: ScanResult) -> tuple[list[OpsFinding], list[CheckResult]
                     f"Shorten the auto-approval delay to {PATCH_SLA_DAYS} days or less (test rings can use "
                     "separate baselines).", acct=b.get("Account"))
 
-    cr = check("Previous-generation instance type", "Lifecycle", ("ec2_instances",))
+    cr = check("Previous-generation instance type", "Housekeeping", ("ec2_instances",))
     for i in instances:
         cr.checked += 1
         family = str(i.get("InstanceType") or "").split(".")[0]
@@ -382,7 +382,7 @@ def run_ops_checks(res: ScanResult) -> tuple[list[OpsFinding], list[CheckResult]
                 f"{i.get('InstanceType')} ({i.get('State')})",
                 "Move to the current generation (e.g. t3/m7i/c7i/r7i) at the next maintenance window.", acct=i.get("Account"))
 
-    cr = check("Auto Scaling group uses a launch configuration", "Lifecycle", ("autoscaling_groups",))
+    cr = check("Auto Scaling group uses a launch configuration", "Housekeeping", ("autoscaling_groups",))
     for g in R.get("autoscaling_groups", []):
         cr.checked += 1
         if g.get("UsesLaunchConfiguration"):
@@ -461,7 +461,7 @@ def run_ops_checks(res: ScanResult) -> tuple[list[OpsFinding], list[CheckResult]
             add(cr, "Medium", r.get("ResourceType"), r.get("ResourceArn"), r.get("ResourceName"), r.get("Region"),
                 f"Last backup {d} days ago", "Check the backup job history and the plan's schedule.", acct=r.get("Account"))
 
-    cr = check("Load balancer with no healthy targets", "Reliability & backup", ("load_balancers",))
+    cr = check("Load balancer with no healthy targets", "Housekeeping", ("load_balancers",))
     for lb in R.get("load_balancers", []):
         if lb.get("Type") not in (None, "", "application", "network", "gateway"):
             continue
@@ -475,7 +475,7 @@ def run_ops_checks(res: ScanResult) -> tuple[list[OpsFinding], list[CheckResult]
             add(cr, "High", "Load Balancer", lb.get("Name"), "", lb.get("Region"),
                 f"0 healthy of {m.group(2)} targets", "Check target health checks and the instances behind it.", acct=lb.get("Account"))
 
-    cr = check("Auto Scaling group with unhealthy or missing instances", "Reliability & backup", ("autoscaling_groups",))
+    cr = check("Auto Scaling group with unhealthy or missing instances", "Housekeeping", ("autoscaling_groups",))
     for g in R.get("autoscaling_groups", []):
         cr.checked += 1
         if (g.get("Unhealthy") or 0) or (g.get("InService") or 0) < (g.get("Desired") or 0):
@@ -496,7 +496,7 @@ def run_ops_checks(res: ScanResult) -> tuple[list[OpsFinding], list[CheckResult]
                 "Check that DNS/email validation still works so ACM can renew it.", acct=c.get("Account"))
 
     # ---- Monitoring ----------------------------------------------------------------------------
-    cr = check("CloudWatch alarm in ALARM state", "Monitoring", ("cloudwatch_alarms",))
+    cr = check("CloudWatch alarm in ALARM state", "Housekeeping", ("cloudwatch_alarms",))
     for a in R.get("cloudwatch_alarms", []):
         cr.checked += 1
         if a.get("State") == "ALARM":
@@ -504,7 +504,7 @@ def run_ops_checks(res: ScanResult) -> tuple[list[OpsFinding], list[CheckResult]
                 f"In ALARM since {str(a.get('Since'))[:16]} ({a.get('Metric')} {a.get('Dimensions')})",
                 "Investigate, or fix the threshold if it is noise.", acct=a.get("Account"))
 
-    cr = check("CloudWatch alarm with no actions", "Monitoring", ("cloudwatch_alarms",))
+    cr = check("CloudWatch alarm with no actions", "Housekeeping", ("cloudwatch_alarms",))
     for a in R.get("cloudwatch_alarms", []):
         cr.checked += 1
         if not a.get("ActionsEnabled") or not a.get("AlarmActions"):
@@ -555,7 +555,7 @@ def run_ops_checks(res: ScanResult) -> tuple[list[OpsFinding], list[CheckResult]
                 "Create an AMI and terminate it, or document why it is kept.", acct=i.get("Account"))
 
     # ---- Housekeeping --------------------------------------------------------------------------
-    cr = check("Secret not rotated", "Housekeeping", ("secrets",))
+    cr = check("Secret not rotated", "Security", ("secrets",))
     for s in R.get("secrets", []):
         cr.checked += 1
         if not s.get("RotationEnabled"):
@@ -570,7 +570,7 @@ def run_ops_checks(res: ScanResult) -> tuple[list[OpsFinding], list[CheckResult]
             add(cr, "Low", "Secret", s.get("Name"), "", s.get("Region"), f"Last read {d} days ago",
                 "Confirm it is still needed; delete it if not (it costs per secret per month).", acct=s.get("Account"))
 
-    cr = check("ECR repository without scan on push", "Housekeeping", ("ecr_repositories",))
+    cr = check("ECR repository without scan on push", "Security", ("ecr_repositories",))
     for r in R.get("ecr_repositories", []):
         cr.checked += 1
         if r.get("ScanOnPush") is False:

@@ -270,8 +270,8 @@ def run_more(res, check, add, R, instances) -> None:
             "--query 'Reservations[].Instances[].SecurityGroups').", acct=acct)
 
     # ---- Reliability: EC2 health and events ------------------------------------------------------------
-    cr = check("EC2 scheduled event (retirement, reboot, maintenance)", "Reliability & backup", ("ec2_health",))
-    cr2 = check("EC2 status check failing", "Reliability & backup", ("ec2_health",))
+    cr = check("EC2 scheduled event (retirement, reboot, maintenance)", "Housekeeping", ("ec2_health",))
+    cr2 = check("EC2 status check failing", "Housekeeping", ("ec2_health",))
     for h in R.get("ec2_health", []):
         cr.checked += 1
         cr2.checked += 1
@@ -291,7 +291,7 @@ def run_more(res, check, add, R, instances) -> None:
                 "System check: stop/start to move hosts. Instance check: look at the console output and "
                 "screenshot (OS, network or disk problem). Add a CloudWatch alarm with auto-recover.", acct=acct_of(h))
 
-    cr = check("Elastic Beanstalk environment unhealthy", "Reliability & backup", ("beanstalk_environments",))
+    cr = check("Elastic Beanstalk environment unhealthy", "Housekeeping", ("beanstalk_environments",))
     for e in R.get("beanstalk_environments", []):
         cr.checked += 1
         if e.get("Health") in ("Red", "Yellow"):
@@ -300,7 +300,7 @@ def run_more(res, check, add, R, instances) -> None:
                 "Open the environment's Health page and recent events.", acct=acct_of(e))
 
     # ---- Reliability: hybrid connectivity --------------------------------------------------------------
-    cr = check("VPN tunnel down", "Reliability & backup", ("vpn_connections",))
+    cr = check("VPN tunnel down", "Housekeeping", ("vpn_connections",))
     for v in R.get("vpn_connections", []):
         if v.get("State") != "available":
             continue
@@ -311,7 +311,7 @@ def run_more(res, check, add, R, instances) -> None:
                 v.get("Region"), f"{up} of {total} tunnels up ({v.get('TunnelDetail')})" +
                 ("" if up else ": the connection is down") + ("" if up == 0 else ": no redundancy"),
                 "Check the customer gateway device's tunnel configuration and logs (IKE/IPsec, BGP).", acct=acct_of(v))
-    cr = check("Direct Connect connection or virtual interface down", "Reliability & backup", ("direct_connect",))
+    cr = check("Direct Connect connection or virtual interface down", "Housekeeping", ("direct_connect",))
     for d in R.get("direct_connect", []):
         cr.checked += 1
         if d.get("State") == "down":
@@ -359,7 +359,7 @@ def run_more(res, check, add, R, instances) -> None:
     for key in ("vpcs", "network_interfaces", "elastic_ips"):
         for r in R.get(key, []):
             counts[(key, acct_of(r), r.get("Region"))] = counts.get((key, acct_of(r), r.get("Region")), 0) + 1
-    cr = check("Service quota nearly used", "Reliability & backup", ("service_quotas",))
+    cr = check("Service quota nearly used", "Housekeeping", ("service_quotas",))
     for q in R.get("service_quotas", []):
         used, value = q.get("Usage"), q.get("Value")
         if q.get("_counted"):
@@ -377,7 +377,7 @@ def run_more(res, check, add, R, instances) -> None:
                 "Request an increase (Service Quotas console) before a launch or scale-out fails"
                 + ("" if q.get("Adjustable") is not False else "; this quota isn't adjustable: clean up instead") + ".",
                 acct=acct_of(q))
-    cr = check("Subnet running out of IP addresses", "Reliability & backup", ("subnets",))
+    cr = check("Subnet running out of IP addresses", "Housekeeping", ("subnets",))
     for s in R.get("subnets", []):
         free = s.get("AvailableIps")
         try:
@@ -512,7 +512,7 @@ def _end_user_checks(res, check, add, R, now, acct_of) -> None:
     from .opschecks import _age
 
     cr = check(f"WorkSpace not connected for {WORKSPACE_IDLE_DAYS}+ days", "Cost", ("workspaces",))
-    cr2 = check("WorkSpace in an error or unhealthy state", "Reliability & backup", ("workspaces",))
+    cr2 = check("WorkSpace in an error or unhealthy state", "Housekeeping", ("workspaces",))
     cr3 = check("WorkSpace volume not encrypted", "Security", ("workspaces",))
     for w in R.get("workspaces", []):
         cr.checked += 1
@@ -560,7 +560,7 @@ def _end_user_checks(res, check, add, R, now, acct_of) -> None:
                 "Set a backup retention (7-35 days is typical) and a daily backup window; also check AWS Backup "
                 "covers it if you manage backups there.", acct=acct_of(f))
 
-    cr = check("Directory Service directory not Active", "Reliability & backup", ("ds",))
+    cr = check("Directory Service directory not Active", "Housekeeping", ("ds",))
     for d in R.get("ds", []):
         cr.checked += 1
         if d.get("Stage") in ("Impaired", "Inoperable", "Failed", "RestoreFailed"):
@@ -657,7 +657,7 @@ def _data_service_checks(check, add, R, acct_of) -> None:
     cr = check("Redshift cluster not encrypted", "Security", ("redshift_clusters",))
     cr2 = check("Redshift cluster publicly accessible", "Security", ("redshift_clusters",))
     cr3 = check("Redshift automated snapshots off", "Reliability & backup", ("redshift_clusters",))
-    cr4 = check("Redshift cluster on DC1 node type (previous generation)", "Lifecycle", ("redshift_clusters",))
+    cr4 = check("Redshift cluster on DC1 node type (previous generation)", "Housekeeping", ("redshift_clusters",))
     for c in R.get("redshift_clusters", []):
         for x in (cr, cr2, cr3, cr4):
             x.checked += 1
@@ -812,7 +812,7 @@ def _network_extra_checks(check, add, R, acct_of) -> None:
                 "Create a CloudWatch Logs log group and turn on connection logging for the endpoint (Modify Client VPN "
                 "endpoint > connection logging).", acct=acct_of(e))
 
-    cr = check("Route 53 Resolver endpoint with fewer than 2 IP addresses", "Reliability & backup", ("resolver_endpoints",))
+    cr = check("Route 53 Resolver endpoint with fewer than 2 IP addresses", "Housekeeping", ("resolver_endpoints",))
     for e in R.get("resolver_endpoints", []):
         if e.get("Status") in ("DELETING",):
             continue
