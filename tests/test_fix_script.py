@@ -316,3 +316,14 @@ def test_write_all_writes_the_script(tmp_path):
     wb = load_workbook(next(p for p in out if p.suffix == ".xlsx"))
     note = " ".join(str(c.value) for r in wb["Fix Commands"].iter_rows() for c in r if c.value)
     assert "Fix Script.sh" in note
+
+
+def test_fix_files_carry_no_tool_name(tmp_path):
+    """The .txt and .sh go in the zip that is handed on: no tool branding, like the workbook."""
+    from cloudsitrep.tickets import write_fix_commands_txt
+    rows = _rows()
+    txt = write_fix_commands_txt(rows, tmp_path / "f.txt", "Prod - AWS Situation Report - Fix Commands")
+    sh = write_fix_script(rows, tmp_path / "f.sh", "Prod - AWS Situation Report - Fix Script", marking="CUI")
+    for p in (txt, sh):
+        text = p.read_text(encoding="utf-8").lower()
+        assert "sitrep" not in text and "cloudcensus" not in text, p.name

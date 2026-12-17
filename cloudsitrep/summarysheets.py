@@ -384,6 +384,14 @@ def write_briefing(sh, res: ScanResult, ops, account_name, Font, head_font, head
         internal_link(sh.cell(row=sh.max_row, column=2), "Changes")
         sh.cell(row=sh.max_row, column=2).font = link_font
     sh.append(())
+    if res.rows.get("ec2_instances"):
+        # for scanners that report only an IP address: one line, so the sheet is found from the front page
+        from .history import ip_history_rows
+        if ip_history_rows(res):
+            sh.append(("Which instance had an IP address?", "IP lookup ->"))
+            internal_link(sh.cell(row=sh.max_row, column=2), "IP Address History")
+            sh.cell(row=sh.max_row, column=2).font = link_font
+            sh.append(())
     note = handling_note(res.marking)
     sh.append((f"Known-exploited CVE data: CISA KEV {kev_as_of()}." + (f" {note}" if note else ""),))
     sh.cell(row=sh.max_row, column=1).font = Font(italic=True, color="666666", size=9)

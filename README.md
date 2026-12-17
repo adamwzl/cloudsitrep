@@ -276,6 +276,8 @@ bash "Prod - AWS Situation Report - Dec 2026 - Fix Script.sh" --apply --severity
 
 Run it with an operator role, and read the preview first. Re-run the scan afterwards to confirm.
 
+**On Windows** the script needs a bash shell with the AWS CLI on its path: Git Bash (installed with Git for Windows) or WSL. Without one, run the fixes one at a time from the Fix Commands sheet or `... - Fix Commands.txt`. Those commands use bash quoting, so check the quoting of each one before you run it in PowerShell or `cmd`. The easiest place to run it is AWS CloudShell, which has bash and the AWS CLI already.
+
 The **Tickets** folder holds two import files keyed on the finding ID:
 
 - `... - Tickets (ServiceNow).csv`, `ServiceNow - transform script (onBefore).js` and `ServiceNow - how to import.txt`. The CSV's columns are Incident field names (`correlation_id`, `short_description`, `description`, `impact`, `urgency`, `due_date`, `assignment_group`, `caller_id`, `category`, `state`, `close_code`, `close_notes`), so after **Load Data** one click on **Auto Map Matching Fields** maps them. Tick **Coalesce** on `correlation_id` (the finding ID) and paste the script, and every later import updates the same incidents: new findings open one, fixed findings resolve theirs, findings that come back reopen a resolved incident, and on open incidents only the description and due date refresh (the analyst's state, assignment and priority are kept). Priority comes from impact and urgency (High -> 2-High, Medium -> 3-Moderate, Low -> 4-Low with the default matrix). Optional settings: `CLOUDSITREP_SNOW_ASSIGNMENT_GROUP`, `CLOUDSITREP_SNOW_CALLER`, `CLOUDSITREP_SNOW_CATEGORY` and `CLOUDSITREP_SNOW_CLOSE_CODE` (default `Solution provided`).

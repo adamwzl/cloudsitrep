@@ -229,8 +229,8 @@ def fix_command_rows(findings) -> list[dict]:
 
 def write_fix_commands_txt(rows: list[dict], path: Path, title: str) -> Path:
     lines = [f"# {title}",
-             "# Commands that fix the findings in the sitrep. CloudSitrep does NOT run them.",
-             "# Review each one, run it with an operator role, and re-run the sitrep to confirm.", ""]
+             "# Commands that fix the findings in this report. Nothing here has been run.",
+             "# Review each one, run it with an operator role, and re-run the scan to confirm.", ""]
     for r in rows:
         lines += [f"# [{r['Severity']}] {r['Check']} - {r['Resources']} resource(s), account {r['Account']}, "
                   f"{r['Region']}, due {r['Due']}", r["Command"], ""]

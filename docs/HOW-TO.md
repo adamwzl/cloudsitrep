@@ -297,6 +297,8 @@ Every finding has a stable ID (`CS-...`), a due date and, where one exists, a re
 
 **Fix Script.** To avoid running commands one at a time, use `... - Fix Script.sh` from the zip (bash: CloudShell, Linux or Git Bash). `bash "<file>"` only previews: it lists every check, its resources and its commands, and runs nothing. `bash "<file>" --apply` runs them, asking before each check (`y` run, `n` skip, `a` run the rest, `q` quit); `--severity High` or `--only "flow logs"` narrows it. Use credentials for the account named on each check (other accounts are skipped). Fill in the settings at the top of the file (instance profile, flow-log bucket, VPN log group) for the checks that need them. Every run writes a log. Review the preview first, run it with an operator role, then re-run the scan to confirm.
 
+**On Windows** the script needs a bash shell with the AWS CLI on its path: Git Bash (installed with Git for Windows) or WSL. Without one, run the fixes one at a time from the Fix Commands sheet or `... - Fix Commands.txt`. Those commands use bash quoting, so check the quoting of each one before you run it in PowerShell or `cmd`. The easiest place to run it is AWS CloudShell, which has bash and the AWS CLI already.
+
 Instances in an Auto Scaling group or Elastic Beanstalk environment get a different fix: patch the image or platform (an instance refresh, or a Beanstalk platform update), because patching the instance itself is lost when it is replaced.
 
 **Tickets.** The `Tickets` folder in the zip holds import files keyed on the finding ID, so a finding is never raised twice:

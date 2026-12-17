@@ -1769,7 +1769,7 @@ def test_finding_ids_due_dates_fix_commands_and_tickets(tmp_path):
     fc = wb["Fix Commands"]
     assert any("AWS-RunPatchBaseline" in str(c.value) for r in fc.iter_rows() for c in r)
     txt = next(p for p in out if p.name.endswith("Fix Commands.txt")).read_text()
-    assert "does NOT run them" in txt and "send-command" in txt
+    assert "Nothing here has been run" in txt and "send-command" in txt
     # the same finding keeps its ID and first-seen date on the next run; tickets are keyed on it
     second = _ops_res(day_offset=40, kev_cve=kev_cve)
     apply_history(second, hist)

@@ -6,6 +6,15 @@ Builds delivered between 0.1.0 and 0.2.0 still reported version 0.1.0; they are 
 
 ## [Unreleased]
 
+### Added
+
+- The Briefing has a line, *Which instance had an IP address?*, that links to the IP Address History sheet when there is one.
+- README and HOW-TO: how to run the Fix Script on Windows (Git Bash or WSL), and what to do without bash.
+
+### Changed
+
+- The `... - Fix Commands.txt` header no longer names the tool, like the rest of the report.
+
 ## [0.22.0] - 2026-12-17
 
 ### Added

@@ -201,6 +201,10 @@ def test_workbook_sheet_and_export_view(tmp_path):
     assert {(d["IpAddress"], d["Status"]) for d in data} >= {("3.3.3.3", "Not current"), ("4.4.4.4", "Current")}
     fills = {d["IpAddress"]: ws.cell(row=hdr_i + 2 + i, column=3).fill.fgColor.rgb for i, d in enumerate(data)}
     assert fills["4.4.4.4"].endswith("C6EFCE") and fills["3.3.3.3"].endswith("FFE699")
+    brief = wb["Briefing"]
+    look = [r for r in brief.iter_rows() if r[1].value == "IP lookup ->"]
+    assert len(look) == 1 and look[0][0].value == "Which instance had an IP address?"
+    assert "IP Address History" in look[0][1].hyperlink.location
     ec2 = wb["EC2 Instances"]
     h = [c.value for c in next(r for r in ec2.iter_rows() if "InstanceId" in [c.value for c in r])]
     assert h.index("CurrentIps") == h.index("Ipv6") + 1 if "Ipv6" in h else "CurrentIps" in h
@@ -210,3 +214,13 @@ def test_workbook_sheet_and_export_view(tmp_path):
     assert "ip_history" in DERIVED and "ip_history" in build_views(second)
     assert resolve_views(["ip_history"]) == ["ip_history"] and resolve_views(["IP Address History"]) == ["ip_history"]
     assert all(not k.startswith("_") for k in build_views(second)["ec2_instances"][0])
+
+
+def test_briefing_has_no_ip_lookup_line_without_instances(tmp_path):
+    from cloudsitrep.output import write_all
+    res = _res(0, [])
+    res.rows.pop("ec2_instances", None)
+    paths = write_all(res, tmp_path / "a", ["xlsx"], "T")
+    wb = load_workbook(next(p for p in paths if p.suffix == ".xlsx"))
+    assert "IP Address History" not in wb.sheetnames
+    assert not any(c.value == "IP lookup ->" for r in wb["Briefing"].iter_rows() for c in r)
