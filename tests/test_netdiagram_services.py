@@ -87,7 +87,7 @@ def test_html_network_diagram_sheet_shows_the_svg(tmp_path):
     from cloudsitrep.htmlreport import write_html
     from cloudsitrep.netsheet import SHEET
     page = write_html(_result(), tmp_path / "r.html", "T", ([], []), sheets=[]).read_text(encoding="utf-8")
-    doc = json.loads(page.split('<script id="sitrep-data" type="application/json">', 1)[1].split("</script>", 1)[0])
+    doc = json.loads(page.split('<script id="report-data" type="application/json">', 1)[1].split("</script>", 1)[0])
     assert doc["meta"]["network"] == 1 and doc["meta"]["network_sheet"] == SHEET
     assert 'id="network"' in page and "<svg" in page.split('id="network"', 1)[1]
     assert "s.name === D.meta.network_sheet" in page          # the sheet view clones the diagram section

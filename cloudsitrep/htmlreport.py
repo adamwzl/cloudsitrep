@@ -309,8 +309,8 @@ def dashboard_html(res: ScanResult, ops, sheet_names: set[str]) -> str:
         gest = govcloud_estimate(res)
         if gest:
             cards.append(_card("Estimated monthly run rate (GovCloud)", f'<p class="small">'
-                               f'{_e(govcloud_estimate_text(gest))} (Run <code>cloudsitrep -s cost</code> in the '
-                               f'commercial account for actual costs.)</p>', link="Cost Dashboard"))
+                               f'{_e(govcloud_estimate_text(gest))} (Scan the cost section in the '
+                               f'associated commercial account for actual costs.)</p>', link="Cost Dashboard"))
         if c["baseline"] is not None or recs:
             steps = [("Baseline: " + (c["baseline_basis"] or "n/a"), "Baseline", c["baseline"], STATUS["none"]),
                      ("Savings found", "Savings found", -c["savings"], STATUS["good"]),
@@ -324,8 +324,8 @@ def dashboard_html(res: ScanResult, ops, sheet_names: set[str]) -> str:
             ok = [(short, abs(v), col) for _, short, v, col in steps if isinstance(v, (int, float))]
             chart = _bars([(short, round(v, 2), col) for short, v, col in ok], "Next month", prefix="$") if ok else ""
             gov = ('<p class="muted small">GovCloud: actual costs are billed to the associated commercial account '
-                   '(run CloudSitrep with -s cost there); savings here come from Compute Optimizer and '
-                   'CloudSitrep\'s own estimates.</p>' if res.partition != "aws" else "")
+                   '(scan the cost section there); savings here come from Compute Optimizer and '
+                   'this report\'s own estimates.</p>' if res.partition != "aws" else "")
             unb = ("" if gov else f'<p class="muted small">Cost Explorer figures: {_e(UNBLENDED_NOTE)}.</p>')
             cards.append(f'<section class="card"><h3>Next month: now vs. every recommendation done</h3>{chart}'
                          f'<table class="mini">{rows_html}</table>'
@@ -450,10 +450,10 @@ def dashboard_html(res: ScanResult, ops, sheet_names: set[str]) -> str:
     if trend and now.get("compliance_pct") is not None:
         pts = [(t["taken"][:10], t["compliance_pct"]) for t in trend] + [("now", now["compliance_pct"])]
         cards.append(_card("Patch compliance over time", _line(pts, "Compliance trend"),
-                           data_table=_table(["Sitrep", "Compliance %"], [list(p) for p in pts])))
+                           data_table=_table(["Report", "Compliance %"], [list(p) for p in pts])))
     # changes
     if chg and not chg.get("first_run"):
-        cards.append(_card("Since the last sitrep", _table(
+        cards.append(_card("Since the last report", _table(
             ["", "Count"], [["New findings", len(chg.get("new", []))],
                             ["New High findings", sum(f.severity == "High" for f in chg.get("new", []))],
                             ["Resolved", len(chg.get("resolved", []))],
@@ -524,7 +524,7 @@ def write_html(res: ScanResult, path: Path, account_name: str, ops, xlsx: Path |
     doc = PAGE.replace("{{TITLE}}", _e(title)).replace("{{BANNER}}", banner).replace("{{DASH}}", dash)
     doc = doc.replace("{{META}}", _e(f"Generated {meta['generated']} - partition {res.partition}, "
                                      f"{len(res.regions)} region(s), FIPS {'on' if res.fips else 'off'} - "
-                                     f"CloudSitrep {__version__} - CISA KEV {meta['kev']}"
+                                     f"Version {__version__} - CISA KEV {meta['kev']}"
                                      + (f" - Resumed data: {resumed_text(res)}" if resumed_text(res) else "")))
     doc = doc.replace("{{HASMARK}}", "marked" if marking else "")
     payload = _json_for_script({"meta": meta, "sheets": sheets, "sections": sections})
@@ -540,7 +540,6 @@ PAGE = r"""<!DOCTYPE html>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'">
 <meta name="referrer" content="no-referrer">
-<meta name="generator" content="CloudSitrep">
 <title>{{TITLE}}</title>
 <style>
 :root{color-scheme:light;--surface:#ffffff;--plane:#f6f7f9;--ink:#191919;--ink2:#666666;--hair:#e7e7e7;--axis:#c2c2c2;
@@ -662,11 +661,11 @@ footer{color:var(--ink2);font-size:12px;padding:16px 22px 30px}
   </main>
 </div>
 <footer id="foot"></footer>
-<script id="sitrep-data" type="application/json">{{DATA}}</script>
+<script id="report-data" type="application/json">{{DATA}}</script>
 <script>
 (function(){
 "use strict";
-var D = JSON.parse(document.getElementById("sitrep-data").textContent);
+var D = JSON.parse(document.getElementById("report-data").textContent);
 var S = D.sheets, PAGE = 300;
 var $ = function(id){ return document.getElementById(id); };
 function el(tag, cls, text){ var e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; }
@@ -676,16 +675,16 @@ function dataRows(s){ var n = 0; for (var i = 0; i < s.rows.length; i++) if (s.r
 
 // ---- theme / print
 var root = document.documentElement;
-try { var t = localStorage.getItem("cloudsitrep-theme"); if (t) root.setAttribute("data-theme", t); } catch (e) {}
+try { var t = localStorage.getItem("awsreport-theme"); if (t) root.setAttribute("data-theme", t); } catch (e) {}
 $("theme").onclick = function(){
   var dark = root.getAttribute("data-theme") ? root.getAttribute("data-theme") === "dark"
            : window.matchMedia("(prefers-color-scheme: dark)").matches;
   root.setAttribute("data-theme", dark ? "light" : "dark");
-  try { localStorage.setItem("cloudsitrep-theme", dark ? "light" : "dark"); } catch (e) {}
+  try { localStorage.setItem("awsreport-theme", dark ? "light" : "dark"); } catch (e) {}
 };
 $("print").onclick = function(){ window.print(); };
-$("foot").textContent = (D.meta.handling ? D.meta.handling + " " : "") + "CloudSitrep " + D.meta.version +
-  " - read-only AWS operations sitrep. This file needs no network and loads nothing from outside.";
+$("foot").textContent = (D.meta.handling ? D.meta.handling + " " : "") + "AWS Situation Report " + D.meta.version +
+  " - read-only. This file needs no network and loads nothing from outside.";
 
 // ---- side navigation: sections in tab colours (the legend), sheets with sizes
 var side = $("side");

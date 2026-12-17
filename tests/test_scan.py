@@ -1911,7 +1911,7 @@ def test_html_report_is_complete_offline_and_safe(tmp_path):
     assert "Content-Security-Policy" in page and "default-src 'none'" in page
     assert not _re.search(r'(src|href)\s*=\s*"(https?:)?//', page)          # nothing external
     assert "<script>alert" not in page and "<img src=x" not in page        # markup never lands as HTML
-    data = page.split('<script id="sitrep-data" type="application/json">', 1)[1].split("</script>", 1)[0]
+    data = page.split('<script id="report-data" type="application/json">', 1)[1].split("</script>", 1)[0]
     assert "<" not in data and ">" not in data
     import json as _json
     doc = _json.loads(data)
@@ -1926,6 +1926,19 @@ def test_html_report_is_complete_offline_and_safe(tmp_path):
     pc = next(s for s in doc["sheets"] if s["name"] == "Patch Compliance")
     ec2_i = names.index("EC2 Instances")
     assert any(isinstance(c, dict) and c.get("l", [None])[0] == ec2_i for r in pc["rows"] for c in r)
+
+
+def test_html_report_carries_no_tool_name(tmp_path):
+    """Like the workbook, the HTML never names the tool, in GovCloud or commercial."""
+    from cloudsitrep.output import write_all
+    for part in ("aws", "aws-us-gov"):
+        res = _ops_res(extra_finding=True)
+        res.partition = part
+        d = tmp_path / part
+        out = write_all(res, d, ["xlsx", "html"], "T")
+        page = next(p for p in out if p.suffix == ".html").read_text(encoding="utf-8").lower()
+        assert "sitrep" not in page, part
+        assert "AWS Situation Report".lower() in page
 
 
 def test_html_without_xlsx_and_default_formats(tmp_path):
