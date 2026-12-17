@@ -3167,19 +3167,19 @@ def test_export_filters_and_views():
 
 
 def _sheet_no(key):
-    """The number the export menu shows for a sheet (every sheet is listed, report sheets first)."""
+    """What to type in the export menu to pick a sheet: its title (a search; an exact title wins)."""
     from cloudsitrep import export as ex
-    return str(ex.all_view_keys().index(key) + 1)
+    return ex.view_title(key)
 
 
 def test_menu_export_drills_down_from_saved_data(tmp_path, monkeypatch, capsys, menu_env):
-    """6 = export; 1 = last scan's data; sheet 1; filter column 1 (State), value 2 (stopped), keep; xlsx.
+    """6 = export; 1 = last scan's data; EC2 Instances; filter column 1 (State), value 2 (stopped), keep; xlsx; confirm.
     (The running/stopped question is answered All here; the generic filter list does the work.)"""
     from cloudsitrep.cli import save_export_data
     res = _synthetic({"ec2_instances": [{"InstanceId": f"i-{n}", "Name": n, "State": st}
                                         for n, st in (("a", "running"), ("b", "running"), ("c", "stopped"))]})
     save_export_data(res, menu_env, "Prod", quiet=True)
-    answers = iter(["6", "1", _sheet_no("ec2_instances"), "1", "1", "2", "", ""])
+    answers = iter(["6", "1", _sheet_no("ec2_instances"), "1", "1", "2", "", "", ""])    # ... keep (1), format, export now
     monkeypatch.setattr("builtins.input", lambda *_: next(answers))
     assert main(["menu"]) == 0
     printed = capsys.readouterr().out
@@ -3201,7 +3201,7 @@ def _run_state_menu(monkeypatch, menu_env, sheet, rows, answers):
 def test_menu_export_running_stopped_question(monkeypatch, capsys, menu_env):
     rows = [{"InstanceId": f"i-{n}", "Name": n, "State": st, "Region": "us-east-1"}
             for n, st in (("a", "running"), ("b", "running"), ("c", "stopped"), ("d", "terminated"))]
-    assert _run_state_menu(monkeypatch, menu_env, "ec2_instances", rows, ["3", "", ""]) == 0
+    assert _run_state_menu(monkeypatch, menu_env, "ec2_instances", rows, ["3", "", "", ""]) == 0
     printed = capsys.readouterr().out
     assert "Stopped only" in printed and "Running only   (2)" in printed and "All            (4)" in printed
     assert "--where ec2_instances.State=stopped" in printed
@@ -3210,7 +3210,7 @@ def test_menu_export_running_stopped_question(monkeypatch, capsys, menu_env):
 
 def test_menu_export_rds_available_is_running(monkeypatch, capsys, menu_env):
     rows = [{"DBInstanceIdentifier": "db1", "Status": "available"}, {"DBInstanceIdentifier": "db2", "Status": "stopped"}]
-    assert _run_state_menu(monkeypatch, menu_env, "rds_instances", rows, ["2", "", ""]) == 0
+    assert _run_state_menu(monkeypatch, menu_env, "rds_instances", rows, ["2", "", "", ""]) == 0
     printed = capsys.readouterr().out
     assert "--where rds_instances.Status=available" in printed
     ws = load_workbook(Path(printed.strip().splitlines()[-1]))["RDS DB Instances"]
@@ -3219,7 +3219,7 @@ def test_menu_export_rds_available_is_running(monkeypatch, capsys, menu_env):
 
 def test_menu_export_no_run_state_not_asked(monkeypatch, capsys, menu_env):
     rows = [{"Name": "a", "Region": "us-east-1"}, {"Name": "b", "Region": "us-west-2"}]
-    assert _run_state_menu(monkeypatch, menu_env, "s3_buckets", rows, ["", ""]) == 0
+    assert _run_state_menu(monkeypatch, menu_env, "s3_buckets", rows, ["", "", ""]) == 0
     assert "Running only" not in capsys.readouterr().out
 
 
@@ -3227,7 +3227,7 @@ def test_menu_export_back_from_filter_list_returns_to_run_state(monkeypatch, cap
     rows = [{"InstanceId": "i-1", "State": "running", "Region": "a"}, {"InstanceId": "i-2", "State": "stopped",
                                                                       "Region": "b"}]
     # stopped only, b at the filter list, then All, done, format
-    assert _run_state_menu(monkeypatch, menu_env, "ec2_instances", rows, ["3", "b", "1", "", ""]) == 0
+    assert _run_state_menu(monkeypatch, menu_env, "ec2_instances", rows, ["3", "b", "1", "", "", ""]) == 0
     out = capsys.readouterr().out
     assert out.count("Running only") == 2 and "--where" not in out
 
@@ -3318,7 +3318,7 @@ def test_menu_back_steps_and_returns_to_main_menu(monkeypatch, capsys, menu_env)
     assert main(["menu"]) == 0 and not calls
     assert sum(p.startswith("Choose numbers") for p in prompts) == 2    # groups, asked again after b
     assert sum(p.startswith("Pick individual") for p in prompts) == 2    # asked again after going back
-    assert "b at any question = go back" in capsys.readouterr().out
+    assert "b at any question goes back one step" in capsys.readouterr().out
     # back from regions, change the groups, and carry on to a scan; 'back' also works, and b at the
     # main menu itself is harmless
     answers = iter(["b", "4", "1", "n", "back", "b", "1,2", "n", "1", "", "", "", "", "n", ""])
@@ -3326,35 +3326,97 @@ def test_menu_back_steps_and_returns_to_main_menu(monkeypatch, capsys, menu_env)
     assert calls[0][0][2] == ["core", "ssm"] and calls[0][0][1] == ["us"]
 
 
-def test_menu_export_lists_every_sheet_and_marks_those_not_in_last_scan(monkeypatch, capsys, menu_env):
+def test_menu_export_hides_empty_and_unscanned_sheets_until_m(monkeypatch, capsys, menu_env):
     from cloudsitrep import export as ex
     from cloudsitrep.cli import save_export_data
     res = _synthetic({"ec2_instances": [{"InstanceId": "i-1", "Name": "a", "State": "running"}],
                       "ebs_volumes": []})
     save_export_data(res, menu_env, "Prod", quiet=True)
     s3, ec2 = _sheet_no("s3_buckets"), _sheet_no("ec2_instances")
-    # saved data; pick S3 Buckets (not collected) -> offered a scan -> n -> the list again -> EC2, then quit
-    answers = iter(["6", "1", s3, "n", ec2, "b", "b", "b", "q"])
+    # saved data; "s3" is hidden (not in the last scan): told so; m shows every sheet; pick S3 -> offered a
+    # scan -> n -> the list again -> EC2, then back out and quit
+    answers = iter(["6", "1", "s3", "m", s3, "n", ec2, "b", "b", "b", "q"])
     monkeypatch.setattr("builtins.input", lambda *_: next(answers))
     assert main(["menu"]) == 0
     out = capsys.readouterr().out
-    assert "1 of the sheets you picked weren't in the last scan" not in out   # printed as a prompt, not output
-    lines = [ln.strip() for ln in out.splitlines()]
+    first, shown_all = out.split("Every sheet is listed")
+    assert "Nothing matches 's3'" in first and "type m to show every sheet" in first
+    assert "EC2 Instances  (1 row)" in first and "EBS Volumes" not in first and "S3 Buckets" not in first.split("Nothing matches")[0]
+    lines = [ln.strip() for ln in shown_all.splitlines()]
     assert any(ln.endswith("S3 Buckets  (not in last scan)") for ln in lines)
     assert any(ln.endswith("EBS Volumes  (0 rows)") for ln in lines)
-    assert any(ln.endswith("EC2 Instances  (1 row)") for ln in lines)
-    assert "Which areas?" not in out
-    numbered = [ln for ln in lines if ln[:1].isdigit() and ". " in ln[:5]]
-    shown = [ln.split(". ", 1)[1] for ln in numbered]
+    shown = [ln.split(". ", 1)[1] for ln in lines if ln[:1].isdigit() and ". " in ln[:6]]
     for k in ex.all_view_keys():
         assert any(t.startswith(ex.view_title(k)) for t in shown), k
     # yes at the question switches this export to a scan of just the picked sheets
     import cloudsitrep.cli as cli
     calls = []
     monkeypatch.setattr(cli, "do_scan", lambda *a, **k: calls.append((a, k)) or 0)
-    answers = iter(["6", "1", s3, "y", "1", "Prod", "1", "n", ""])
+    answers = iter(["6", "1", "m", s3, "y", "1", "Prod", "1", "n", ""])
     assert main(["menu"]) == 0
     assert calls[0][0][2] == ["s3_buckets"] and callable(calls[0][1]["on_result"])
+
+
+def _sheet_menu(monkeypatch, menu_env, sheets, answers):
+    from cloudsitrep.cli import save_export_data
+    save_export_data(_synthetic(sheets), menu_env, "Prod", quiet=True)
+    it = iter(answers)
+    monkeypatch.setattr("builtins.input", lambda *_: next(it))
+    return main(["menu"])
+
+
+def test_menu_export_sheet_search_single_and_several(monkeypatch, capsys, menu_env):
+    data = {"ec2_instances": [{"InstanceId": "i-1", "State": "running"}], "ebs_volumes": [{"VolumeId": "v-1"}],
+            "ec2_health": [{"InstanceId": "i-1", "Status": "ok"}], "s3_buckets": [{"Name": "b"}]}
+    # one word with one hit is picked; "ec2" has several -> a short list; "ebs" + a number mix with commas
+    assert _sheet_menu(monkeypatch, menu_env, data, ["6", "1", "ebs, s3 buckets", "", "n"]) == 1
+    out = capsys.readouterr().out
+    assert "'ebs' -> EBS Volumes" in out and "Exporting: EBS Volumes, S3 Buckets" in out
+    assert _sheet_menu(monkeypatch, menu_env, data, ["6", "1", "ec2", "2", "", "n"]) == 1
+    out = capsys.readouterr().out
+    assert "'ec2' matches 2" in out and "Exporting: EC2 Health and Events" in out
+    assert _sheet_menu(monkeypatch, menu_env, data, ["6", "1", "nope", "b", "b", "b", "q"]) == 0
+    assert "Nothing matches 'nope'" in capsys.readouterr().out
+
+
+def test_menu_export_typed_contains_undo_and_review_cancel(monkeypatch, capsys, menu_env):
+    import glob
+    rows = [{"InstanceId": f"i-{n}", "Name": n, "State": st, "Region": "us-east-1", "LaunchTime": "2024-05-01T00:00:00Z"}
+            for n, st in (("web1", "running"), ("web2", "stopped"), ("db1", "running"))]
+    # All; Name~web (2 rows); u undoes it (3); Name~db (1 row, so nothing more to narrow); Excel; n = cancel
+    answers = ["6", "1", _sheet_no("ec2_instances"), "1", "Name~web", "u", "Name~db", "", "n"]
+    assert _sheet_menu(monkeypatch, menu_env, {"ec2_instances": rows}, answers) == 1
+    out = capsys.readouterr().out
+    assert "-> 2 of 3 rows" in out and "Undone: Name contains web" in out and "-> 1 of 3 rows" in out
+    assert "Filters so far: Name contains db" not in out         # one row left: the loop ended
+    assert "Cancelled - nothing was written." in out and "ec2_instances.Name~db" in out
+    assert not glob.glob(str(menu_env / "exports" / "*"))        # nothing written
+    # the examples use this sheet's columns; the date example appears because LaunchTime holds dates
+    assert "Name~web" in out and "LaunchTime>30d" in out and "LaunchTime<2025-01-01" in out
+
+
+def test_menu_export_filter_screen_hides_unique_columns_and_dateless_examples(monkeypatch, capsys, menu_env):
+    rows = [{"Name": f"n{i}", "Owner": "x" if i < 2 else "y", "Note": f"note {i}"} for i in range(4)]
+    assert _sheet_menu(monkeypatch, menu_env, {"s3_buckets": rows},
+                       ["6", "1", _sheet_no("s3_buckets"), "", "", "n"]) == 1
+    out = capsys.readouterr().out
+    assert "Owner" in out and "x (2)" in out
+    assert not any(ln.strip()[:2] == "1." and "Name " in ln for ln in out.splitlines())   # every name differs
+    assert "Note   " not in out.split("Narrow it down")[1].split("Pick a column")[0]
+    assert "Name~web" in out and ">30d" not in out and "2025-01-01" not in out              # no date column
+
+
+def test_menu_scan_summary_names_the_groups(monkeypatch, capsys, menu_env):
+    import cloudsitrep.cli as cli
+    monkeypatch.setattr(cli, "do_scan", lambda *a, **k: 0)
+    answers = iter(["4", "1,3", "n", "1", "1", "", "", "1", "n", "n"])
+    monkeypatch.setattr("builtins.input", lambda *_: next(answers))
+    assert main(["menu"]) == 1
+    out = capsys.readouterr().out
+    assert "Scan:       Core infrastructure, Patch Manager" in out and "-s core,patching" in out
+    from cloudsitrep.menu import GROUP_INFO
+    from cloudsitrep.registry import GROUPS
+    assert set(GROUP_INFO) == set(GROUPS)
 
 
 def test_menu_export_list_has_every_sheet_without_saved_data(monkeypatch, capsys, menu_env):

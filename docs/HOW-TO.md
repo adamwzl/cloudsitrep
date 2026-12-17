@@ -183,7 +183,7 @@ unzip -o cloudsitrep-portable.zip && cd cloudsitrep
 ./run.sh menu
 ```
 
-Or upload the zip with **Actions > Upload file** instead of using `curl`. Pick **1. Full sitrep**, press Enter at each question, and confirm. When it finishes it prints a line like this:
+Or upload the zip with **Actions > Upload file** instead of using `curl`. Pick **1. Full report**, press Enter at each question, and confirm. When it finishes it prints a line like this:
 
 ```
  Download:   /home/cloudshell-user/cloudsitrep-output/<Name> - AWS Situation Report - 17 Dec 2026.zip
@@ -203,8 +203,8 @@ Keep using the same output folder from month to month. It holds the history that
 
 | Choice | What it does | Use it for |
 |---|---|---|
-| 1. Full sitrep | Every service group | The complete monthly report |
-| 2. Patching sitrep | EC2, Systems Manager and Patch Manager only | The quickest patch status check |
+| 1. Full report | Every service group | The complete monthly report |
+| 2. Patching report | EC2, Systems Manager and Patch Manager only | The quickest patch status check |
 | 3. Repeat last scan | Your previous answers, unchanged | Rerunning, or resuming after a dropped session |
 | 4. Custom scan | Service groups, resource types, regions, formats and folder you choose | Anything else |
 | 5. Network check | Scans nothing; tests that every AWS endpoint can be reached | Hosts with no internet |
@@ -328,11 +328,10 @@ To get one list without a full report, such as stopped EC2 instances only, use t
 Choose **6. Export / drill-down**, then:
 
 1. **Source.** "Data from the last scan" doesn't scan again: every scan saves its sheets for exports. "Scan only what I pick now" scans just what those sheets need; EC2 Instances alone takes seconds.
-2. **Sheets.** Any resource type, or report sheets such as Operations Checks, Fix First, Patch Compliance, Missing Patches, SSM Not Managed or End of Support. Each is listed with its row count.
-3. **Filters.** For sheets with a run state (EC2 and RDS instances, for example) it first asks **All / Running only / Stopped only**, with counts. Then it offers the columns that have a short list of values (State, Region, Severity, Engine), showing each value's count, for example `running (12), stopped (3)`. Pick the values to keep, add more filters, or press Enter when done. `b` goes back.
+2. **Sheets.** Any resource type, or report sheets such as Operations Checks, Fix First, Patch Compliance, Missing Patches, SSM Not Managed or End of Support. From saved data only sheets that have rows are listed, each with its row count. Type numbers (`1,3` or `2-4`) or words to search the titles (`ec2`, `s3`, `iam users`, `findings`); `m` shows every sheet, including ones the last scan didn't cover (picking one offers to scan it fresh).
+3. **Filters.** For sheets with a run state (EC2 and RDS instances, for example) it first asks **All / Running only / Stopped only**, with counts. Then it offers the columns that have a short list of values (State, Region, Severity, Engine), showing each value's count, for example `running (12), stopped (3)`. Pick the values and choose **Keep only these rows** or **Leave these rows out**. Columns that differ on every row (instance ids, IP addresses) are not offered; type a rule instead, such as `Name~web` (contains), `State!=stopped`, or `LaunchTime>30d` (more than 30 days ago) on sheets with a date column. Each screen shows examples from the sheet's own columns. `u` undoes the last filter, Enter finishes, `b` goes back.
 4. **Format.** Excel, CSV, or both.
-
-The menu then prints the same export as a command line, to reuse later.
+5. **Review.** Rows kept per sheet, the format, the folder and the same export as a command line, to reuse later. Answer `n` to `Export now?` and nothing is written.
 
 ### From the command line
 

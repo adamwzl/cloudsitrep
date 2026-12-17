@@ -6,6 +6,11 @@ Builds delivered between 0.1.0 and 0.2.0 still reported version 0.1.0; they are 
 
 ## [Unreleased]
 
+### Changed
+
+- **Clearer interactive menu.** Every screen has a title, one line on what it does and an example, and long text wraps to the terminal with options lined up under themselves. The start screen names its options *Full report* and *Patching report* (not "sitrep"), with an example each. Service groups show their key and a short description (and the scan summary names them: *Core infrastructure, Patch Manager*), output formats say what each is, and the friendly name, FIPS, region and network-check questions explain themselves.
+- **Export / drill-down is easier to follow.** It says what the last scan holds and what each source means. From saved data the sheet list shows only sheets that have rows, under their areas; type numbers or words to search the titles (`ec2`, `iam users`), or `m` to show every sheet. The filter screen lists only columns worth grouping by (not one value per row), shows the filters so far, takes typed rules (`Name~web`, `State!=stopped`, and `LaunchTime>30d` only on sheets with a date) with examples from the sheet's own columns, and `u` undoes the last filter. Values are kept or left out with a plain 1 / 2 choice. A review of rows kept per sheet, the format, the folder and the command line comes before anything is written, and `n` at *Export now?* writes nothing.
+
 ## [0.23.1] - 2026-12-17
 
 ### Changed
