@@ -515,6 +515,9 @@ def write_html(res: ScanResult, path: Path, account_name: str, ops, xlsx: Path |
     net, net_count = network_html(res, account_name)
     dash += net
     meta["network"] = net_count
+    if net_count:   # the workbook's Network Diagram sheet holds a picture, which the HTML can't carry: show the SVG
+        from .netsheet import SHEET as NET_SHEET
+        meta["network_sheet"] = NET_SHEET
     banner = (f'<div class="marking top" role="note">{_e(marking)}'
               + (f'<span class="desig">{_e(res.designation)}</span>' if res.designation else "") + "</div>"
               + f'<div class="marking bottom" role="note">{_e(marking)}</div>') if marking else ""
@@ -756,6 +759,13 @@ function render(){
   }
   tools.appendChild(nav("< Previous", state.i - 1)); tools.appendChild(nav("Next >", state.i + 1));
   head.appendChild(tools); box.appendChild(head);
+  if (D.meta.network && s.name === D.meta.network_sheet && $("network")){
+    var nc = $("network").cloneNode(true); nc.removeAttribute("id");
+    var nh = nc.querySelector("h3"); if (nh) nh.remove();
+    box.appendChild(nc);
+    document.querySelectorAll("nav.side a.sheet").forEach(function(a){ a.classList.toggle("on", +a.dataset.i === state.i); });
+    return;
+  }
   var wrap = el("div", "wrap"), table = el("table", "grid" + (s.data ? " data" : " report"));
   if (s.data && s.header.length){
     var thead = el("thead"), tr = el("tr");
