@@ -285,6 +285,7 @@ Every finding: severity, resource, detail, the action to take (the fix text), du
 | Missing Patches | Every missing patch, exploited CVEs first, and how long it has been missing |
 | Patch Coverage | Which schedule patches each instance, and missing patches no schedule will install |
 | Patch Run Failures, Maintenance Window Runs | Whether patching actually ran |
+| POA&M | Every open finding as a plan-of-action item with detection date, scheduled completion and status, for your ISSO or assessor (also `... - POA&M.csv`). Fill in Point of Contact (pre-filled from an instance's `Owner` tag) and Milestones before handing it on |
 | Patch Baselines | The approval rules compliance is measured against. A cutoff date more than 30 days old, a delay longer than the 30-day SLA, or a baseline that approves nothing is an Operations Check: compliant against a weak baseline means little |
 | End of Support | Everything past, or within 180 days of, end of support: operating systems, Lambda runtimes, RDS and database engines, EKS, Elastic Beanstalk, ElastiCache, OpenSearch |
 | Inspector Findings, Open Ports (Inspector) | In the Security & compliance section: Amazon Inspector CVEs and the ports reachable through AWS networking, where Inspector is on, next to Security Hub, Access Analyzer, Macie and the CloudTrail / Config / GuardDuty status |
@@ -315,7 +316,7 @@ A separate workbook, present only when something couldn't be read. Each row name
 
 Every finding has a stable ID (`CS-...`), a due date and, where one exists, a ready-to-run fix command. CloudSitrep never runs the commands and its read-only role couldn't: you review them and run them with an operator role.
 
-**Fix text.** Start with Fix First and Operations Checks. The action column says what to do. Due dates follow CISA's deadline for exploited CVEs; otherwise they are 30, 90 and 180 days from first seen for High, Medium and Low (`CLOUDSITREP_DUE_DAYS` changes that).
+**Fix text.** Start with Fix First and Operations Checks. The action column says what to do. Due dates follow CISA's deadline for exploited CVEs; otherwise they are 30, 90 and 180 days from first seen for High, Medium and Low (`CLOUDSITREP_DUE_DAYS` changes that). The POA&M sheet uses the same dates. The Patch Dashboard's *Time to patch* block, and the Briefing's *Median days to patch*, show how long patches stayed missing before a scan saw them fixed; they need a few runs of history.
 
 **Fix Commands.** Run commands from the Fix Commands sheet (also `... - Fix Commands.txt` in the zip). They are batched per account and region, for example one `AWS-RunPatchBaseline` Install for exactly the affected instances. Read each one before you run it.
 

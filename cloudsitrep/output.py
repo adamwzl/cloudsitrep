@@ -213,6 +213,9 @@ def write_xlsx(res: ScanResult, path: Path, account_name: str = "", ops=None, ca
     if ops is not None and ops[0]:
         write_fix_commands(wb, ops, kit)
     if ops is not None:
+        from .poam import write_poam_sheet
+        write_poam_sheet(wb, res, ops[0], kit)
+    if ops is not None:
         write_briefing(wb.create_sheet("Briefing", 0), res, ops, account_name, kit.Font, kit.head_font, kit.head_fill, kit.link_font)
     if res.extras.get("changes") is not None:
         write_changes(wb.create_sheet("Changes"), res, kit.Font, kit.head_font, kit.head_fill)
@@ -329,6 +332,8 @@ def write_all(res: ScanResult, out_dir: Path, formats: list[str], account_name: 
                 written.append(write_fix_script(review, review_path, title + " - Fix Script - Review First",
                                                 res.marking, risk="review",
                                                 other_name=low_path.name if low_path else ""))
+        from .poam import poam_rows, write_poam_csv
+        written.append(write_poam_csv(poam_rows(res, ops[0]), _unique(out_dir / f"{base} - POA&M.csv")))
         tdir = _unique(out_dir / f"{base} Tickets")
         write_ticket_csvs(res, ops[0], tdir, base)
         written.append(tdir)

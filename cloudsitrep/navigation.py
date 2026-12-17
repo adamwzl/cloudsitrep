@@ -112,6 +112,7 @@ FIGURE_SHEETS = {
     "Resources past end of support": ["End of Support"],
     "Resources whose support ends within 180 days": ["End of Support"],
     "Instances not managed by SSM": ["SSM Not Managed", "Patch Compliance"],
+    "Median days to patch (last 90 days)": ["Patch Dashboard"],
     "Instances missing patches that no schedule installs": ["Patch Coverage"],
     "AWS cost last month": ["Cost Dashboard"], "AWS forecast for next month": ["Cost Dashboard"],
     "Estimated monthly run rate, EC2 + EBS": ["Cost Dashboard"],

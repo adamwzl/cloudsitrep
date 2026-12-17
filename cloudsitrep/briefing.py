@@ -24,6 +24,7 @@ BRIEFING_ROWS = (
     ("overdue_instances", "Instances with overdue patches"),
     ("unscheduled_gap", "Instances missing patches that no schedule installs"),
     ("not_managed", "Instances not managed by SSM"),
+    ("ttp_median", "Median days to patch (last 90 days)"),
     ("eos_past", "Resources past end of support"), ("eos_soon", "Resources whose support ends within 180 days"),
     ("cost_last_month", "AWS cost last month"), ("cost_forecast_next", "AWS forecast for next month"),
     ("cost_gov_estimate", "Estimated monthly run rate, EC2 + EBS"),
@@ -34,7 +35,7 @@ LABELS = dict(BRIEFING_ROWS)
 # (panel heading, summary keys, sheets the heading links to - the first one that exists)
 PANELS = (
     ("Patching", ("in_scope", "compliance_pct", "critical", "kev_instances", "overdue_instances", "unscheduled_gap",
-                  "not_managed"), ("Patch Dashboard", "Patch Compliance", "SSM Not Managed")),
+                  "not_managed", "ttp_median"), ("Patch Dashboard", "Patch Compliance", "SSM Not Managed")),
     ("End of support", ("eos_past", "eos_soon"), ("End of Support",)),
     ("Security and findings", ("high", "medium", "low"), ("Operations Checks",)),
     ("Cost", ("cost_last_month", "cost_forecast_next", "cost_gov_estimate", "cost_savings", "zombies", "cost_next_if_done"),
@@ -109,6 +110,8 @@ def _meaning(key: str, now: dict, res: ScanResult) -> str:
         "overdue_instances": f"Instances with a patch missing or failed for more than {PATCH_SLA_DAYS} days.",
         "unscheduled_gap": "Instances missing patches while no maintenance window or association will install them.",
         "not_managed": "Running instances Systems Manager can't see, so Patch Manager can't patch or report on them.",
+        "ttp_median": "How long missing patches stayed missing before a scan saw them fixed; counted from the first "
+                      "scan that saw each one missing.",
         "eos_past": "Operating systems, runtimes, engines and platforms past vendor support: no more fixes.",
         "eos_soon": f"Support ends within {SOON_DAYS} days: plan the upgrade now.",
         "high": f"Findings to fix first; due in {days['High']} days by default.",
@@ -134,6 +137,8 @@ def _meaning(key: str, now: dict, res: ScanResult) -> str:
         clause, _ = compliance_na_clause(res, now)
         if now.get(key) is None:
             text += f" n/a: {clause}." if clause else " n/a: no instances are in patch scope."
+    elif key == "ttp_median" and now.get(key) is None:
+        text += " n/a: no patch was seen fixed between scans yet (needs history from earlier runs)."
     elif key in COST_KEYS and now.get(key) is None:
         text = f"n/a: {cost_na_reason(res)}."
     return text
@@ -321,7 +326,12 @@ def write_briefing(sh, res: ScanResult, ops, account_name, Font, head_font, head
             delta = ""
             if have_prev and isinstance(v, (int, float)) and isinstance(p, (int, float)) and v != p:
                 delta = f"{'+' if v - p > 0 else '-'}{money(abs(round(v - p, 2)))}" if money_row else f"{v - p:+}"
+            if key == "ttp_median":
+                fmt = lambda x: f"{x:g} day{'' if x == 1 else 's'}"   # noqa: E731
             shown = "n/a" if v is None else fmt(v)
+            if key == "ttp_median" and v is not None and now.get("ttp_count"):
+                n = now["ttp_count"]
+                shown += f" ({n} patch{'' if n == 1 else 'es'} fixed)"
             before = "" if not have_prev or p is None else fmt(p)
             status = figure_status(key, now)
             sh.append((LABELS[key], shown, before, delta, status, _meaning(key, now, res)))

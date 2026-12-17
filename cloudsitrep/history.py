@@ -7,6 +7,13 @@ in it is secret: finding keys, instance patch status, missing-patch first-seen d
 Patch Manager doesn't report when a patch first went missing, so "days missing" counts from the
 first sitrep that saw it missing. The first run therefore shows 0 days for everything.
 
+Time to patch: a patch that was missing last run and is gone now counts as FIXED when its account and
+region were read this run and its instance was read too (a terminated instance's patches are not fixes).
+Days to fix = this run's date - the date the patch was first seen missing, so it counts from the first run
+that saw the patch missing, not from when Patch Manager first flagged it. Fixed patches are kept for
+FIXED_KEEP_DAYS (365) in the snapshot ("patch_fixed"), with their severity ("patch_meta"). The first run has
+no fixes. Snapshots from before this feature have neither key: they read as an empty list.
+
 Data that couldn't be read is never taken for a fix. Where a source collector errored (or wasn't
 run) for an account and region, the previous findings and patch first-seen dates there are carried
 forward unchanged and reported as "not re-checked", not "resolved", so a throttled or denied region
@@ -22,6 +29,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 from datetime import date, timedelta, timezone
 from pathlib import Path
@@ -30,6 +38,7 @@ from .runner import ScanResult
 from .util import join
 
 VERSION = 1
+FIXED_KEEP_DAYS = 365      # fixed patches are kept this long for the time-to-patch figures
 IP_HISTORY_DAYS = 365      # an IP address last seen longer ago than this is dropped from the IP history
 CURRENT, NOT_CURRENT, GONE, NOT_RECHECKED = "Current", "Not current", "Instance gone", "Not re-checked"
 
@@ -162,12 +171,38 @@ def apply_history(res: ScanResult, folder: Path) -> None:
             carried[k] = first
             if region is not None:
                 region_of[k] = region
+    # severity of each patch still missing (for the time-to-patch buckets); carried patches keep theirs
+    prev_meta = (prev or {}).get("patch_meta") or {}
+    meta = {k: prev_meta[k] for k in carried if k in prev_meta}
+    for r in res.rows.get("patch_details", []):
+        if r.get("State") in ("Missing", "Failed"):
+            meta[patch_key(r)] = str(r.get("Severity") or r.get("Classification") or "Unspecified")
+    # fixed: missing last run, gone now, region read (not carried) and the same instance's patch list read this
+    # run. Only patch_details counts as "read": patch_compliance also lists instances Systems Manager has lost,
+    # whose patches would otherwise look fixed.
+    read_now = observed
+    cutoff = (today - timedelta(days=FIXED_KEEP_DAYS)).isoformat()
+    fixed_list = [e for e in (prev or {}).get("patch_fixed") or []
+                  if isinstance(e, dict) and str(e.get("fixed", "")) >= cutoff]
+    for k, first in seen.items():
+        if k in first_seen or k in carried:
+            continue
+        acct, iid = k.split("|")[:2]
+        if (acct, iid) not in read_now:
+            continue
+        try:
+            days = (today - date.fromisoformat(str(first)[:10])).days
+        except ValueError:
+            continue
+        fixed_list.append({"key": k, "severity": str(prev_meta.get(k) or "Unspecified"), "first_seen": first,
+                           "fixed": today.isoformat(), "days": max(0, days)})
     ips = merge_ip_history(res, (prev or {}).get("ip_history", []), today)
     known = last_known_ips(ips)
     for r in res.rows.get("ec2_instances", []):
         r["LastKnownIps"] = known.get((str(r.get("Account", "")), r.get("InstanceId", "")), "")
     res.extras["history"] = {"path": str(path), "previous": prev, "first_seen": {**carried, **first_seen},
-                             "patch_region": region_of, "carried_patches": len(carried), "ip_history": ips}
+                             "patch_region": region_of, "carried_patches": len(carried), "ip_history": ips,
+                             "patch_meta": meta, "patch_fixed": fixed_list}
 
 
 UNKNOWN_STATUS = "Unknown (patch data unreadable)"
@@ -246,6 +281,8 @@ def save(res: ScanResult, findings, status_rows: list[dict], summary: dict) -> P
                    **h.get("carried_status", {})},
         "patch_first_seen": h["first_seen"],
         "patch_region": h.get("patch_region", {}),
+        "patch_meta": h.get("patch_meta", {}),
+        "patch_fixed": h.get("patch_fixed", []),
         "ip_history": [{k: v for k, v in e.items() if k != "status"} for e in h.get("ip_history", [])],
     }
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -273,6 +310,49 @@ def trend(res: ScanResult, last: int = 6) -> list[dict]:
         return [json.loads(x) for x in lines if x.strip()]
     except (OSError, ValueError):
         return []
+
+
+TTP_BUCKETS = ("Critical", "Important/High", "Medium/Moderate", "Low", "Unspecified")
+_BUCKET_OF = {"critical": "Critical", "important": "Important/High", "high": "Important/High",
+              "medium": "Medium/Moderate", "moderate": "Medium/Moderate", "low": "Low"}
+
+
+def _percentile(values: list, pct: int):
+    """Nearest-rank percentile (no interpolation); None for an empty list."""
+    if not values:
+        return None
+    v = sorted(values)
+    return v[max(1, math.ceil(pct / 100 * len(v))) - 1]
+
+
+def _median(values: list):
+    """Median (the mean of the two middle values for an even count, shown to one decimal)."""
+    if not values:
+        return None
+    v = sorted(values)
+    n = len(v)
+    m = v[n // 2] if n % 2 else (v[n // 2 - 1] + v[n // 2]) / 2
+    return int(m) if float(m).is_integer() else round(m, 1)
+
+
+def time_to_patch(res: ScanResult, window_days: int = 90) -> dict:
+    """How long patches stayed missing, for fixes whose fixed date is within the last `window_days`
+    (this run's included): {"count", "median", "p90", "by_severity": {bucket: {count, median, p90}}}.
+    Days count from the first run that saw the patch missing. Patch Manager severities are grouped as
+    Critical; Important and High; Medium and Moderate; Low; anything else is Unspecified. Percentiles are
+    nearest-rank. Without history (or without fixes) count is 0 and median/p90 are None."""
+    h = res.extras.get("history") or {}
+    today = res.started.astimezone(timezone.utc).date()
+    cutoff = (today - timedelta(days=window_days)).isoformat()
+    groups: dict = {b: [] for b in TTP_BUCKETS}
+    every = []
+    for e in h.get("patch_fixed") or []:
+        if str(e.get("fixed", "")) < cutoff or not isinstance(e.get("days"), int):
+            continue
+        groups[_BUCKET_OF.get(str(e.get("severity", "")).strip().lower(), "Unspecified")].append(e["days"])
+        every.append(e["days"])
+    stat = lambda v: {"count": len(v), "median": _median(v), "p90": _percentile(v, 90)}   # noqa: E731
+    return {**stat(every), "window_days": window_days, "by_severity": {b: stat(v) for b, v in groups.items()}}
 
 
 GONE_STATE = "terminated or no longer listed"

@@ -82,6 +82,20 @@ def write_patch_dashboard(sh, res: ScanResult, Font, head_font, head_fill, link_
             sh.append([r["Group"]] + [r[c] for c in cols])
         sh.append(())
 
+    from .history import time_to_patch
+    ttp = time_to_patch(res)
+    header(f"Time to patch (last {ttp['window_days']} days)", "Fixed", "Median days", "90th percentile days")
+    if ttp["count"]:
+        for label, s in (("All patches", ttp), *ttp["by_severity"].items()):
+            if label == "All patches" or s["count"]:
+                sh.append((label, s["count"], s["median"], s["p90"]))
+        sh.append(("Counted from the first scan that saw each patch missing; needs a few runs of history.",))
+        sh.cell(row=sh.max_row, column=1).font = Font(italic=True, color="666666")
+    else:
+        sh.append(("No patches fixed between scans yet (needs history from earlier runs).",))
+        sh.cell(row=sh.max_row, column=1).font = Font(italic=True, color="666666")
+    sh.append(())
+
     breakdown("By operating system", d["by_os"])
     breakdown("By region", d["by_region"])
     if any(r["Group"] != "(unknown)" for r in d["by_group"]):

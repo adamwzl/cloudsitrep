@@ -45,6 +45,7 @@ DERIVED: dict[str, tuple[str, list[str]]] = {
     "ip_history": ("IP Address History", ["ec2_instances"]),
     "os_summary": ("OS Summary", ["ec2_instances"]),
     "software_summary": ("Software Summary", ["software_inventory"]),
+    "poam": ("POA&M", ["all"]),                       # every open finding as a plan-of-action item
     "fix_commands": ("Fix Commands", ["all"]),       # one command per check, from the operations findings
 }
 # Columns worth offering as filters first, in this order (others follow if they have few values).
@@ -188,6 +189,8 @@ def build_views(res, ops=None, log=None) -> dict[str, list[dict]]:
         from .tickets import fix_command_rows
         derived("operations_checks", lambda: finding_rows(ops[0]))
         derived("fix_commands", lambda: fix_command_rows(ops[0]))
+        from .poam import poam_rows
+        derived("poam", lambda: poam_rows(inv, ops[0]))
     return views
 
 

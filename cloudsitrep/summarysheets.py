@@ -212,6 +212,9 @@ def sitrep_summary(res: ScanResult, ops) -> dict:
         out.update({"in_scope": d["in_scope"], "compliance_pct": d["compliance_pct"], "critical": d["critical"],
                     "kev_instances": d["kev_instances"], "overdue_instances": d["overdue_instances"],
                     "not_managed": dict(d["status"])["Not managed (no SSM agent)"]})
+        from .history import time_to_patch
+        ttp = time_to_patch(res)
+        out.update({"ttp_median": ttp["median"] if ttp["count"] else None, "ttp_count": ttp["count"] or None})
     if "patch_schedules" in res.rows and "ec2_instances" in res.rows:
         from .schedule import coverage_rows, coverage_summary
         out["unscheduled_gap"] = coverage_summary(coverage_rows(res))["gap"]
