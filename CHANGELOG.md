@@ -6,6 +6,8 @@ Builds delivered between 0.1.0 and 0.2.0 still reported version 0.1.0; they are 
 
 ## [Unreleased]
 
+## [0.20.0] - 2026-12-17
+
 ### Added
 
 - **Date and number filters for exports**: `--where` takes `<`, `>`, `<=` and `>=` with an ISO date (`LaunchTime<2025-01-01`), a number of days (`LaunchTime>30d` = more than 30 days ago, `LaunchTime<30d` = within the last 30 days) or a plain number (`DaysMissing>30`). Rows with an empty or unreadable date are left out; filter wording in file names and titles reads "LaunchTime before 2025-01-01". The export menu takes the same filters at its column prompt.

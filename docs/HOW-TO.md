@@ -71,10 +71,10 @@ For a signature check, also download `cloudsitrep-portable.zip.sigstore.json` fr
 python3 -m pip install sigstore
 python3 -m sigstore verify github cloudsitrep-portable.zip \
   --bundle cloudsitrep-portable.zip.sigstore.json \
-  --cert-identity https://github.com/adamwzl/cloudsitrep/.github/workflows/release.yml@refs/tags/v0.19.0
+  --cert-identity https://github.com/adamwzl/cloudsitrep/.github/workflows/release.yml@refs/tags/v0.20.0
 ```
 
-Replace `v0.19.0` with the release you downloaded. This pins the signature to the release workflow and that tag, not just to the repository.
+Replace `v0.20.0` with the release you downloaded. This pins the signature to the release workflow and that tag, not just to the repository.
 
 Every run also checks each bundled file against its manifest and refuses to start if anything changed (exit code 5).
 
