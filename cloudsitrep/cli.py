@@ -5,6 +5,7 @@
     cloudsitrep export [options]     export chosen sheets, filtered (e.g. stopped EC2 instances)
     cloudsitrep list                 show available collectors
     cloudsitrep policy               print a least-privilege read-only IAM policy
+    cloudsitrep update [--check]     compare with the latest GitHub release and update (asks first)
 """
 from __future__ import annotations
 
@@ -158,6 +159,11 @@ def build_parser() -> argparse.ArgumentParser:
     ex.add_argument("--cui-designation", default=os.environ.get("CLOUDSITREP_CUI_DESIGNATION", ""),
                     help="CUI designation indicator (with --scan)")
     ex.add_argument("-q", "--quiet", action="store_true", help="no progress output")
+    up = sub.add_parser("update", help="check for a newer release on GitHub and update this copy "
+                                       "(the only thing CloudSitrep contacts besides AWS)")
+    up.add_argument("--check", action="store_true",
+                    help="only report; change nothing. Exit codes: 0 up to date, 10 update available, "
+                         "4 could not check")
     sub.add_parser("menu", help="interactive menu (same as no arguments)")
     return p
 
@@ -596,6 +602,9 @@ def main(argv: list[str] | None = None) -> int:
         return run_menu()
     if args.command == "list":
         return cmd_list()
+    if args.command == "update":
+        from .update import cmd_update
+        return cmd_update(args.check)
     if args.command == "export":
         return cmd_export(args)
     if args.command == "preflight":

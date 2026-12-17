@@ -5,10 +5,12 @@ rem   run.cmd                    full scan: every service, every enabled region,
 rem   run.cmd menu               interactive menu
 rem   run.cmd preflight          can this machine reach every AWS endpoint? (no internet, VPC endpoints)
 rem   run.cmd -r us-east-1 -s patching,ec2_instances     any "cloudsitrep scan" options
+rem   run.cmd update [--check]     check GitHub for a newer release and update this copy (asks first)
 rem   run.cmd list, run.cmd policy, run.cmd verify, run.cmd help
 rem
-rem Exit codes: 0 complete, 3 partial, 4 failed, 2 usage error, 5 integrity check failed.
-rem Nothing is downloaded or installed: boto3 and openpyxl are in this folder. Reports go to
+rem Exit codes: 0 complete, 3 partial, 4 failed, 2 usage error, 5 integrity check failed,
+rem 10 (update --check) a newer release exists.
+rem Nothing is downloaded or installed, except by update and only when you run it: boto3 and openpyxl are in this folder. Reports go to
 rem %USERPROFILE%\cloudsitrep-output (set CLOUDSITREP_OUTPUT_ROOT to change it). Works from
 rem cmd.exe and PowerShell (.\run.cmd) and is not affected by PowerShell execution policy.
 rem The Python version and every file of this folder are checked by launch.py before anything runs.

@@ -116,6 +116,16 @@ Where you check depends on how you got CloudSitrep:
 
 After `git pull`, run `./tools/from-git.sh` again so `~/cloudsitrep` gets the new code, then `./run.sh --version` there.
 
+### Update
+
+Menu choice **7. Check for updates** (or `./run.sh update`; `./run.sh update --check` only reports, exit 10 = newer release exists, 4 = GitHub not reachable) does the manual steps for you:
+
+- **A copy built from git** (`~/cloudsitrep` from `./tools/from-git.sh`): shows the incoming commits, asks, runs `git pull --ff-only` in `~/cloudsitrep-src` and rebuilds `~/cloudsitrep`. It won't pull a checkout with uncommitted changes or local commits.
+- **The release zip**: downloads the new zip and `DIGESTS.txt` from github.com/adamwzl/cloudsitrep, checks the SHA-256, unpacks it beside the current folder, runs its integrity check, then swaps the folders and keeps the old one as `cloudsitrep.old`.
+- **A pip install from a git clone** (Option C): pulls the clone the same way, then tells you to run `pip install .` again in it (`pip install -e .` if you installed it editable). pip runs its own copy of the code, so the update isn't used until you do. `cloudsitrep --version` then shows the new version.
+
+Either way the program then exits; start the menu again. Reports and settings in `~/cloudsitrep-output` are not touched. With no internet (or a VPC with no route to GitHub) it prints the manual steps instead, which still work: download the zip and `DIGESTS.txt`, compare `sha256sum`, unzip.
+
 ## 3. Set up access (IAM)
 
 CloudSitrep uses whatever credentials the AWS SDK finds: CloudShell, `aws configure`, `aws sso login`, an instance role, environment variables, or `-p <profile>`.
@@ -209,6 +219,7 @@ Keep using the same output folder from month to month. It holds the history that
 | 4. Custom scan | Service groups, resource types, regions, formats and folder you choose | Anything else |
 | 5. Network check | Scans nothing; tests that every AWS endpoint can be reached | Hosts with no internet |
 | 6. Export / drill-down | One sheet on its own, filtered | See [section 8](#8-export-just-what-you-need) |
+| 7. Check for updates | Compares this copy with the latest GitHub release and updates it if you say yes | Once a month, before the monthly report. See [Update](#update) |
 | q. Quit | | |
 
 Type `b` at any question to go back one step (at the first question it returns to the main menu). Ctrl+C cancels.
@@ -381,7 +392,7 @@ CloudShell ends a session after 20 to 30 minutes without keyboard input (10 minu
 
 ### No internet: VPC endpoints only
 
-CloudSitrep calls nothing but the AWS APIs, so it runs on a host with no internet when the VPC has endpoints for the services it reads. Copy the release zip to the host however your site allows (S3 through a VPC endpoint, a file share, removable media).
+CloudSitrep calls nothing but the AWS APIs (except Check for updates, and only when you start it), so it runs on a host with no internet when the VPC has endpoints for the services it reads. Copy the release zip to the host however your site allows (S3 through a VPC endpoint, a file share, removable media).
 
 Then check the network before the first scan. Use menu choice **5. Network check**, or:
 

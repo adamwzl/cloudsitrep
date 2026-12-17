@@ -5,13 +5,16 @@
 #   ./run.sh menu                interactive menu
 #   ./run.sh preflight           can this machine reach every AWS endpoint? (no internet / VPC endpoints)
 #   ./run.sh -r us-gov-west-1 -s patching,ec2_instances   any `cloudsitrep scan` options
+#   ./run.sh update [--check]    check GitHub for a newer release and update this copy (asks first)
 #   ./run.sh list | policy | verify | help
 #   ./run.sh --boundary boundary.txt                 scope regions (and accounts) from a boundary file
 #
-# Exit codes: 0 complete, 3 partial (some data unreadable), 4 failed, 2 usage error, 5 integrity check failed.
+# Exit codes: 0 complete, 3 partial (some data unreadable), 4 failed, 2 usage error, 5 integrity check failed,
+# 10 (update --check) a newer release exists.
 #
-# Nothing is downloaded or installed: boto3 and openpyxl are in this folder. Every run produces ONE
-# download, ~/cloudsitrep-output/"<Friendly name> - AWS Situation Report - <Mon YYYY>.zip". The integrity
+# Nothing is downloaded or installed, except by `update` and only when you run it: boto3 and openpyxl
+# are in this folder. Every run produces ONE download,
+# ~/cloudsitrep-output/"<Friendly name> - AWS Situation Report - <Mon YYYY>.zip". The integrity
 # check, import path and defaults are in launch.py, shared with run.cmd, so every OS behaves the same.
 set -euo pipefail
 
@@ -44,7 +47,7 @@ if [ -z "$PY" ] || ! version_ok "$PY"; then
 fi
 
 if [ "${1:-}" = "help" ] || [ "${1:-}" = "-h" ] || [ "${1:-}" = "--help" ]; then
-  sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '2,18p' "$0" | sed 's/^# \{0,1\}//'
   echo
 fi
 exec "$PY" -I -B -X utf8 "$HERE/launch.py" "$@"

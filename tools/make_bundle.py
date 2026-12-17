@@ -1,19 +1,21 @@
 #!/usr/bin/env python3
 """Build the portable all-in-one bundle reproducibly.
 
-    python3 tools/make_bundle.py OUT_DIR
+    python3 tools/make_bundle.py OUT_DIR [--source GIT_CHECKOUT]
 
 Creates OUT_DIR/cloudsitrep/ with:
   cloudsitrep/ policies/ docs               the tool
   launch.py run.sh run.cmd                  launchers (launch.py: integrity check + import path, every OS)
   vendor/ vendor-aws/ vendor-urllib3*/      pinned third-party packages (pure Python)
   sbom.cdx.json                             CycloneDX 1.5 SBOM, with SHA-256 of each wheel
+  build-info.json                           only with --source: where the checkout is, so `update` can pull
   SHA256SUMS                                hash of every file; run.sh verifies it before each run
 and OUT_DIR/cloudsitrep-portable.zip: upload or copy it anywhere with Python 3.9+ (CloudShell, a
 Linux/Windows host, an isolated VPC with no internet), unzip, run. Nothing is installed.
 """
 from __future__ import annotations
 
+import argparse
 import hashlib
 import json
 import shutil
@@ -54,7 +56,16 @@ def pip(*args: str) -> None:
     subprocess.run([sys.executable, "-m", "pip", *args], check=True)  # nosec B603
 
 
-def main(out: Path) -> Path:
+def git_info(source: Path) -> dict:
+    """What the Update check needs to know about the checkout a bundle is built from."""
+    def git(*args: str) -> str:
+        r = subprocess.run(["git", "-C", str(source), *args], capture_output=True, text=True)  # nosec B603 B607
+        return r.stdout.strip() if r.returncode == 0 else ""
+    return {"built_from": "git", "source": str(source.resolve()),
+            "branch": git("rev-parse", "--abbrev-ref", "HEAD"), "commit": git("rev-parse", "--short", "HEAD")}
+
+
+def main(out: Path, source: Path | None = None) -> Path:
     dest = out / "cloudsitrep"
     if dest.exists():
         shutil.rmtree(dest)
@@ -115,6 +126,9 @@ def main(out: Path) -> Path:
     }
     (dest / "sbom.cdx.json").write_text(json.dumps(sbom, indent=2) + "\n")
 
+    if source is not None:     # before SHA256SUMS, so the manifest covers it
+        (dest / "build-info.json").write_text(json.dumps(git_info(source), indent=2) + "\n")
+
     for p in dest.rglob("__pycache__"):
         shutil.rmtree(p, ignore_errors=True)
     files = sorted(p for p in dest.rglob("*") if p.is_file() and p.name != "SHA256SUMS")
@@ -148,6 +162,10 @@ def main(out: Path) -> Path:
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 2:
-        sys.exit(__doc__)
-    main(Path(sys.argv[1]).resolve())
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("out", type=Path)
+    ap.add_argument("--source", type=Path, default=None,
+                    help="the git checkout this build comes from (records it in build-info.json); "
+                         "release builds leave it out")
+    a = ap.parse_args()
+    main(a.out.resolve(), a.source)

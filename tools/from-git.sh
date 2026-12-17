@@ -9,6 +9,8 @@
 #
 # The bundle is built exactly as a release is (pinned packages, SBOM, SHA256SUMS), but locally and
 # unsigned; for production use the signed release zip. Reports still go to ~/cloudsitrep-output.
+# The bundle records this checkout (build-info.json), so its menu's "Check for updates" can
+# `git pull` here and run this script again.
 # Optional argument: where to unpack (default ~/cloudsitrep).
 set -euo pipefail
 
@@ -30,7 +32,7 @@ trap 'rm -rf "$BUILD"' EXIT
 branch="$(git -C "$SRC" rev-parse --abbrev-ref HEAD 2>/dev/null || echo '?')"
 commit="$(git -C "$SRC" rev-parse --short HEAD 2>/dev/null || echo '?')"
 echo "Building CloudSitrep from ${branch} @ ${commit} (downloads the pinned packages from PyPI, about a minute)..."
-"$PY" "$SRC/tools/make_bundle.py" "$BUILD" >"$BUILD/build.log" 2>&1 || { tail -20 "$BUILD/build.log" >&2; exit 1; }
+"$PY" "$SRC/tools/make_bundle.py" "$BUILD" --source "$SRC" >"$BUILD/build.log" 2>&1 || { tail -20 "$BUILD/build.log" >&2; exit 1; }
 
 mkdir -p "$BUILD/x"
 if command -v unzip >/dev/null 2>&1; then

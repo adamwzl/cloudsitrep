@@ -108,7 +108,18 @@ Each scan ends with a banner showing the **full path** of the download and, in C
 | 2 | Usage or credentials error |
 | 5 | Portable zip only (`run.sh` / `run.cmd`): the bundle integrity check failed |
 
-`cloudsitrep preflight` exits 0 when every AWS endpoint the scan needs is reachable and 3 when some have no network route.
+`cloudsitrep preflight` exits 0 when every AWS endpoint the scan needs is reachable and 3 when some have no network route. `cloudsitrep update --check` exits 0 when this copy is the latest release, 10 when a newer one exists and 4 when GitHub could not be reached.
+
+### Updating
+
+Menu choice **7. Check for updates**, or `./run.sh update` (Windows: `run.cmd update`), compares this copy with the latest release on GitHub and, if you say yes, updates it. `./run.sh update --check` only reports and changes nothing. It is the one thing CloudSitrep contacts besides AWS, and only when you start it (a read-only `GET` of the public release page; no account details are sent). What it does depends on how this copy was made:
+
+- **Release zip** (CloudShell, Linux or Windows): downloads `cloudsitrep-portable.zip` and `DIGESTS.txt` from the GitHub release, checks the zip's SHA-256 against `DIGESTS.txt`, unpacks it next to this folder, runs the new copy's integrity check (`SHA256SUMS`) and only then swaps the folders. The old copy is kept as `cloudsitrep.old`. On Windows the swap can fail while the folder is in use (a console whose current directory is inside it); the verified new copy is then left beside it for you to rename.
+- **Built from git** (`tools/from-git.sh`, CloudShell): runs `git pull --ff-only` in the checkout (after showing the incoming commits, and never with uncommitted changes or a diverged branch), then rebuilds the bundle with `tools/from-git.sh`.
+- **`pip install .` from a git clone** (README Option C): the clone is pulled (`git pull --ff-only`, same safeguards), then it tells you to run `pip install .` again in the clone (`pip install -e .` for an editable install), because pip runs its own copy of the old code until you do.
+- **Running from a source checkout** (`python -m cloudsitrep`): the checkout is pulled, nothing to rebuild. **Any other pip install**: it reports the latest release and the `pip install -U` command.
+
+After an update the program exits; start it again. Reports and settings in `~/cloudsitrep-output` are never touched. On a host with no internet it says so and prints the manual steps (download, `sha256sum`, unzip). The signed release is still checkable with Sigstore as described in [CLOUDSHELL.md](CLOUDSHELL.md).
 
 ## The report
 
@@ -389,7 +400,7 @@ Everything is read-only. Attach `ReadOnlyAccess`, or use the least-privilege pol
 
 ## No internet: VPC endpoints only
 
-CloudSitrep calls nothing but the AWS APIs, so it runs on a network with no internet when the VPC has
+CloudSitrep calls nothing but the AWS APIs (except Check for updates, and only when you start it), so it runs on a network with no internet when the VPC has
 interface endpoints (private DNS on) for the services it reads. `cloudsitrep preflight` (or `./run.sh preflight`,
 `run.cmd preflight`) tests every endpoint the chosen regions and services need and lists the VPC endpoints to
 create, such as `com.amazonaws.us-east-1.ssm`. During a scan, each AWS host gets one quick connection test (a busy DNS resolver is retried, never

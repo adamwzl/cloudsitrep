@@ -1,7 +1,7 @@
 """Interactive menu built on input(); no extra dependencies.
 
-Start screen with presets (full report, patching report, repeat last scan, custom, network check) and
-Export / drill-down: chosen sheets only, filtered on their real values (stopped EC2 instances, High
+Start screen with presets (full report, patching report, repeat last scan, custom, network check), Check for
+updates, and Export / drill-down: chosen sheets only, filtered on their real values (stopped EC2 instances, High
 findings, one region...), from the last scan's saved data or a scan of just what those sheets need.
 Answers are remembered in <output root>/.cloudsitrep-menu.json (owner-only; profile name, groups,
 regions, formats and report details - never credentials) and offered as the defaults next time, so a
@@ -585,6 +585,24 @@ def _scan_flow(mode: str, last: dict) -> int | None:
     return 0
 
 
+def _update_flow() -> int | None:
+    """Menu choice 7. Returns None to go back to the main menu; a code when an update changed the code
+    on disk (the menu must end: the files it was running from are gone)."""
+    from . import update
+    _title("Check for updates", "Compares this copy with the latest release on GitHub and updates it if you say "
+           "yes. Nothing changes without your yes; reports and settings are never touched.",
+           "once a month, before the monthly report.")
+    try:
+        # lines indented 4+ spaces are commands and commit lines: printed as they are, never re-wrapped
+        outcome = update.run_update(False, lambda q: _yes(q, True),
+                                    lambda t: print(t) if t.startswith("    ") else _say(t))
+    except _Back:
+        return None
+    if outcome.stop:
+        return outcome.code
+    return None
+
+
 def _menu(last: dict) -> int:
     load_all()
     from . import __version__
@@ -607,6 +625,9 @@ def _menu(last: dict) -> int:
                 "before scanning from a VPC with no internet access.", 21)
         _option("6", "Export / drill-down", "One or more sheets on their own, filtered. No full report.",
                 "stopped EC2 instances; High findings in us-west-2.", 21)
+        _option("7", "Check for updates", "Compares this copy with the latest release on GitHub and updates it if "
+                "you say yes. The only thing CloudSitrep contacts besides AWS.",
+                "once a month, before the monthly report.", 21)
         _option("q", "Quit", "", name_w=21)
         print("Enter takes the [default]; b at any question goes back one step.")
         while True:
@@ -615,12 +636,17 @@ def _menu(last: dict) -> int:
             except _Back:
                 print("  Already at the main menu.")
                 continue
-            if mode in ("1", "2", "4", "5", "6", "q") or (mode == "3" and have_last):
+            if mode in ("1", "2", "4", "5", "6", "7", "q") or (mode == "3" and have_last):
                 break
-            print("  Choose 1-6 or q." if mode != "3" else "  No previous scan to repeat yet.")
+            print("  Choose 1-7 or q." if mode != "3" else "  No previous scan to repeat yet.")
         if mode == "q":
             return 0
-        code = _export_menu(last) if mode == "6" else _scan_flow(mode, last)
+        if mode == "6":
+            code = _export_menu(last)
+        elif mode == "7":
+            code = _update_flow()
+        else:
+            code = _scan_flow(mode, last)
         if code is not None:
             return code
 

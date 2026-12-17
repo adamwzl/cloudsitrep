@@ -8,11 +8,12 @@ Started by run.sh / run.cmd as `python -I -B -X utf8 launch.py [command] [option
 
 Steps: check Python >= 3.9; verify every bundle file against SHA256SUMS (SI-7); put the tool
 and the bundled packages on an explicit import path; run CloudSitrep with private file
-permissions and the bundle's defaults. Nothing is downloaded or installed, ever.
+permissions and the bundle's defaults. Nothing is downloaded or installed, except by `update` (menu
+choice 7), and only when you start it.
 
-Commands:  (none) full scan | menu | preflight | list | policy | verify | help | scan options
+Commands:  (none) full scan | menu | preflight | list | policy | verify | update | help | scan options
 Exit codes: 0 complete, 3 partial (preflight: endpoints with no route), 4 failed, 2 usage error,
-            5 integrity check failed.
+            5 integrity check failed, 10 (update --check) a newer release exists.
 """
 import sys
 
@@ -109,7 +110,8 @@ def import_path() -> list:
 
 def usage() -> None:
     launcher = "run.cmd" if os.name == "nt" else "./run.sh"
-    print("""CloudSitrep portable - runs from this folder with no internet and nothing installed.
+    print("""CloudSitrep portable - runs from this folder with no internet and nothing installed
+(update is the one command that goes online, only when you run it).
 
   {0}                      full scan: every service, every enabled region -> Excel, HTML, CSV, zipped
   {0} menu                 interactive menu
@@ -117,11 +119,14 @@ def usage() -> None:
   {0} export -s ec2_instances --where State=stopped   just those rows, as a small xlsx
   {0} export --list        sheets you can export, and the saved scans they come from
   {0} -r us-east-1 -s patching,ec2_instances     any `scan` options
+  {0} update [--check]     check GitHub for a newer release and update this copy (asks first);
+                           --check only reports. The only command that uses the internet.
   {0} list | policy | verify | help
   {0} --boundary boundary.txt                    scope regions (and accounts) from a boundary file
 
 Output: {1}
-Exit codes: 0 complete, 3 partial, 4 failed, 2 usage error, 5 integrity check failed.
+Exit codes: 0 complete, 3 partial, 4 failed, 2 usage error, 5 integrity check failed,
+            10 (update --check) a newer release exists.
 """.format(launcher, output_root()))
 
 
@@ -146,7 +151,7 @@ def main(argv) -> int:
         usage()
         cli(["scan", "--help"])
         return 0
-    if cmd in ("list", "policy", "preflight", "--version"):
+    if cmd in ("list", "policy", "preflight", "update", "--version"):
         return cli(argv)
     out = output_root()
     os.makedirs(out, exist_ok=True)
