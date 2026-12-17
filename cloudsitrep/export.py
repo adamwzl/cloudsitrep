@@ -42,6 +42,7 @@ DERIVED: dict[str, tuple[str, list[str]]] = {
     "end_of_support": ("End of Support", LIFECYCLE),
     "savings_recommendations": ("Savings Recommendations", ["cost", "ec2_instances", "ebs_volumes"]),
     "delete_candidates": ("Delete Candidates", ["cost", "ec2_instances", "ebs_volumes"]),
+    "ip_history": ("IP Address History", ["ec2_instances"]),
     "os_summary": ("OS Summary", ["ec2_instances"]),
     "software_summary": ("Software Summary", ["software_inventory"]),
     "fix_commands": ("Fix Commands", ["all"]),       # one command per check, from the operations findings
@@ -175,6 +176,8 @@ def build_views(res, ops=None, log=None) -> dict[str, list[dict]]:
         derived("savings_recommendations", lambda: savings_rows(inv))
         derived("delete_candidates", lambda: [r for r in savings_rows(inv) if r.get("DeleteCandidate")])
     if "ec2_instances" in R:
+        from .history import ip_history_rows
+        derived("ip_history", lambda: ip_history_rows(inv))
         from .summarysheets import os_summary
         derived("os_summary", lambda: os_summary(inv))
     if "software_inventory" in R:

@@ -50,6 +50,24 @@ def _drop_dead_links(wb) -> None:
                         c.font = Font(name=f.name, size=f.sz, bold=f.b, italic=f.i)
 
 
+def write_ip_history(wb, res: ScanResult, kit) -> None:
+    """The IP Address History sheet (only when there is something to show)."""
+    from openpyxl.styles import PatternFill
+    from .history import IP_COLUMNS, ip_history_rows
+    rows = ip_history_rows(res)
+    if not rows:
+        return
+    sh = wb.create_sheet("IP Address History")
+    kit.start_table(sh, IP_COLUMNS)
+    for r in rows:
+        sh.append([_cell(r[c]) for c in IP_COLUMNS])
+    kit.style_header(sh, len(IP_COLUMNS))
+    kit.filter_all(sh)
+    kit.autosize(sh, rows, IP_COLUMNS)
+    _colour_column(sh, "Status", PatternFill, {"Current": "C6EFCE", "Not current": "FFE699",
+                                               "Instance gone": "FFE699", "Not re-checked": "EDEDED"})
+
+
 def write_xlsx(res: ScanResult, path: Path, account_name: str = "", ops=None, capture: dict | None = None) -> Path:
     from openpyxl import Workbook
     from openpyxl.styles import PatternFill
@@ -96,6 +114,10 @@ def write_xlsx(res: ScanResult, path: Path, account_name: str = "", ops=None, ca
     # Lifecycle: the End of Support register
     if _has_lifecycle(res):
         write_end_of_support(wb, res, kit)
+
+    # Compute: every IP address seen on an EC2 instance, current and past
+    if "ec2_instances" in res.rows:
+        write_ip_history(wb, res, kit)
 
     # Systems Manager: EC2 instances SSM doesn't manage, with the likely cause and the fix
     if "ssm_managed_nodes" in res.rows:

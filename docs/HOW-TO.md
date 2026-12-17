@@ -263,6 +263,7 @@ Every finding: severity, resource, detail, the action to take (the fix text), du
 | End of Support | Everything past, or within 180 days of, end of support: operating systems, Lambda runtimes, RDS and database engines, EKS, Elastic Beanstalk, ElastiCache, OpenSearch |
 | Changes | New, resolved and not re-checked findings since the last sitrep |
 | SSM Not Managed | EC2 instances Systems Manager can't reach, with the likely cause and fix |
+| IP Address History | Every IP address seen on an EC2 instance in the last year, current and past, with the instance that held it |
 | Cost | Spend by service, AWS's forecast and savings recommendations |
 | Network Diagram | One picture per account and region: VPCs, subnets coloured by what their route table does (public, private via NAT, private via transit / VPN, isolated), the instances, load balancers and databases in each, and the gateways and links between them |
 | Everything else | One sheet per resource type, grouped by section and coloured by tab |
@@ -289,6 +290,8 @@ Instances in an Auto Scaling group or Elastic Beanstalk environment get a differ
 - Jira: import `... - Jira 1 - new issues.csv`, then `... - Jira 2 - updates.csv`.
 
 **Keep tickets in step.** Before each run, export your Jira issues (search `labels = cloudsitrep`, Export > CSV) to `jira-issues.csv` in the output folder, or pass `--jira-issues FILE`. Existing issues are then updated instead of created again. Resolved findings export as resolved. Findings that couldn't be re-checked are left out, so a throttled region never closes a ticket.
+
+**Find the instance behind an IP address.** A vulnerability scanner that reports only an IP address can be traced back: open the **IP Address History** sheet and filter `IpAddress`, or run `cloudsitrep export -s ip_history --where IpAddress=10.0.12.34`. Each row names the instance and says whether it still holds the address (Current), no longer does (Not current), is gone (Instance gone) or could not be re-checked. The `LastKnownIps` column on EC2 Instances lists the addresses an instance used to hold. AWS keeps no list of past addresses, so this starts with your first run and needs the same output folder every time.
 
 **Run again next month** into the same output folder. The Briefing and the Changes sheet compare against the last sitrep.
 

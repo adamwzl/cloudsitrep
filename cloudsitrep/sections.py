@@ -17,7 +17,7 @@ SECTIONS = [
      ["cost_by_service", "cost_forecast", "cost_optimization_hub", "compute_optimizer", "reservations",
       "savings_plans"]),
     ("Compute", "2E75B6", ["OS Summary", "Software Summary"],
-     ["ec2_instances", "ec2_health", "software_inventory", "autoscaling_groups", "beanstalk_environments",
+     ["ec2_instances", "__IP Address History", "ec2_health", "software_inventory", "autoscaling_groups", "beanstalk_environments",
       "lambda_functions", "ecs_clusters", "ecr_repositories", "eks_clusters", "workspaces", "appstream",
       "emr_clusters", "sagemaker_notebooks"]),
     ("Network", "00B0F0", ["Network Diagram"],
@@ -124,6 +124,7 @@ SHEET_NOTES = {
     "global_accelerators": "Global Accelerator accelerators (commercial partition): static IPs, flow logs, listeners and "
                            "endpoint regions.",
     "image_age": "Patching at the source: age and deprecation of the AMI behind each Auto Scaling group and template.",
+    "IP Address History": "Every IP address seen on an EC2 instance, current and past (one year), to find which instance held an IP on a given day.",
     "Patch Coverage": "Per instance: which schedule patches it, next scan and install, reboot - and gaps.",
     "Cost Dashboard": "Last month, this month so far, AWS's forecast, savings found, next month if all are done.",
     "Savings Recommendations": "Every way to cut cost, one per resource, biggest first: AWS's estimates, then this report's own.",

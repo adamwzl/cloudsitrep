@@ -91,6 +91,9 @@ def sheet_counts(res: ScanResult, sheet_for: dict) -> dict:
     if "patch_schedules" in res.rows and "ec2_instances" in res.rows:
         from .schedule import coverage_rows
         counts["Patch Coverage"] = len(coverage_rows(res))
+    if "ec2_instances" in res.rows:
+        from .history import ip_history_rows
+        counts["IP Address History"] = len(ip_history_rows(res))
     if _has_lifecycle(res):
         from .lifecycle import support_rows
         counts["End of Support"] = len(support_rows(res))
@@ -225,7 +228,7 @@ def add_navigation(wb, res: ScanResult, link_font) -> None:
                               ("Patch Coverage", "InstanceId"), ("Patch Run Failures", "InstanceId"),
                               ("EC2 Health and Events", "InstanceId"), ("Inspector Findings", "ResourceId"),
                               ("Open Ports (Inspector)", "InstanceId"),
-                              ("End of Support", "Resource"),
+                              ("End of Support", "Resource"), ("IP Address History", "InstanceId"),
                               ("SSM Not Managed", "InstanceId"), ("Operations Checks", "Resource")):
             if title not in names or not rows:
                 continue

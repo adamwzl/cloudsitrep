@@ -6,6 +6,10 @@ Builds delivered between 0.1.0 and 0.2.0 still reported version 0.1.0; they are 
 
 ## [Unreleased]
 
+### Added
+
+- **Find the instance behind an IP address**: for vulnerability scanners that report only an IP address. The EC2 Instances sheet has two new columns after `Ipv6`: `CurrentIps` (every private, public, Elastic and IPv6 address the instance holds) and `LastKnownIps` (addresses it held in earlier runs, with the date last seen), and a new **IP Address History** sheet (also `export -s ip_history`) lists every address seen on an instance for one year, with first and last date seen and whether the instance still holds it, no longer holds it, is gone, or could not be re-checked. It is built from the run history (it starts with the first run of this version; same output folder between runs) and uses data the EC2 collector already reads: no new permission.
+
 ## [0.20.0] - 2026-12-17
 
 ### Added

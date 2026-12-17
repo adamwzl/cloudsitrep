@@ -12,6 +12,44 @@ def _stopped_since(i) -> str:
     return m.group(1) if m else ""
 
 
+def instance_ips(i: dict) -> list[dict]:
+    """Every IP address an instance holds now, as [{"ip", "type"}] with type Private, Public, Elastic IP
+    or IPv6. Order: the primary private IP, other private IPs (primary interface first, by DeviceIndex),
+    public / Elastic IPs, then IPv6; de-duplicated. Falls back to the instance-level addresses."""
+    def device_index(n):
+        idx = (n.get("Attachment") or {}).get("DeviceIndex")
+        return idx if isinstance(idx, int) else 999
+
+    nics = sorted(i.get("NetworkInterfaces") or [], key=device_index)
+    private = [i.get("PrivateIpAddress")]
+    public: list[tuple] = []
+    v6 = []
+    for n in nics:
+        pips = sorted(n.get("PrivateIpAddresses") or [], key=lambda p: not p.get("Primary"))
+        private += [p.get("PrivateIpAddress") for p in pips] + [n.get("PrivateIpAddress")]
+        assoc = [p.get("Association") or {} for p in pips] + [n.get("Association") or {}]
+        for a in assoc:
+            if a.get("PublicIp"):
+                public.append((a["PublicIp"], a.get("IpOwnerId") not in (None, "", "amazon")))
+        v6 += [a.get("Ipv6Address") for a in n.get("Ipv6Addresses") or []]
+    public.append((i.get("PublicIpAddress"), False))
+    out: list[dict] = []
+    seen: set = set()
+
+    def add(ip, kind):
+        if ip and ip not in seen:
+            seen.add(ip)
+            out.append({"ip": ip, "type": kind})
+
+    for ip in private:
+        add(ip, "Private")
+    for ip, elastic in public:
+        add(ip, "Elastic IP" if elastic else "Public")
+    for ip in v6:
+        add(ip, "IPv6")
+    return out
+
+
 @collector("ec2_instances", "EC2 Instances", "core", "ec2",
            actions=["ec2:DescribeInstances", "ec2:DescribeImages", "ssm:DescribeInstanceInformation"])
 def ec2_instances(ctx):
@@ -25,6 +63,7 @@ def ec2_instances(ctx):
     amis = ami_details(ec2, {i.get("ImageId") for i in instances}, ctx)
     rows = []
     for i in instances:
+        ips = instance_ips(i)
         os_cols = classify(i, ssm.get(i["InstanceId"]), amis.get(i.get("ImageId")), ssm_note)
         rows.append({
             "InstanceId": i["InstanceId"],
@@ -46,6 +85,9 @@ def ec2_instances(ctx):
             "PublicIp": i.get("PublicIpAddress"),
             "Ipv6": join(a.get("Ipv6Address") for n in i.get("NetworkInterfaces", [])
                          for a in n.get("Ipv6Addresses", [])),
+            "CurrentIps": join(x["ip"] for x in ips),
+            "LastKnownIps": "",       # filled from the run history (history.apply_history)
+            "_ips": ips,
             "PrivateDnsName": i.get("PrivateDnsName", ""),
             "PublicDnsName": i.get("PublicDnsName", ""),
             "MacAddress": next((n.get("MacAddress") for n in i.get("NetworkInterfaces", [])

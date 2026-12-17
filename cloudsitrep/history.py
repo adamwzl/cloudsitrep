@@ -11,18 +11,27 @@ Data that couldn't be read is never taken for a fix. Where a source collector er
 run) for an account and region, the previous findings and patch first-seen dates there are carried
 forward unchanged and reported as "not re-checked", not "resolved", so a throttled or denied region
 neither closes findings nor resets patch aging.
+
+IP history: every IP address seen on an EC2 instance is kept for one year (IP_HISTORY_DAYS) with the
+instance and the first and last date seen, so an address a vulnerability scanner reported can be traced to
+the instance that held it, even after the address moved or the instance was terminated. AWS lists no past
+addresses, so this is the only record. It starts with the first run that has it; an instance that couldn't
+be read in a run keeps its entries as "Not re-checked".
 """
 from __future__ import annotations
 
 import hashlib
 import json
 import os
-from datetime import date, timezone
+from datetime import date, timedelta, timezone
 from pathlib import Path
 
 from .runner import ScanResult
+from .util import join
 
 VERSION = 1
+IP_HISTORY_DAYS = 365      # an IP address last seen longer ago than this is dropped from the IP history
+CURRENT, NOT_CURRENT, GONE, NOT_RECHECKED = "Current", "Not current", "Instance gone", "Not re-checked"
 
 
 def _key(res: ScanResult) -> str:
@@ -58,6 +67,59 @@ def unread(res: ScanResult, sources, account: str, region: str) -> bool:
         if e.get("Collector") == "account-access" and str(e.get("Account")) == str(account):
             return True
     return False
+
+
+def ip_key(account, region, instance_id, ip) -> str:
+    return f"{account}|{region}|{instance_id}|{ip}"
+
+
+def merge_ip_history(res: ScanResult, previous: list, today: date) -> list:
+    """The previous IP entries plus this run's: [{ip, type, instance_id, name, account, region, vpc_id,
+    first_seen, last_seen, state, status}]. Entries not seen for IP_HISTORY_DAYS are dropped."""
+    now = today.isoformat()
+    merged: dict = {}
+    for e in previous or []:
+        if isinstance(e, dict) and all(e.get(k) for k in ("ip", "instance_id", "last_seen")):
+            merged[ip_key(e.get("account", ""), e.get("region", ""), e["instance_id"], e["ip"])] = dict(e)
+    rows = res.rows.get("ec2_instances", [])
+    present = {f"{r.get('Account', '')}|{r.get('InstanceId', '')}" for r in rows}
+    scanned = set(res.regions or [])
+    seen = set()
+    for r in rows:
+        for x in r.get("_ips") or []:
+            k = ip_key(r.get("Account", ""), r.get("Region", ""), r.get("InstanceId", ""), x["ip"])
+            old = merged.get(k, {})
+            merged[k] = {"ip": x["ip"], "type": x["type"], "instance_id": r.get("InstanceId", ""),
+                         "name": r.get("Name") or "", "account": r.get("Account", ""), "region": r.get("Region", ""),
+                         "vpc_id": r.get("VpcId") or "", "first_seen": old.get("first_seen") or now,
+                         "last_seen": now, "state": r.get("State") or "", "status": CURRENT}
+            seen.add(k)
+    cutoff = (today - timedelta(days=IP_HISTORY_DAYS)).isoformat()
+    for k in list(merged):
+        e = merged[k]
+        if k in seen:
+            continue
+        if str(e.get("last_seen", "")) < cutoff:
+            del merged[k]
+        elif (unread(res, ("ec2_instances",), e.get("account", ""), e.get("region", ""))
+              or e.get("region") not in scanned):
+            e["status"] = NOT_RECHECKED          # not read or not scanned: no evidence the address moved
+        elif f"{e.get('account', '')}|{e['instance_id']}" not in present:
+            e["status"] = GONE
+        else:
+            e["status"] = NOT_CURRENT
+    return list(merged.values())
+
+
+def last_known_ips(entries: list) -> dict:
+    """(account, instance id) -> "ADDRESS (TYPE, last seen DATE)" for the addresses it no longer holds,
+    most recently seen first."""
+    by: dict = {}
+    for e in entries:
+        if e.get("status") != CURRENT:
+            by.setdefault((str(e.get("account", "")), e["instance_id"]), []).append(e)
+    return {k: join(f"{e['ip']} ({e.get('type', '')}, last seen {e['last_seen']})"
+                    for e in sorted(v, key=lambda e: e["last_seen"], reverse=True)) for k, v in by.items()}
 
 
 def apply_history(res: ScanResult, folder: Path) -> None:
@@ -100,8 +162,12 @@ def apply_history(res: ScanResult, folder: Path) -> None:
             carried[k] = first
             if region is not None:
                 region_of[k] = region
+    ips = merge_ip_history(res, (prev or {}).get("ip_history", []), today)
+    known = last_known_ips(ips)
+    for r in res.rows.get("ec2_instances", []):
+        r["LastKnownIps"] = known.get((str(r.get("Account", "")), r.get("InstanceId", "")), "")
     res.extras["history"] = {"path": str(path), "previous": prev, "first_seen": {**carried, **first_seen},
-                             "patch_region": region_of, "carried_patches": len(carried)}
+                             "patch_region": region_of, "carried_patches": len(carried), "ip_history": ips}
 
 
 UNKNOWN_STATUS = "Unknown (patch data unreadable)"
@@ -180,6 +246,7 @@ def save(res: ScanResult, findings, status_rows: list[dict], summary: dict) -> P
                    **h.get("carried_status", {})},
         "patch_first_seen": h["first_seen"],
         "patch_region": h.get("patch_region", {}),
+        "ip_history": [{k: v for k, v in e.items() if k != "status"} for e in h.get("ip_history", [])],
     }
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     tmp = path.with_suffix(".tmp")
@@ -206,3 +273,39 @@ def trend(res: ScanResult, last: int = 6) -> list[dict]:
         return [json.loads(x) for x in lines if x.strip()]
     except (OSError, ValueError):
         return []
+
+
+GONE_STATE = "terminated or no longer listed"
+IP_COLUMNS = ["IpAddress", "Type", "Status", "InstanceId", "Name", "State", "Account", "Region", "VpcId",
+              "FirstSeen", "LastSeen"]
+
+
+def _ip_sort_key(ip: str):
+    import ipaddress
+    try:
+        a = ipaddress.ip_address(ip)
+        return (0 if a.version == 4 else 1, int(a), ip)
+    except ValueError:
+        return (2, 0, ip)
+
+
+def ip_history_rows(res: ScanResult) -> list:
+    """Rows of the IP Address History sheet: one per address and instance, by address, newest first.
+    From the run history when it is on; otherwise from the current EC2 instances alone."""
+    h = res.extras.get("history") or {}
+    if "ip_history" in h:
+        entries = h["ip_history"]
+    else:
+        today = res.started.astimezone(timezone.utc).date().isoformat()
+        entries = [{"ip": x["ip"], "type": x["type"], "instance_id": r.get("InstanceId", ""), "name": r.get("Name") or "",
+                    "account": r.get("Account", ""), "region": r.get("Region", ""), "vpc_id": r.get("VpcId") or "",
+                    "first_seen": today, "last_seen": today, "state": r.get("State") or "", "status": CURRENT}
+                   for r in res.rows.get("ec2_instances", []) for x in r.get("_ips") or []]
+    rows = [{"IpAddress": e["ip"], "Type": e.get("type", ""), "Status": e.get("status", CURRENT),
+             "InstanceId": e["instance_id"], "Name": e.get("name", ""),
+             "State": GONE_STATE if e.get("status") == GONE else e.get("state", ""),
+             "Account": e.get("account", ""), "Region": e.get("region", ""), "VpcId": e.get("vpc_id", ""),
+             "FirstSeen": e.get("first_seen", ""), "LastSeen": e.get("last_seen", "")} for e in entries]
+    rows.sort(key=lambda r: r["LastSeen"], reverse=True)
+    rows.sort(key=lambda r: _ip_sort_key(r["IpAddress"]))
+    return rows
