@@ -73,7 +73,7 @@
         </div>
         <div class="card">
           <h3>How do I fix it?</h3>
-          <p>Each of the 119 Operations Checks says why it matters and what to do, and links to the AWS documentation for the fix. Where one command is safe, it gives a ready-to-run CLI command. Every finding has a stable ID and a due date for Jira or ServiceNow.</p>
+          <p>Each of the 120 Operations Checks says why it matters and what to do, and links to the AWS documentation for the fix. Where one command is safe, it gives a ready-to-run CLI command. Checks that cover many resources also come as a bash script that previews every change and asks before each one. Every finding has a stable ID and a due date for Jira or ServiceNow.</p>
         </div>
         <div class="card">
           <h3>What do we have?</h3>
@@ -84,8 +84,12 @@
           <p>In commercial AWS: last month and this month by service, AWS's forecast and every right-sizing and savings recommendation. In GovCloud, where Cost Explorer is not offered, it uses Compute Optimizer, the scan's own estimates and a clearly labelled run-rate estimate.</p>
         </div>
         <div class="card">
+          <h3>Which instances is nobody using?</h3>
+          <p>Zombie instances: running for 30 days or more with peak CPU under 5% and under 5 MB of network traffic a day, every day. Each is listed with its owner tag and an estimated monthly cost, gets a stop command (never terminate), and can be exempted with a tag. It works in GovCloud too.</p>
+        </div>
+        <div class="card">
           <h3>What is the bottom line, and is it getting better?</h3>
-          <p>A one-page Briefing with patch compliance, exploited-CVE exposure, end of support, top actions and the change since the last run. If the scan role lacks read-only permissions, the report names them, so a partial scan is never mistaken for a clean one.</p>
+          <p>A one-page Briefing for managers and auditors: a verdict (Needs action, Watch or On track) in plain sentences, then patching, end of support, findings, cost and scan coverage, each with the change since the last run, a status from fixed, published rules and a line on what it means. The Summary explains what was scanned, how complete it is and how to read the report. If the scan role lacks read-only permissions, the report names them, so a partial scan is never mistaken for a clean one.</p>
         </div>
       </div>
     </div>
