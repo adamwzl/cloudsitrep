@@ -38,12 +38,14 @@ ACT_RULES = (
 WATCH_RULES = (
     ("medium", "Any Medium finding.", lambda n: _pos(n.get("medium"))),
     ("eos_soon", "Any resource whose support ends within {soon} days.", lambda n: _pos(n.get("eos_soon"))),
+    ("zombies", "Any running instance idle for {zombie} days or more (a cost, not a risk).",
+     lambda n: _pos(n.get("zombies"))),
     ("compliance_pct", "Patch compliance below 100%.",
      lambda n: isinstance(n.get("compliance_pct"), (int, float)) and n["compliance_pct"] < 100),
 )
 # keys that get a status at all; the rest (low findings, instances in scope, accounts, every cost figure) are context
 STATUS_KEYS = ("high", "medium", "compliance_pct", "critical", "kev_instances", "overdue_instances",
-               "unscheduled_gap", "not_managed", "eos_past", "eos_soon", "status")
+               "unscheduled_gap", "not_managed", "eos_past", "eos_soon", "zombies", "status")
 
 
 def figure_status(key: str, now: dict) -> str:
@@ -67,7 +69,8 @@ def rule_lines() -> list[tuple[str, str]]:
     """[(status, rule in plain words)], for the Summary: every Act rule, every Watch rule, then OK."""
     from .lifecycle import SOON_DAYS
     from .patching import PATCH_SLA_DAYS
-    fill = {"sla": PATCH_SLA_DAYS, "soon": SOON_DAYS}
+    from .collectors.zombie import ZOMBIE_DAYS
+    fill = {"sla": PATCH_SLA_DAYS, "soon": SOON_DAYS, "zombie": ZOMBIE_DAYS}
     out = [(ACT, text.format(**fill)) for _, text, _ in ACT_RULES]
     out += [(WATCH, text.format(**fill)) for _, text, _ in WATCH_RULES]
     out.append((OK, "None of the above."))

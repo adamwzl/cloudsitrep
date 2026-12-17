@@ -26,7 +26,7 @@ BRIEFING_ROWS = (
     ("eos_past", "Resources past end of support"), ("eos_soon", "Resources whose support ends within 180 days"),
     ("cost_last_month", "AWS cost last month"), ("cost_forecast_next", "AWS forecast for next month"),
     ("cost_gov_estimate", "Estimated monthly run rate, EC2 + EBS"),
-    ("cost_savings", "Savings found (per month)"), ("cost_next_if_done", "Next month if every recommendation is done"),
+    ("cost_savings", "Savings found (per month)"), ("zombies", "Zombie instances"), ("cost_next_if_done", "Next month if every recommendation is done"),
     ("high", "High findings"), ("medium", "Medium findings"), ("low", "Low findings"))
 LABELS = dict(BRIEFING_ROWS)
 
@@ -36,7 +36,7 @@ PANELS = (
                   "not_managed"), ("Patch Dashboard", "Patch Compliance", "SSM Not Managed")),
     ("End of support", ("eos_past", "eos_soon"), ("End of Support",)),
     ("Security and findings", ("high", "medium", "low"), ("Operations Checks",)),
-    ("Cost", ("cost_last_month", "cost_forecast_next", "cost_gov_estimate", "cost_savings", "cost_next_if_done"),
+    ("Cost", ("cost_last_month", "cost_forecast_next", "cost_gov_estimate", "cost_savings", "zombies", "cost_next_if_done"),
      ("Cost Dashboard", "Savings Recommendations")),
     ("Scan", ("status", "accounts"), ("Summary",)),
 )
@@ -95,6 +95,7 @@ def cost_na_reason(res: ScanResult) -> str:
 def _meaning(key: str, now: dict, res: ScanResult) -> str:
     from .lifecycle import SOON_DAYS
     from .patching import PATCH_SLA_DAYS
+    from .collectors.zombie import ZOMBIE_CPU_PCT, ZOMBIE_DAYS, ZOMBIE_NET_MB_DAY
     from .tickets import due_days
     days = due_days()
     fixed = {
@@ -116,6 +117,9 @@ def _meaning(key: str, now: dict, res: ScanResult) -> str:
         "cost_forecast_next": "AWS's own forecast of next month's cost.",
         "cost_gov_estimate": "Rough monthly cost of EC2 and EBS at list price. An estimate, not the bill.",
         "cost_savings": "Monthly saving if the Savings Recommendations are carried out (without commitments).",
+        "zombies": f"Running {ZOMBIE_DAYS}+ days with no sign of use (CPU under {ZOMBIE_CPU_PCT}%, network under "
+                   f"{ZOMBIE_NET_MB_DAY} MB a day, every day)." + (
+                       f" About ${now['zombie_cost']:,.0f} a month at list price." if now.get("zombie_cost") else ""),
         "cost_next_if_done": "Next month's cost if every recommendation is carried out.",
     }
     text = fixed.get(key, "")

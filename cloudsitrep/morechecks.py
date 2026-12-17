@@ -7,7 +7,7 @@ Same rules as opschecks.py: nothing here calls AWS; a check only judges data tha
 from __future__ import annotations
 
 import ipaddress
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 
 
 PENDING_MAINT_DAYS = 30      # RDS pending maintenance applied automatically within this many days
@@ -470,9 +470,29 @@ def run_more(res, check, add, R, instances) -> None:
                     "Check launch templates and IaC before deleting it.", acct=key[0])
 
     _end_user_checks(res, check, add, R, now, acct_of)
+    _zombie_check(check, add, R, now, acct_of)
     _data_service_checks(check, add, R, acct_of)
     _security_service_checks(check, add, R, acct_of)
     _network_extra_checks(check, add, R, acct_of)
+
+
+def _zombie_check(check, add, R, now, acct_of) -> None:
+    """Running 30+ days with CPU and network that never rose above idle levels (collected by zombie_instances)."""
+    from .collectors.zombie import ZOMBIE_DAYS
+    cr = check(f"EC2 instance idle for {ZOMBIE_DAYS}+ days (zombie)", "Cost", ("zombie_instances",))
+    rows = R.get("zombie_instances", [])
+    # "checked" = running instances old enough to be judged (the collector lists only those that need attention)
+    aged = sum(1 for i in R.get("ec2_instances", []) if i.get("State") == "running"
+               and (_when(i.get("LaunchTime")) or now) <= now - timedelta(days=ZOMBIE_DAYS))
+    zombies = [z for z in rows if z.get("Verdict") == "Zombie"]
+    cr.checked = max(aged, len(rows))
+    for z in zombies:
+        who = f" Owner tag: {z['Owner']}." if z.get("Owner") else ""
+        cost = f" About ${z['EstMonthlyCost']:,.2f}/month at list price." if z.get("EstMonthlyCost") not in ("", None) else ""
+        add(cr, "Medium", "EC2 Instance", z["InstanceId"], z.get("Name"), z.get("Region"),
+            f"{z['Why']} Running {z['DaysRunning']} days.{who}{cost}",
+            "Check with the owner that nothing needs it, then stop it (a stopped instance costs only its storage) or "
+            "create an AMI and terminate it. To keep it, tag it ZombieIgnore=true.", acct=acct_of(z))
 
 
 def _end_user_checks(res, check, add, R, now, acct_of) -> None:

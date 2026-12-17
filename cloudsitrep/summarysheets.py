@@ -206,6 +206,11 @@ def sitrep_summary(res: ScanResult, ops) -> dict:
         from .lifecycle import PAST, SOON, support_rows
         sup = support_rows(res)
         out.update({"eos_past": sum(r["Status"] == PAST for r in sup), "eos_soon": sum(r["Status"] == SOON for r in sup)})
+    if "zombie_instances" in res.rows and not any(e.get("Collector") == "zombie_instances" and e.get("Severity") != "info"
+                                                  for e in res.errors):       # unread is not "zero zombies"
+        zs = [z for z in res.rows["zombie_instances"] if z.get("Verdict") == "Zombie"]
+        out["zombies"] = len(zs)
+        out["zombie_cost"] = round(sum(z["EstMonthlyCost"] for z in zs if isinstance(z.get("EstMonthlyCost"), (int, float))), 2)
     if any(k in res.rows for k in ("cost_by_service", "cost_optimization_hub", "compute_optimizer")):
         from .cost import cost_summary
         c = cost_summary(res)

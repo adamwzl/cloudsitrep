@@ -280,10 +280,15 @@ Every finding: severity, resource, detail, the action to take (the fix text), du
 | SSM Not Managed | EC2 instances Systems Manager can't reach, with the likely cause and fix |
 | IP Address History | Every IP address seen on an EC2 instance in the last year, current and past, with the instance that held it |
 | Cost | Spend by service, AWS's forecast and savings recommendations |
+| Zombie Instances | Running instances up 30+ days with no sign of use: peak CPU under 5% and network under 5 MB a day on every one of the last 30 days (needs 25 days of data). Not a finding when there is not enough data or the instance is tagged `ZombieIgnore=true`. Launch time restarts on stop/start. |
 | Network Diagram | One picture per account and region: VPCs, subnets coloured by what their route table does (public, private via NAT, private via transit / VPN, isolated), the instances, load balancers and databases in each, and the gateways and links between them |
 | Everything else | One sheet per resource type, grouped by section and coloured by tab |
 
 For the network diagram, the full scan (choice 1) gives the most complete picture, because NAT gateways, endpoints and transit gateways come from the `ops` group. The `.drawio` file next to the report opens in draw.io / diagrams.net for editing.
+
+#### Zombie instances: how to read and exempt them
+
+The Cost section lists *zombie* instances: running for at least 30 days, and on every one of the last 30 full UTC days the daily peak CPU was under 5% and network in plus out was under 5 MB. It is AWS Compute Optimizer's idle rule with a 30-day lookback, worked out from CloudWatch so it also works in GovCloud. Each zombie is a Medium Operations Check with a stop command in Fix Commands (stop only; a stopped instance costs only its storage). Verify with the owner first. To keep an instance, tag it `ZombieIgnore=true` (any case): it is then listed as *Exempt (tag)* and is not a finding. An instance with fewer than 25 days of metrics is listed as *Not enough data*. Launch time restarts when an instance is stopped and started. CloudWatch charges $0.01 per 1,000 metrics requested (five per instance), about $0.05 per 1,000 instances per region scanned.
 
 ### Scan Errors
 

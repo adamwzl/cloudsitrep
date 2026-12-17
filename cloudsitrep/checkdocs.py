@@ -105,6 +105,7 @@ REFERENCES: tuple[tuple[str, str], ...] = (
     (r"Instance stopped more than \d+ days", D + "AWSEC2/latest/UserGuide/terminating-instances.html"),
     (r"Reservation or Savings Plan ends within \d+ days", D + "savingsplans/latest/userguide/queue-sp-replace.html"),
     (r"Log group never expires \(\d+ GB or more\)", D + "AmazonCloudWatch/latest/logs/Working-with-log-groups-and-streams.html"),
+    (r"EC2 instance idle for \d+\+ days \(zombie\)", D + "compute-optimizer/latest/ug/view-idle-recommendations.html"),
     (r"WorkSpace not connected for \d+\+ days", D + "workspaces/latest/adminguide/running-mode.html"),
     (r"EMR cluster running \d+\+ days without auto-termination", D + "emr/latest/ManagementGuide/emr-auto-termination-policy.html"),
     (r"SageMaker notebook InService for \d+\+ days", D + "sagemaker/latest/dg/notebook-lifecycle-config.html"),

@@ -16,7 +16,7 @@ SECTIONS = [
     ("Security & compliance", "8B1A4A", [],
      ["inspector", "inspector_reachability", "securityhub", "access_analyzer", "macie", "account_monitoring"]),
     ("Cost", "806000", ["Cost Dashboard", "Savings Recommendations", "Delete Candidates"],
-     ["cost_by_service", "cost_forecast", "cost_optimization_hub", "compute_optimizer", "reservations",
+     ["cost_by_service", "cost_forecast", "cost_optimization_hub", "compute_optimizer", "zombie_instances", "reservations",
       "savings_plans"]),
     ("Compute", "2E75B6", ["OS Summary", "Software Summary"],
      ["ec2_instances", "__IP Address History", "ec2_health", "software_inventory", "autoscaling_groups", "beanstalk_environments",
@@ -136,6 +136,8 @@ SHEET_NOTES = {
     "cost_forecast": "AWS's cost forecast for the rest of this month and next month (80% range).",
     "cost_optimization_hub": "Cost Optimization Hub's recommendations exactly as AWS reports them.",
     "compute_optimizer": "Compute Optimizer's right-sizing and idle findings exactly as AWS reports them.",
+    "zombie_instances": "Running instances up 30+ days with CPU under 5% and network under 5 MB a day on every day (CloudWatch). "
+                        "Needs 25 days of data. Launch time restarts on stop/start. Tag ZombieIgnore=true to exempt.",
     "OS Summary": "Instance count per operating system and version.",
     "Software Summary": "Installed software across the fleet, with instance counts.",
     "ec2_instances": "Every EC2 instance: state, type, OS, IPs, profile, tags.",
@@ -198,7 +200,7 @@ def section_of(key: str) -> str:
 
 
 NOT_RESOURCES = ("software_inventory", "patch_compliance", "patch_details", "ssm_managed_nodes", "cost_by_service",
-                 "cost_forecast", "cost_optimization_hub", "compute_optimizer")  # rows about instances
+                 "cost_forecast", "cost_optimization_hub", "compute_optimizer", "zombie_instances")  # rows about instances
 
 
 # Sections whose sheets stay even when empty: patching comes first, and "no missing patches" or "nothing past
