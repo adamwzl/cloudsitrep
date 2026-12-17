@@ -19,7 +19,7 @@ One run, from AWS CloudShell or a Linux or Windows machine, scans every account 
 - **What does it cost, and where can we save?** In commercial AWS: last month and this month by service, AWS's forecast, every right-sizing and savings recommendation (Cost Optimization Hub, Compute Optimizer and what the scan itself found), what to delete, and next month's cost if every recommendation were done. In GovCloud, where Cost Explorer isn't offered: Compute Optimizer, the scan's own estimates and a clearly labelled run-rate estimate, with a pointer to the commercial billing account.
 - **What's the bottom line, and is it getting better?** A one-page **Briefing** with patch compliance, exploited-CVE exposure, end of support, top actions and the change since the last run. If the scan role is missing read-only permissions, it names them, so a partial scan is never mistaken for a clean one.
 
-You get **one Excel workbook** and **the same report as a single HTML page** with dashboards that opens offline in any browser, plus optional CSV and JSON and a draw.io network diagram. Reports carry a handling banner (**FOR INTERNAL USE ONLY** in commercial, **COMPANY CONFIDENTIAL** in GovCloud, **CUI** when you choose it) and no tool branding, so they can be handed on as they are.
+You get **one Excel workbook** and **the same report as a single HTML page** with dashboards that opens offline in any browser, plus optional CSV and JSON and a draw.io network diagram. Reports carry a handling banner (**CUI** in GovCloud, **FOR INTERNAL USE ONLY** in commercial, or **CUI** there when you choose it) and no tool branding, so they can be handed on as they are.
 
 ## What it is not
 
@@ -89,8 +89,8 @@ Each scan ends with a banner showing the **full path** of the download and, in C
 | `--fips / --no-fips` | FIPS endpoints on/off. Default `CLOUDSITREP_FIPS=auto`: on in GovCloud, off in commercial. There's never a fallback to a non-FIPS endpoint |
 | `--accounts IDS`, `--org` | Also scan other accounts (comma-separated IDs), or every active account in the Organization, by assuming `--role-name` in each. One combined report; every row and finding has an Account column |
 | `--role-name NAME` | Read-only role assumed in each account (default `CloudSitrepReadOnly`) |
-| `--marking TEXT` | Handling banner on every report. Default `FOR INTERNAL USE ONLY` in commercial and `COMPANY CONFIDENTIAL` in GovCloud; required in other partitions (for example aws-iso). `CUI` when the information is CUI (your organization's decision). `none` turns it off |
-| `--organization NAME` | Company or organization name for the GovCloud banner: reports are marked `NAME CONFIDENTIAL` (default `COMPANY CONFIDENTIAL`); commercial `FOR INTERNAL USE ONLY` takes no name. With `--marking CUI` the banner stays `CUI` and the name becomes the "Controlled by" line, unless `--cui-designation` is given. Also `CLOUDSITREP_ORGANIZATION`, and asked in the menu |
+| `--marking TEXT` | Handling banner on every report. Default `CUI` in GovCloud (markings naming a classification level, such as CONFIDENTIAL or SECRET, are refused there) and `FOR INTERNAL USE ONLY` in commercial; required in other partitions (for example aws-iso). In commercial, `CUI` when your organization treats the information as CUI. `none` turns it off |
+| `--organization NAME` | Company or organization name. With a CUI banner (the GovCloud default, or `--marking CUI`) it becomes the "Controlled by" line, unless `--cui-designation` is given; `FOR INTERNAL USE ONLY` takes no name. Also `CLOUDSITREP_ORGANIZATION`, and asked in the menu |
 | `--cui-designation TEXT` | CUI designation indicator under the banner, e.g. `"Controlled by: ACME IT \| CUI Category: CRIT \| POC: ops@example.mil"` |
 | `--history DIR`, `--no-history` | Where the sitrep history is kept (default `<output>/.cloudsitrep-history`), or turn it off |
 | `--no-resume` | Start over instead of resuming an interrupted scan of the same account and selection (finished tasks are kept 12 hours, so a CloudShell session timeout loses only the task in progress; see CLOUDSHELL.md) |
@@ -360,13 +360,13 @@ An account whose role can't be assumed is listed in Scan Errors and the rest are
 
 ## Report markings
 
-Whether a report is CUI is the information owner's decision, based on what it contains. The partition doesn't decide it: GovCloud also hosts non-government workloads, and a federal system in commercial us-east-1 can produce CUI. Marking non-CUI as CUI is itself a marking error, so CUI is never applied automatically.
+AWS GovCloud (US) holds unclassified workloads only, up to FedRAMP High and DoD Impact Level 5, so a GovCloud report is marked CUI, and a marking that names a classification level (CONFIDENTIAL, SECRET, TOP SECRET) is refused there. In a commercial account CUI is your organization's decision, based on what the information is, so it is never applied automatically there.
 
 | Partition | Default marking |
 |---|---|
 | AWS commercial | `FOR INTERNAL USE ONLY`. The menu offers that or CUI |
-| AWS GovCloud (US) | `COMPANY CONFIDENTIAL`, or `ACME CORP CONFIDENTIAL` with `--organization "Acme Corp"` (the bare word CONFIDENTIAL is avoided because it's a U.S. classification level). The menu offers that or CUI; runs print a reminder to use `--marking CUI` if the information is CUI |
-| CUI (any partition, your choice) | `--marking CUI` (or CUI in the menu's classification question), with an optional designation indicator from `--cui-designation` (or `Controlled by: <organization>` from `--organization`) |
+| AWS GovCloud (US) | `CUI`, with `Controlled by: <organization>` from `--organization` (or the full indicator from `--cui-designation`). The menu doesn't ask. Classification levels are refused; another unclassified banner or `none` is accepted, with a reminder that GovCloud reports are CUI by default |
+| CUI in commercial (your choice) | `--marking CUI` (or CUI in the menu's classification question), with an optional designation indicator from `--cui-designation` (or `Controlled by: <organization>` from `--organization`) |
 | Other partitions (aws-iso, aws-iso-b, ...) | None: `--marking` is required, because only you know the correct classification banner |
 
 The marking appears as a banner at the top of the Briefing, Summary, Operations Checks, Patch Dashboard, Changes and Scan Errors sheets, in the print header and footer of every sheet, in the file properties, as `marking` in the JSON, and as a `_<MARKING> - READ FIRST.txt` file in the CSV folder.

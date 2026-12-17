@@ -1105,17 +1105,18 @@ def test_marking_neutral_default_cui_opt_in(monkeypatch):
     monkeypatch.delenv("CLOUDSITREP_MARKING", raising=False)
     monkeypatch.delenv("CLOUDSITREP_ORGANIZATION", raising=False)
     assert resolve("aws", organization="Acme Corp\n") == "FOR INTERNAL USE ONLY"   # no organization on it
-    # the partition never decides CUI: GovCloud gets the neutral company banner
-    assert resolve("aws-us-gov", organization="Acme Corp") == "ACME CORP CONFIDENTIAL"
-    assert resolve("aws-us-gov") == "COMPANY CONFIDENTIAL"
-    assert resolve("aws-us-gov", "cui", organization="Acme Corp") == "CUI"   # opt-in; never renamed
+    # GovCloud is unclassified only (FedRAMP High / IL5): CUI by default, never renamed
+    assert resolve("aws-us-gov", organization="Acme Corp") == "CUI"
+    assert resolve("aws-us-gov") == "CUI"
+    assert resolve("aws-us-gov", "cui", organization="Acme Corp") == "CUI"
     assert resolve("aws", "CUI") == "CUI"                                     # a federal system in commercial
     assert resolve("aws", "proprietary", organization="Acme") == "PROPRIETARY"  # --marking still wins
     assert handling_note("ACME CORP CONFIDENTIAL").startswith("Internal use only")
     assert resolve("aws") == "FOR INTERNAL USE ONLY" and resolve("aws-cn") == "COMPANY CONFIDENTIAL"
     assert handling_note("FOR INTERNAL USE ONLY").startswith("For internal use only")
     from cloudsitrep.marking import cui_hint
-    assert "--marking CUI" in cui_hint("aws-us-gov", "COMPANY CONFIDENTIAL") and not cui_hint("aws-us-gov", "CUI")
+    assert "CUI by default" in cui_hint("aws-us-gov", "PROPRIETARY") and not cui_hint("aws-us-gov", "CUI")
+    assert "CUI by default" in cui_hint("aws-us-gov", "") and not cui_hint("aws", "FOR INTERNAL USE ONLY")
     assert resolve("aws", "proprietary") == "PROPRIETARY" and resolve("aws-us-gov", "none") == ""
     with pytest.raises(MarkingRequired):
         resolve("aws-iso")                                     # classified partitions: operator must say
@@ -3450,24 +3451,40 @@ def test_menu_classification_commercial_offers_internal_and_cui(monkeypatch, cap
     assert json.loads((menu_env / ".cloudsitrep-menu.json").read_text())["classification"] == "internal"
 
 
-def test_menu_classification_govcloud_offers_cui_and_confidential(monkeypatch, capsys, menu_env):
+def test_menu_classification_govcloud_is_cui_without_a_choice(monkeypatch, capsys, menu_env):
     prompts, calls = _classification_run(monkeypatch, menu_env, "aws-us-gov",
-                                         ["1", "1", "Prod", "2", "Acme Corp", "n", ""])
+                                         ["1", "1", "Prod", "Acme Corp", "n", ""])
     assert main(["menu"]) == 0
     out = capsys.readouterr().out
-    assert "(GovCloud account)" in out and "1. CUI" in out and "2. COMPANY CONFIDENTIAL" in out
-    assert "INTERNAL" not in out.split("Classification of this report")[1].split("Use FIPS")[0]
-    assert calls[0][1]["marking"] == "ACME CORP CONFIDENTIAL" and calls[0][1]["organization"] == "Acme Corp"
-    assert "--marking 'ACME CORP CONFIDENTIAL'" in out
+    assert "Classification of this report: CUI" in out and "IL5" in out
+    assert "CONFIDENTIAL" not in out and "INTERNAL" not in out.split("Classification of this report")[1].split("Use FIPS")[0]
+    assert not any(p.startswith("Choose 1-") for p in prompts[2:])
+    assert any("'Controlled by' line" in p for p in prompts)
+    assert calls[0][1]["marking"] == "CUI" and calls[0][1]["organization"] == "Acme Corp"
 
 
-def test_menu_classification_unknown_partition_offers_all_three(monkeypatch, capsys, menu_env):
-    prompts, calls = _classification_run(monkeypatch, menu_env, None, ["1", "1", "", "3", "", "n", ""])
+def test_govcloud_refuses_classification_levels(monkeypatch):
+    from cloudsitrep.marking import MarkingNotAllowed, MarkingRequired, resolve
+    monkeypatch.delenv("CLOUDSITREP_MARKING", raising=False)
+    for bad in ("CONFIDENTIAL", "Acme Confidential", "SECRET", "TOP SECRET//SCI", "secret//noforn"):
+        with pytest.raises(MarkingNotAllowed):
+            resolve("aws-us-gov", bad)
+    assert issubclass(MarkingNotAllowed, MarkingRequired)                 # the CLI reports it and exits 2
+    monkeypatch.setenv("CLOUDSITREP_MARKING", "COMPANY CONFIDENTIAL")
+    with pytest.raises(MarkingNotAllowed):
+        resolve("aws-us-gov")
+    monkeypatch.delenv("CLOUDSITREP_MARKING")
+    assert resolve("aws-us-gov", "CUI//SP-PRVCY") == "CUI//SP-PRVCY" and resolve("aws-us-gov", "none") == ""
+    assert resolve("aws", "COMPANY CONFIDENTIAL") == "COMPANY CONFIDENTIAL"   # commercial: operator's choice
+
+
+def test_menu_classification_unknown_partition_offers_both(monkeypatch, capsys, menu_env):
+    prompts, calls = _classification_run(monkeypatch, menu_env, None, ["1", "1", "", "2", "", "n", ""])
     assert main(["menu"]) == 0
     out = capsys.readouterr().out
     assert "every choice is offered" in out
-    assert "1. FOR INTERNAL USE ONLY" in out and "2. CUI" in out and "3. COMPANY CONFIDENTIAL" in out
-    assert calls[0][1]["marking"] == "COMPANY CONFIDENTIAL"
+    assert "1. FOR INTERNAL USE ONLY" in out and "2. CUI" in out and "CONFIDENTIAL" not in out
+    assert calls[0][1]["marking"] == "CUI"
 
 
 def test_menu_classification_default_is_saved_choice_and_old_cui_migrates(monkeypatch, capsys, menu_env):
@@ -3477,11 +3494,11 @@ def test_menu_classification_default_is_saved_choice_and_old_cui_migrates(monkey
     assert main(["menu"]) == 0
     assert calls[0][1]["marking"] == "CUI" and calls[0][1]["organization"] == "Acme"
     assert any(p.startswith("Choose 1-2 [2]") for p in prompts)
-    # a saved choice that this partition doesn't offer falls back to the first option
-    prompts, calls = _classification_run(monkeypatch, menu_env, "aws-us-gov", ["1", "1", "", "", "", "n", ""],
+    # a saved choice that GovCloud doesn't allow becomes CUI, with nothing to choose
+    prompts, calls = _classification_run(monkeypatch, menu_env, "aws-us-gov", ["1", "1", "", "", "n", ""],
                                          saved={"classification": "internal"})
     assert main(["menu"]) == 0
-    assert calls[0][1]["marking"] == "CUI" and any(p.startswith("Choose 1-2 [1]") for p in prompts)
+    assert calls[0][1]["marking"] == "CUI" and not any(p.startswith("Choose 1-2") for p in prompts)
 
 
 def test_menu_classification_back_and_repeat(monkeypatch, capsys, menu_env):
@@ -3504,15 +3521,14 @@ def test_menu_classification_back_and_repeat(monkeypatch, capsys, menu_env):
 def test_menu_saved_classification_is_checked_against_the_partition(monkeypatch, capsys, menu_env):
     saved = {"classification": "internal", "organization": "", "name": "Prod", "services": ["core"],
              "regions": ["us"], "formats": ["xlsx"], "fips": True}
-    # export scan: saved internal + GovCloud -> no "keep these?", the question is asked (CUI / Confidential)
+    # export scan: saved internal + GovCloud -> no "keep these?", the report becomes CUI
     prompts, calls = _classification_run(monkeypatch, menu_env, "aws-us-gov",
-                                         ["6", _sheet_no("ec2_instances"), "1", "", "2", "Acme", "n", ""], saved=saved)
+                                         ["6", _sheet_no("ec2_instances"), "1", "", "Acme", "n", ""], saved=saved)
     assert main(["menu"]) == 0
     out = capsys.readouterr().out
     assert not any("keep these?" in p for p in prompts)
-    assert "1. CUI" in out and "2. COMPANY CONFIDENTIAL" in out
-    assert "INTERNAL" not in out.split("Classification of this report")[1].split("Use FIPS")[0]
-    assert calls[0][1]["marking"] == "ACME CONFIDENTIAL"
+    assert "Classification of this report: CUI" in out and "CONFIDENTIAL" not in out
+    assert calls[0][1]["marking"] == "CUI"
     # the same saved choice on a commercial account is still offered "keep these?"
     saved["classification"] = "internal"
     prompts, calls = _classification_run(monkeypatch, menu_env, "aws",
@@ -3522,7 +3538,7 @@ def test_menu_saved_classification_is_checked_against_the_partition(monkeypatch,
     # repeat last scan: saved internal, profile now resolves to GovCloud -> classification asked again
     prompts, calls = _classification_run(monkeypatch, menu_env, "aws-us-gov", ["3", "1", "", ""], saved=saved)
     assert main(["menu"]) == 0
-    assert any(p.startswith("Choose 1-2") for p in prompts) and calls[0][1]["marking"] == "CUI"
+    assert "Classification of this report: CUI" in capsys.readouterr().out and calls[0][1]["marking"] == "CUI"
 
 
 # ---- Inspector network reachability (open ports) ----

@@ -74,16 +74,17 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--role-name", default=os.environ.get("CLOUDSITREP_ROLE_NAME", "CloudSitrepReadOnly"),
                    help="read-only role to assume in each account (default CloudSitrepReadOnly)")
     s.add_argument("--marking", default=None,
-                   help="handling banner on every report. Default: FOR INTERNAL USE ONLY in commercial, "
-                        "COMPANY CONFIDENTIAL (or <ORGANIZATION> CONFIDENTIAL) in GovCloud; required in other partitions. Use 'CUI' when "
-                        "the information is CUI - that is your call, not the partition's. 'none' turns it off")
+                   help="handling banner on every report. Default: CUI in GovCloud (unclassified only: CONFIDENTIAL "
+                        "or SECRET markings are refused there), FOR INTERNAL USE ONLY in commercial; required in other "
+                        "partitions. Use 'CUI' in commercial when your organization treats the information as CUI. "
+                        "'none' turns it off")
     s.add_argument("--jira-issues", type=Path, default=None,
                    help="your Jira CSV export of CloudSitrep issues (search labels = cloudsitrep, Export CSV), so "
                         "existing issues go to the Jira update file instead of being created again. "
                         "Default: <output>/jira-issues.csv if it exists")
     s.add_argument("--organization", default=os.environ.get("CLOUDSITREP_ORGANIZATION", ""),
-                   help='company or organization name for the GovCloud banner: "ACME CORP CONFIDENTIAL"; with '
-                        '--marking CUI it becomes the "Controlled by" line unless --cui-designation is set')
+                   help='company or organization name: with a CUI marking (the GovCloud default) it becomes the '
+                        '"Controlled by" line unless --cui-designation is set')
     s.add_argument("--cui-designation", default=os.environ.get("CLOUDSITREP_CUI_DESIGNATION", ""),
                    help='CUI designation indicator printed under the banner, e.g. '
                         '"Controlled by: ACME IT | CUI Category: CTI | POC: ops@example.mil"')
@@ -153,7 +154,7 @@ def build_parser() -> argparse.ArgumentParser:
     exf.add_argument("--no-fips", dest="fips", action="store_false", help="no FIPS endpoints (with --scan)")
     ex.add_argument("--marking", default=None, help="handling banner (with --scan), as for scan")
     ex.add_argument("--organization", default=os.environ.get("CLOUDSITREP_ORGANIZATION", ""),
-                    help="organization name for the banner (with --scan)")
+                    help="organization name for the CUI \"Controlled by\" line (with --scan)")
     ex.add_argument("--cui-designation", default=os.environ.get("CLOUDSITREP_CUI_DESIGNATION", ""),
                     help="CUI designation indicator (with --scan)")
     ex.add_argument("-q", "--quiet", action="store_true", help="no progress output")

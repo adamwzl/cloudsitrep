@@ -203,11 +203,9 @@ The menu then asks, as needed:
 - **Credentials**: the default credentials, or one of your AWS profiles.
 - **Regions**: all US regions, all enabled regions, or a list you type.
 - **Friendly account name**, used in the report title and file names.
-- **Classification** of the report. The choices depend on the account's partition:
-  - commercial account: FOR INTERNAL USE ONLY, or CUI
-  - GovCloud account: CUI, or COMPANY CONFIDENTIAL (or `<your organization> CONFIDENTIAL`, after it asks for the organization name)
-
-  CUI is your call, not the partition's: it depends on what the information is.
+- **Classification** of the report:
+  - commercial account: FOR INTERNAL USE ONLY, or CUI. In commercial, CUI is your call: it depends on what the information is.
+  - GovCloud account: always CUI, so it doesn't ask. AWS GovCloud (US) holds unclassified workloads only, up to FedRAMP High and DoD Impact Level 5. It then asks for the organization name for the "Controlled by" line.
 - **FIPS endpoints**: say yes for any federal system, commercial or GovCloud.
 
 It remembers every answer (never credentials) in `~/cloudsitrep-output/.cloudsitrep-menu.json`, so the next run is Enter, Enter. Before it starts, it shows a summary and the **same scan as a command line**, which you can reuse in a scheduled job.
@@ -233,7 +231,7 @@ The exit code tells a scheduler how it went: 0 complete, 3 partial (some data co
 
 ### Marking
 
-Reports carry a handling banner: FOR INTERNAL USE ONLY in commercial, COMPANY CONFIDENTIAL in GovCloud. Use `--marking CUI` (and optionally `--cui-designation "Controlled by: ..."`) if the information is CUI. `--marking none` turns it off. Handle the download accordingly.
+Reports carry a handling banner: CUI in GovCloud, FOR INTERNAL USE ONLY in commercial. GovCloud refuses markings that name a classification level (CONFIDENTIAL, SECRET), because it holds unclassified workloads only. In commercial, use `--marking CUI` if the information is CUI. `--organization` or `--cui-designation "Controlled by: ..."` adds the designation line under a CUI banner. `--marking none` turns it off. Handle the download accordingly.
 
 ## 6. Read the report, top down
 
@@ -280,9 +278,9 @@ Every finding has a stable ID (`CS-...`), a due date and, where one exists, a re
 
 **Fix text.** Start with Fix First and Operations Checks. The action column says what to do. Due dates follow CISA's deadline for exploited CVEs; otherwise they are 30, 90 and 180 days from first seen for High, Medium and Low (`CLOUDSITREP_DUE_DAYS` changes that).
 
-**Fix Script.** To avoid running commands one at a time, use `... - Fix Script.sh` from the zip (bash: CloudShell, Linux or Git Bash). `bash "<file>"` only previews: it lists every check, its resources and its commands, and runs nothing. `bash "<file>" --apply` runs them, asking before each check (`y` run, `n` skip, `a` run the rest, `q` quit); `--severity High` or `--only "flow logs"` narrows it. Use credentials for the account named on each check (other accounts are skipped). Fill in the settings at the top of the file (instance profile, flow-log bucket, VPN log group) for the checks that need them. Every run writes a log. Review the preview first, run it with an operator role, then re-run the scan to confirm.
-
 **Fix Commands.** Run commands from the Fix Commands sheet (also `... - Fix Commands.txt` in the zip). They are batched per account and region, for example one `AWS-RunPatchBaseline` Install for exactly the affected instances. Read each one before you run it.
+
+**Fix Script.** To avoid running commands one at a time, use `... - Fix Script.sh` from the zip (bash: CloudShell, Linux or Git Bash). `bash "<file>"` only previews: it lists every check, its resources and its commands, and runs nothing. `bash "<file>" --apply` runs them, asking before each check (`y` run, `n` skip, `a` run the rest, `q` quit); `--severity High` or `--only "flow logs"` narrows it. Use credentials for the account named on each check (other accounts are skipped). Fill in the settings at the top of the file (instance profile, flow-log bucket, VPN log group) for the checks that need them. Every run writes a log. Review the preview first, run it with an operator role, then re-run the scan to confirm.
 
 Instances in an Auto Scaling group or Elastic Beanstalk environment get a different fix: patch the image or platform (an instance refresh, or a Beanstalk platform update), because patching the instance itself is lost when it is replaced.
 

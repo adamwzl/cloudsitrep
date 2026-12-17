@@ -232,17 +232,14 @@ def _regions(last: dict) -> list[str]:
             default = "3"                           # back from the list = back to this choice, not further
 
 
-CLASSES = {"internal": INTERNAL, "cui": "CUI", "confidential": "CONFIDENTIAL"}
-CLASS_OPTIONS = {"aws": ["internal", "cui"], "aws-us-gov": ["cui", "confidential"]}
+CLASSES = {"internal": INTERNAL, "cui": "CUI"}
+# GovCloud holds unclassified workloads only, up to FedRAMP High / DoD IL5: its reports are CUI, no choice
+CLASS_OPTIONS = {"aws": ["internal", "cui"], "aws-us-gov": ["cui"]}
 
 
 def banner(s: dict) -> str:
     """The report banner for the chosen classification ('' = the partition's default applies)."""
-    cls = s.get("classification")
-    if cls == "confidential":
-        org = clean_org(s.get("organization"))
-        return f"{org} CONFIDENTIAL" if org else "COMPANY CONFIDENTIAL"
-    return {"internal": INTERNAL, "cui": "CUI"}.get(cls, "")
+    return {"internal": INTERNAL, "cui": "CUI"}.get(s.get("classification"), "")   # old "confidential": default
 
 
 def _org(s: dict) -> str:
@@ -291,14 +288,17 @@ def _details(s: dict, last: dict, only: tuple = ()) -> None:
             return False                            # CLOUDSITREP_MARKING decides the banner
         part = _partition(s)
         keys = CLASS_OPTIONS.get(part) or list(CLASSES)
+        if len(keys) == 1:
+            s["classification"] = keys[0]
+            print("\nClassification of this report: CUI (AWS GovCloud (US) holds unclassified workloads only, "
+                  "up to FedRAMP High and DoD IL5).")
+            return False                            # nothing to choose, so 'b' passes over it
         if part in CLASS_OPTIONS:
             print(f"\nClassification of this report ({'GovCloud' if part == 'aws-us-gov' else 'commercial'} account):")
         else:
             print("\nClassification of this report (" + (f"partition {part}" if part else "could not tell which "
                   "AWS partition these credentials are in") + ", so every choice is offered):")
-        org = clean_org(s.get("organization") or last.get("organization"))
-        labels = {"internal": INTERNAL, "cui": "CUI  (Controlled Unclassified Information - your organization decides)",
-                  "confidential": f"{org or 'COMPANY'} CONFIDENTIAL"}
+        labels = {"internal": INTERNAL, "cui": "CUI  (Controlled Unclassified Information - your organization decides)"}
         for i, k in enumerate(keys, 1):
             print(f"  {i:>2}. {labels[k]}")
         default = str(keys.index(previous) + 1) if previous in keys else "1"
@@ -313,10 +313,7 @@ def _details(s: dict, last: dict, only: tuple = ()) -> None:
         cls = s.get("classification")
         if cls == "internal":
             return False                            # the banner has no organization name
-        if cls == "cui":
-            ask = "Organization name for the 'Controlled by' line (optional)"
-        else:
-            ask = "Organization name for the banner - '<NAME> CONFIDENTIAL' (blank = COMPANY CONFIDENTIAL)"
+        ask = "Organization name for the 'Controlled by' line (optional)"
         s["organization"] = _ask(ask, os.environ.get("CLOUDSITREP_ORGANIZATION") or last.get("organization", ""))
 
     def fips(s):
