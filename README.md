@@ -132,7 +132,7 @@ Sheets, in order. A resource type with nothing to report gets no sheet: the Summ
 | **Changes** | New findings, resolved findings, findings **not re-checked** (their data couldn't be read this run, so they're carried forward, never shown as resolved) and patch status changes since the last sitrep |
 | OS Summary, Software Summary | Instances per OS (with end-of-support flags); installed software across the fleet |
 | **SSM Managed / SSM Not Managed** | Every server registered with Systems Manager (problem nodes first), and every EC2 instance that isn't, with the likely cause and the fix |
-| One sheet per resource type | Grouped by section with a tab colour each: Systems Manager, Patching, Compute, Network, Storage & backup, Databases & messaging, Identity & secrets, Monitoring |
+| One sheet per resource type | Grouped by section with a tab colour each: Systems Manager, Patching (patch status, schedules, runs, pending database maintenance, image age), Lifecycle, Security & compliance (Amazon Inspector CVEs and open ports, Security Hub, Access Analyzer, Macie, CloudTrail / Config / GuardDuty status), Cost, Compute, Network, Storage & backup, Databases & messaging, Identity & secrets, Monitoring (alarms, log groups, quotas) |
 
 ## The HTML report
 
@@ -293,7 +293,7 @@ Each EC2 instance gets `OS`, `OSVersion`, `OSSupport`, `OSSource` and `SSMAgent`
 
 ## Cost
 
-The **Cost** section (orange-brown tabs, after Patching) answers four questions:
+The **Cost** section (orange-brown tabs, after Patching, Lifecycle and Security & compliance) answers four questions:
 
 | Sheet | What it shows |
 |---|---|

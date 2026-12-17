@@ -10,6 +10,10 @@ Builds delivered between 0.1.0 and 0.2.0 still reported version 0.1.0; they are 
 
 - **Find the instance behind an IP address**: for vulnerability scanners that report only an IP address. The EC2 Instances sheet has two new columns after `Ipv6`: `CurrentIps` (every private, public, Elastic and IPv6 address the instance holds) and `LastKnownIps` (addresses it held in earlier runs, with the date last seen), and a new **IP Address History** sheet (also `export -s ip_history`) lists every address seen on an instance for one year, with first and last date seen and whether the instance still holds it, no longer holds it, is gone, or could not be re-checked. It is built from the run history (it starts with the first run of this version; same output folder between runs) and uses data the EC2 collector already reads: no new permission.
 
+### Changed
+
+- **New Security & compliance section.** Patching now holds only patching: patch status, schedules and runs, pending RDS maintenance (moved from Databases) and image age. Amazon Inspector findings, Open Ports (Inspector), Security Hub, Access Analyzer, Macie and Account Monitoring (CloudTrail, Config, GuardDuty) moved into the new section, after Lifecycle; Monitoring keeps alarms, log groups and quotas. The finding *Running instance not scanned by Inspector* is now a Security finding (its fix is turning on scanning); Inspector CVE findings stay under Patching, since their fix is a patch.
+
 ### Fixed
 
 - **HTML report: the Network Diagram sheet was blank.** In the workbook that sheet is a picture, which the HTML page can't carry, so it showed only its note. It now shows the same diagram as the dashboard's Network diagram section.

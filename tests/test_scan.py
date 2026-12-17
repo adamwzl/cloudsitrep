@@ -4498,7 +4498,8 @@ def test_network_firewall_collector_rows(monkeypatch):
 def test_security_collectors_registered_with_policy_actions_and_sheet_notes():
     from cloudsitrep.sections import SHEET_NOTES, section_of
     load_all()
-    want = {"securityhub": "Monitoring", "access_analyzer": "Monitoring", "macie": "Monitoring",
+    want = {"securityhub": "Security & compliance", "access_analyzer": "Security & compliance",
+            "macie": "Security & compliance",
             "waf_web_acls": "Network", "network_firewalls": "Network"}
     policy = json.dumps(iam_policy(["all"]))
     for key, section in want.items():

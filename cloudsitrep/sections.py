@@ -11,8 +11,10 @@ SECTIONS = [
     ("Systems Manager", "00A3A3", [], ["ssm_managed_nodes", "__SSM Not Managed"]),
     ("Patching", "7030A0", ["Patch Dashboard"],
      ["patch_compliance", "__Missing Patches", "__Patch Coverage", "patch_runs", "maintenance_window_runs",
-      "inspector", "inspector_reachability", "patch_details", "patch_baselines", "patch_schedules", "image_age", "imagebuilder"]),
+      "patch_details", "patch_baselines", "patch_schedules", "pending_maintenance", "image_age", "imagebuilder"]),
     ("Lifecycle", "C00000", [], ["__End of Support", "rds_engine_lifecycle", "eks_versions"]),
+    ("Security & compliance", "8B1A4A", [],
+     ["inspector", "inspector_reachability", "securityhub", "access_analyzer", "macie", "account_monitoring"]),
     ("Cost", "806000", ["Cost Dashboard", "Savings Recommendations", "Delete Candidates"],
      ["cost_by_service", "cost_forecast", "cost_optimization_hub", "compute_optimizer", "reservations",
       "savings_plans"]),
@@ -29,12 +31,11 @@ SECTIONS = [
      ["ebs_volumes", "ebs_snapshots", "s3_buckets", "efs_filesystems", "fsx", "transfer_servers", "backup_plans",
       "backup_protected_resources"]),
     ("Databases & messaging", "C55A11", [],
-     ["rds_instances", "rds_clusters", "pending_maintenance", "dynamodb_tables", "elasticache_clusters",
+     ["rds_instances", "rds_clusters", "dynamodb_tables", "elasticache_clusters",
       "opensearch_domains", "redshift_clusters", "mq_brokers", "msk_clusters", "sqs_queues", "sns_topics"]),
     ("Identity & secrets", "BF8F00", [],
      ["iam_users", "iam_roles", "iam_policies", "iam_account_settings", "ds", "secrets", "kms_keys"]),
-    ("Monitoring", "7F7F7F", [], ["account_monitoring", "securityhub", "access_analyzer", "macie", "cloudwatch_alarms", "log_groups",
-      "service_quotas"]),
+    ("Monitoring", "7F7F7F", [], ["cloudwatch_alarms", "log_groups", "service_quotas"]),
 ]
 
 
@@ -42,15 +43,17 @@ SECTION_NOTES = {
     "Overview": "Start here: the bottom line, key figures, what needs doing and what changed.",
     "Systems Manager": "Which servers SSM manages and which it doesn't (and why). Patch Manager only sees managed servers.",
     "Patching": "Patch Manager status: who is compliant, what is missing, how patching is set up, whether it "
-                "ran, and what Amazon Inspector finds.",
+                "ran, pending database maintenance, and how old the images are.",
     "Lifecycle": "Everything past or near end of support: operating systems, runtimes, engines and platforms.",
+    "Security & compliance": "Vulnerabilities and exposure (Amazon Inspector CVEs, reachable ports) and the security "
+                             "services: Security Hub, Access Analyzer, Macie, CloudTrail, Config and GuardDuty.",
     "Cost": "What the account costs, what to right-size or delete, and next month if every recommendation is done.",
     "Compute": "What is running: instances, operating systems, installed software, containers and functions.",
     "Network": "How it is connected and exposed: VPCs, firewall rules, load balancers, DNS and certificates.",
     "Storage & backup": "Where data lives and whether it is backed up.",
     "Databases & messaging": "Databases, caches, search domains, queues and topics.",
     "Identity & secrets": "Who and what can sign in or act: users, roles, policies, secrets (metadata only).",
-    "Monitoring": "Is anyone watching: CloudTrail, Config, GuardDuty, Inspector, alarms, logs and quota headroom.",
+    "Monitoring": "Is anyone watching: CloudWatch alarms, log groups and service quota headroom.",
     "Other": "Sheets that don't belong to a section above.",
 }
 # One line per sheet for the Briefing's workbook guide (collector key, or report sheet name)

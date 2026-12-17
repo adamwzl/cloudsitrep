@@ -236,7 +236,7 @@ def run_more(res, check, add, R, instances) -> None:
             add(cr, "Medium", r["ResourceType"], r["ResourceId"], "", r.get("Region"),
                 f"Inspector: {r['Critical']} critical, {r.get('High') or 0} high vulnerabilities",
                 "Update the dependencies and redeploy (rebuild the image from a patched base image).", acct=acct_of(r))
-    cr = check("Running instance not scanned by Inspector", "Patching", ("inspector", "ec2_instances"))
+    cr = check("Running instance not scanned by Inspector", "Security", ("inspector", "ec2_instances"))
     covered = {(acct_of(r), r.get("Region"), r.get("ResourceId")): r for r in insp if r.get("ResourceType") == "EC2 Instance"}
     insp_regions = {(acct_of(r), r.get("Region")) for r in insp}
     for i in instances:

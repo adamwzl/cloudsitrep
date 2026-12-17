@@ -259,8 +259,8 @@ Every finding: severity, resource, detail, the action to take (the fix text), du
 | Missing Patches | Every missing patch, exploited CVEs first, and how long it has been missing |
 | Patch Coverage | Which schedule patches each instance, and missing patches no schedule will install |
 | Patch Run Failures, Maintenance Window Runs | Whether patching actually ran |
-| Inspector Findings | Amazon Inspector CVEs, where Inspector is on |
 | End of Support | Everything past, or within 180 days of, end of support: operating systems, Lambda runtimes, RDS and database engines, EKS, Elastic Beanstalk, ElastiCache, OpenSearch |
+| Inspector Findings, Open Ports (Inspector) | In the Security & compliance section: Amazon Inspector CVEs and the ports reachable through AWS networking, where Inspector is on, next to Security Hub, Access Analyzer, Macie and the CloudTrail / Config / GuardDuty status |
 | Changes | New, resolved and not re-checked findings since the last sitrep |
 | SSM Not Managed | EC2 instances Systems Manager can't reach, with the likely cause and fix |
 | IP Address History | Every IP address seen on an EC2 instance in the last year, current and past, with the instance that held it |
