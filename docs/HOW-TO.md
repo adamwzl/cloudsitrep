@@ -1,6 +1,6 @@
 # CloudSitrep how-to
 
-A step-by-step guide for the admin who runs the scan and acts on the report. It covers version 0.24.0 and later. Details live in the [README](../README.md), the [CloudShell guide](../CLOUDSHELL.md) and the [portable / offline guide](PORTABLE.md).
+A step-by-step guide for the admin who runs the scan and acts on the report. It covers version 0.25.0 and later. Details live in the [README](../README.md), the [CloudShell guide](../CLOUDSHELL.md) and the [portable / offline guide](PORTABLE.md).
 
 Contents:
 
@@ -71,10 +71,10 @@ For a signature check, also download `cloudsitrep-portable.zip.sigstore.json` fr
 python3 -m pip install sigstore
 python3 -m sigstore verify github cloudsitrep-portable.zip \
   --bundle cloudsitrep-portable.zip.sigstore.json \
-  --cert-identity https://github.com/adamwzl/cloudsitrep/.github/workflows/release.yml@refs/tags/v0.24.0
+  --cert-identity https://github.com/adamwzl/cloudsitrep/.github/workflows/release.yml@refs/tags/v0.25.0
 ```
 
-Replace `v0.24.0` with the release you downloaded. This pins the signature to the release workflow and that tag, not just to the repository.
+Replace `v0.25.0` with the release you downloaded. This pins the signature to the release workflow and that tag, not just to the repository.
 
 Every run also checks each bundled file against its manifest and refuses to start if anything changed (exit code 5).
 
@@ -107,10 +107,10 @@ Where you check depends on how you got CloudSitrep:
 
 | You have | Run | Prints |
 |---|---|---|
-| The release zip, or `~/cloudsitrep` built by `./tools/from-git.sh` | `./run.sh --version` | `cloudsitrep 0.24.0` |
-| A pip install (Option C) | `cloudsitrep --version` | `cloudsitrep 0.24.0` |
-| The git checkout, after `git pull` | `python3 -c "import cloudsitrep; print(cloudsitrep.__version__)"` | `0.24.0` |
-| The git checkout, against release tags | `git describe --tags` | `v0.24.0`, or `v0.24.0-2-gabc1234` when you are 2 commits past it. If it names an older release, run `git fetch --tags` first |
+| The release zip, or `~/cloudsitrep` built by `./tools/from-git.sh` | `./run.sh --version` | `cloudsitrep 0.25.0` |
+| A pip install (Option C) | `cloudsitrep --version` | `cloudsitrep 0.25.0` |
+| The git checkout, after `git pull` | `python3 -c "import cloudsitrep; print(cloudsitrep.__version__)"` | `0.25.0` |
+| The git checkout, against release tags | `git describe --tags` | `v0.25.0`, or `v0.25.0-2-gabc1234` when you are 2 commits past it. If it names an older release, run `git fetch --tags` first |
 
 `./run.sh` works only in a built bundle (the release zip, or `~/cloudsitrep` after `./tools/from-git.sh`). In the source checkout itself it stops with `integrity: SHA256SUMS manifest is missing - refusing to run`: the checkout has no integrity manifest and no bundled packages, so the launcher won't start there. That is expected; run it from `~/cloudsitrep` instead.
 

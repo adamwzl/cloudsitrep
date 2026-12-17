@@ -6,6 +6,8 @@ Builds delivered between 0.1.0 and 0.2.0 still reported version 0.1.0; they are 
 
 ## [Unreleased]
 
+## [0.25.0] - 2026-12-17
+
 ### Added
 
 - **Check for updates.** Menu choice 7 and `./run.sh update` (`run.cmd update`) compare this copy with the latest release on GitHub and update it if you say yes; `update --check` only reports (exit 0 up to date, 10 update available, 4 could not check). A copy built with `tools/from-git.sh` shows the incoming commits, pulls (`--ff-only`, never over uncommitted changes) and rebuilds itself; a release-zip copy downloads the zip and `DIGESTS.txt` from github.com/adamwzl/cloudsitrep, checks the SHA-256 and the bundle's `SHA256SUMS`, unpacks beside the current folder and swaps it in, keeping the old one as `cloudsitrep.old`. A `pip install .` from a git clone pulls the clone, then says to run `pip install .` (or `-e .`) again there, since pip runs its own copy of the old code; it is found from pip's `direct_url.json`. A source checkout is pulled; any other pip install just gets the release number and the upgrade command. Reports and settings are never touched. It is the only thing CloudSitrep contacts besides AWS, and only when you start it; offline it prints the manual steps. `tools/make_bundle.py --source DIR` (used by `from-git.sh`) records the checkout in `build-info.json` inside the manifest.
