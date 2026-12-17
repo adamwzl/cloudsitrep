@@ -95,7 +95,7 @@ def cost_na_reason(res: ScanResult) -> str:
 def _meaning(key: str, now: dict, res: ScanResult) -> str:
     from .lifecycle import SOON_DAYS
     from .patching import PATCH_SLA_DAYS
-    from .collectors.zombie import ZOMBIE_CPU_PCT, ZOMBIE_DAYS, ZOMBIE_NET_MB_DAY
+    from .collectors.zombie import RED_DAYS, ZOMBIE_DAYS, ZOMBIE_LOW_DAYS
     from .tickets import due_days
     days = due_days()
     fixed = {
@@ -117,9 +117,15 @@ def _meaning(key: str, now: dict, res: ScanResult) -> str:
         "cost_forecast_next": "AWS's own forecast of next month's cost.",
         "cost_gov_estimate": "Rough monthly cost of EC2 and EBS at list price. An estimate, not the bill.",
         "cost_savings": "Monthly saving if the Savings Recommendations are carried out (without commitments).",
-        "zombies": f"Running {ZOMBIE_DAYS}+ days with no sign of use (CPU under {ZOMBIE_CPU_PCT}%, network under "
-                   f"{ZOMBIE_NET_MB_DAY} MB a day, every day)." + (
-                       f" About ${now['zombie_cost']:,.0f} a month at list price." if now.get("zombie_cost") else ""),
+        "zombies": (f"{now['zombies_red']} red (idle every day for {RED_DAYS} days: stop them), "
+                    f"{now['zombies'] - now['zombies_red']} yellow (low use on {ZOMBIE_LOW_DAYS}+ of the last "
+                    f"{ZOMBIE_DAYS} days, AWS Trusted Advisor's rule: downsize or schedule them)."
+                    if now.get("zombies") and now.get("zombies_red") is not None else
+                    f"Red: idle every day for {RED_DAYS} days. Yellow: low use on {ZOMBIE_LOW_DAYS}+ of the last "
+                    f"{ZOMBIE_DAYS} days (AWS Trusted Advisor's rule).") + (
+                       f" About ${now['zombie_cost']:,.0f} a month at list price"
+                       + (f" (${now['zombie_red_cost']:,.0f} of it red)." if now.get("zombie_red_cost") else ".")
+                       if now.get("zombie_cost") else ""),
         "cost_next_if_done": "Next month's cost if every recommendation is carried out.",
     }
     text = fixed.get(key, "")

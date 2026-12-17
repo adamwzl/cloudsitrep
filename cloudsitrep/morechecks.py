@@ -476,22 +476,34 @@ def run_more(res, check, add, R, instances) -> None:
     _network_extra_checks(check, add, R, acct_of)
 
 
-def _zombie_check(check, add, R, now, acct_of) -> None:
-    """Running 30+ days with CPU and network that never rose above idle levels (collected by zombie_instances)."""
-    from .collectors.zombie import ZOMBIE_DAYS, aged_running
-    cr = check(f"EC2 instance idle for {ZOMBIE_DAYS}+ days (zombie)", "Cost", ("zombie_instances",))
-    rows = R.get("zombie_instances", [])
-    # "checked" = running instances old enough to be judged (the collector lists only those that need attention)
-    aged = aged_running(R.get("ec2_instances", []), now)
-    zombies = [z for z in rows if z.get("Verdict") == "Zombie"]
-    cr.checked = max(aged, len(rows))
-    for z in zombies:
-        who = f" Owner tag: {z['Owner']}." if z.get("Owner") else ""
-        cost = f" About ${z['EstMonthlyCost']:,.2f}/month at list price." if z.get("EstMonthlyCost") not in ("", None) else ""
-        add(cr, "Medium", "EC2 Instance", z["InstanceId"], z.get("Name"), z.get("Region"),
-            f"{z['Why']} Running {z['DaysRunning']} days.{who}{cost}",
+ZOMBIE_CHECKS = {   # level -> (check name, severity, action); each instance is listed once, at its worst level
+    "Red": ("EC2 instance idle for 30 days (zombie)", "Medium",
             "Check with the owner that nothing needs it, then stop it (a stopped instance costs only its storage) or "
-            "create an AMI and terminate it. To keep it, tag it ZombieIgnore=true.", acct=acct_of(z))
+            "create an AMI and terminate it. To keep it, tag it ZombieIgnore=true."),
+    "Yellow": ("EC2 instance with low utilization (zombie)", "Low",
+               "Often idle: check with the owner whether it can be downsized, stopped outside working hours (an "
+               "Instance Scheduler or Auto Scaling schedule) or stopped. To keep it as it is, tag it ZombieIgnore=true."),
+}
+
+
+def _zombie_check(check, add, R, now, acct_of) -> None:
+    """Two levels (zombie_instances): Red = idle every day for 30 days; Yellow = Trusted Advisor's low-utilization
+    rule, low CPU and network on 4+ of the last 14 days."""
+    from .collectors.zombie import RED_DAYS, ZOMBIE_LOW_DAYS, aged_running
+    rows = R.get("zombie_instances", [])
+    ec2 = R.get("ec2_instances", [])
+    for level, (name, severity, action) in ZOMBIE_CHECKS.items():
+        cr = check(name, "Cost", ("zombie_instances",))
+        # "checked" = running instances old enough for this level (the collector lists only those needing attention)
+        aged = aged_running(ec2, now, RED_DAYS if level == "Red" else ZOMBIE_LOW_DAYS)
+        cr.checked = max(aged, len(rows) if level == "Yellow" else sum(r.get("Level") == "Red" for r in rows))
+        for z in rows:
+            if z.get("Verdict") != "Zombie" or z.get("Level") != level:
+                continue
+            who = f" Owner tag: {z['Owner']}." if z.get("Owner") else ""
+            cost = f" About ${z['EstMonthlyCost']:,.2f}/month at list price." if z.get("EstMonthlyCost") not in ("", None) else ""
+            add(cr, severity, "EC2 Instance", z["InstanceId"], z.get("Name"), z.get("Region"),
+                f"{z['Why']} Running {z['DaysRunning']} days.{who}{cost}", action, acct=acct_of(z))
 
 
 def _end_user_checks(res, check, add, R, now, acct_of) -> None:

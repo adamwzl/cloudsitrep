@@ -35,13 +35,14 @@ def _nothing_note(res: ScanResult, key: str) -> str:
         return f"(not read: {', '.join(codes)} - see the Scan Errors workbook)"
     if key == "zombie_instances":
         from datetime import timezone
-        from .collectors.zombie import ZOMBIE_DAYS, aged_running
+        from .collectors.zombie import RED_DAYS, ZOMBIE_DAYS, ZOMBIE_LOW_DAYS, aged_running
         if "ec2_instances" not in res.rows:
             return "(no zombie instances found)"
         now = res.started if res.started.tzinfo else res.started.replace(tzinfo=timezone.utc)
         n = aged_running(res.rows["ec2_instances"], now)
-        return (f"(no zombie instances: {n} instance(s) running {ZOMBIE_DAYS}+ days were checked and all showed use)"
-                if n else f"(no zombie instances: no instance has been running {ZOMBIE_DAYS}+ days)")
+        return (f"(no zombie instances: {n} running instance(s) were checked; none was idle every day for {RED_DAYS} "
+                f"days (red) or had low use on {ZOMBIE_LOW_DAYS} or more of the last {ZOMBIE_DAYS} days (yellow))"
+                if n else f"(no zombie instances: no instance has been running {ZOMBIE_LOW_DAYS}+ days)")
     return "(no resources found)"
 
 
@@ -194,6 +195,8 @@ def write_xlsx(res: ScanResult, path: Path, account_name: str = "", ops=None, ca
     if "image_age" in sheet_for:
         _colour_column(wb[sheet_for["image_age"]], "Status", PatternFill,
                        {"Deprecated": "F8CBAD", "Stale": "FFE699", "OK": "C6EFCE", "Unknown": "EDEDED"})
+    if "zombie_instances" in sheet_for:
+        _colour_column(wb[sheet_for["zombie_instances"]], "Level", PatternFill, {"Red": "F8CBAD", "Yellow": "FFE699"})
     if "SSM Not Managed" in wb.sheetnames:
         _colour_column(wb["SSM Not Managed"], "Status", PatternFill,
                        {"Not managed": "F8CBAD", "Unknown (SSM data unreadable)": "EDEDED"})

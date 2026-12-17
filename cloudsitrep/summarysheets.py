@@ -219,6 +219,10 @@ def sitrep_summary(res: ScanResult, ops) -> dict:
         zs = [z for z in res.rows["zombie_instances"] if z.get("Verdict") == "Zombie"]
         out["zombies"] = len(zs)
         out["zombie_cost"] = round(sum(z["EstMonthlyCost"] for z in zs if isinstance(z.get("EstMonthlyCost"), (int, float))), 2)
+        red = [z for z in zs if z.get("Level") == "Red"]
+        out["zombies_red"] = len(red)
+        out["zombie_red_cost"] = round(sum(z["EstMonthlyCost"] for z in red
+                                           if isinstance(z.get("EstMonthlyCost"), (int, float))), 2)
     if any(k in res.rows for k in ("cost_by_service", "cost_optimization_hub", "compute_optimizer")):
         from .cost import cost_summary
         c = cost_summary(res)

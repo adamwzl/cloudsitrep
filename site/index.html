@@ -73,7 +73,7 @@
         </div>
         <div class="card">
           <h3>How do I fix it?</h3>
-          <p>Each of the 120 Operations Checks says why it matters and what to do, and links to the AWS documentation for the fix. Where one command is safe, it gives a ready-to-run CLI command. Checks that cover many resources also come as a bash script that previews every change and asks before each one. Every finding has a stable ID and a due date for Jira or ServiceNow.</p>
+          <p>Each of the 121 Operations Checks says why it matters and what to do, and links to the AWS documentation for the fix. Where one command is safe, it gives a ready-to-run CLI command. Checks that cover many resources also come as a bash script that previews every change and asks before each one. Every finding has a stable ID and a due date for Jira or ServiceNow.</p>
         </div>
         <div class="card">
           <h3>What do we have?</h3>
@@ -85,7 +85,7 @@
         </div>
         <div class="card">
           <h3>Which instances is nobody using?</h3>
-          <p>Zombie instances: running for 30 days or more with peak CPU under 5% and under 5 MB of network traffic a day, every day. Each is listed with its owner tag and an estimated monthly cost, gets a stop command (never terminate), and can be exempted with a tag. It works in GovCloud too.</p>
+          <p>Zombie instances at two levels: red, idle every day for 30 days (peak CPU under 5%, under 5 MB of network a day), and yellow, low use on 4 or more of the last 14 days (AWS Trusted Advisor's rule). Each is listed with its owner tag and an estimated monthly cost, gets a stop command (never terminate), and can be exempted with a tag. It works in GovCloud too.</p>
         </div>
         <div class="card">
           <h3>What is the bottom line, and is it getting better?</h3>

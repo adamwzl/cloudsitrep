@@ -6,6 +6,10 @@ Builds delivered between 0.1.0 and 0.2.0 still reported version 0.1.0; they are 
 
 ## [Unreleased]
 
+### Changed
+
+- **Zombie instances at two levels, red and yellow.** **Red** is the rule from 0.23.0, kept: running 30+ days, and on every one of the last 30 days the daily peak CPU under 5% and network under 5 MB (25 days of data needed). Nobody uses it; a Medium Operations Check, *EC2 instance idle for 30 days (zombie)* (renamed from *idle for 30+ days*). **Yellow** is new, AWS Trusted Advisor's *Low utilization Amazon EC2 instances* rule: daily average CPU 10% or less and 5 MB or less of network on at least 4 of the last 14 days, in any order. Often idle; a Low Operations Check, *EC2 instance with low utilization (zombie)*, linked to the Trusted Advisor check's documentation, suggesting downsizing or an off-hours schedule. Each instance is listed once at its worst level (every red instance also meets yellow). The sheet has a colour-filled *Level* column, red first, and the figures behind both rules (*LowDays14*, *AvgCPUPct14d*, *AvgNetMBPerDay14d*; *IdleDays30*, *DaysWithData30*, *PeakCPUPct30d*, *MaxNetMBPerDay30d*). An instance is judged from 4 days after launch (yellow); *Not enough data* now means 30+ days running, fewer than 25 days of metrics and not yellow. The Briefing's zombie figure says how many are red and their cost. Six CloudWatch metrics per instance instead of five (daily average and peak CPU), so about $0.06 per 1,000 instances per region, 83 instances per call.
+
 ## [0.25.0] - 2026-12-17
 
 ### Added

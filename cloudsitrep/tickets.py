@@ -103,7 +103,7 @@ def command_for(check: str, rtype: str, ids: list[str], region: str, name: str =
         return _run_patch(ids, region, "Scan")
     if check == "Patched but reboot pending":
         return f"aws ec2 reboot-instances --instance-ids {' '.join(ids)} --region {_q(region)}"
-    if check.startswith("EC2 instance idle for") and check.endswith("(zombie)"):
+    if check.endswith("(zombie)"):
         # stop only, never terminate: a stopped instance keeps its volumes and can be started again
         return f"aws ec2 stop-instances --instance-ids {' '.join(_q(i) for i in ids)} --region {_q(region)}"
     if check == "SSM agent out of date":

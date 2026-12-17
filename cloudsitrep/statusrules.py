@@ -38,7 +38,8 @@ ACT_RULES = (
 WATCH_RULES = (
     ("medium", "Any Medium finding.", lambda n: _pos(n.get("medium"))),
     ("eos_soon", "Any resource whose support ends within {soon} days.", lambda n: _pos(n.get("eos_soon"))),
-    ("zombies", "Any running instance idle for {zombie} days or more (a cost, not a risk).",
+    ("zombies", "Any zombie instance: red, idle every day for {zombie_red} days, or yellow, low use on {zombie_low} or more of "
+     "the last {zombie} days (a cost, not a risk).",
      lambda n: _pos(n.get("zombies"))),
     ("compliance_pct", "Patch compliance below 100%.",
      lambda n: isinstance(n.get("compliance_pct"), (int, float)) and n["compliance_pct"] < 100),
@@ -69,8 +70,9 @@ def rule_lines() -> list[tuple[str, str]]:
     """[(status, rule in plain words)], for the Summary: every Act rule, every Watch rule, then OK."""
     from .lifecycle import SOON_DAYS
     from .patching import PATCH_SLA_DAYS
-    from .collectors.zombie import ZOMBIE_DAYS
-    fill = {"sla": PATCH_SLA_DAYS, "soon": SOON_DAYS, "zombie": ZOMBIE_DAYS}
+    from .collectors.zombie import RED_DAYS, ZOMBIE_DAYS, ZOMBIE_LOW_DAYS
+    fill = {"sla": PATCH_SLA_DAYS, "soon": SOON_DAYS, "zombie": ZOMBIE_DAYS, "zombie_low": ZOMBIE_LOW_DAYS,
+            "zombie_red": RED_DAYS}
     out = [(ACT, text.format(**fill)) for _, text, _ in ACT_RULES]
     out += [(WATCH, text.format(**fill)) for _, text, _ in WATCH_RULES]
     out.append((OK, "None of the above."))
