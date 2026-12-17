@@ -1,6 +1,6 @@
 # CloudSitrep
 
-**One read-only report on the real state of an AWS estate, commercial or GovCloud: patch compliance first, then end of support, inventory, cost, and what to fix, with the fix for every finding.**
+**Know what's unpatched, what's out of support, and what to fix first, across every AWS account and region in scope, commercial or GovCloud. One read-only report: patch compliance first, then end of support, inventory and cost, with the fix for every finding.**
 
 One run, from AWS CloudShell or a Linux or Windows machine, scans every account and region in scope and writes a single situation report. Admins get a ranked list of what to fix and the command or guide to fix it. Managers, ISSOs and auditors get a marked, dated report they can accept as it is, without console access and without anyone reworking it in a spreadsheet. Nothing is installed in the accounts and nothing is changed: every AWS call is a read-only Describe, List or Get.
 
