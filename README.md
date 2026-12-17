@@ -1,33 +1,58 @@
 # CloudSitrep
 
-*Formerly CloudCensus. The `cloudcensus` command and `CLOUDCENSUS_*` settings still work for now.*
+**One read-only report on the real state of an AWS estate, commercial or GovCloud: patch compliance first, then end of support, inventory, cost, and what to fix, with the fix for every finding.**
 
-A read-only AWS **situation report** (sitrep) with **Patch Manager status front and centre**, for the **AWS commercial and GovCloud (US) partitions**. It scans one account across regions and writes **one Excel report** and the **same report as a self-contained HTML page with dashboards** (plus CSV/JSON if you want them) that answers:
+One run, from AWS CloudShell or a Linux or Windows machine, scans every account and region in scope and writes a single situation report. Admins get a ranked list of what to fix and the command or guide to fix it. Managers, ISSOs and auditors get a marked, dated report they can accept as it is, without console access and without anyone reworking it in a spreadsheet. Nothing is installed in the accounts and nothing is changed: every AWS call is a read-only Describe, List or Get.
 
-- **What do I fix first?** The Briefing and the HTML dashboard open with the 5 instances to fix first, ranked by exploited CVEs, internet exposure and patch age, with the reason spelled out, and every finding has a due date, a ready-to-run fix command and a stable ID for Jira or ServiceNow.
-- **What does it cost, and what can we cut?** A **Cost** section: last month and this month by service, AWS's forecast, every right-sizing and savings recommendation (Cost Optimization Hub, Compute Optimizer, and what the scan itself found), what to delete, and **next month's cost if every recommendation were done**.
-- **What's the bottom line?** A one-page **Briefing**: patch compliance, instances missing fixes for actively exploited CVEs, resources past end of support, top actions, and what changed since the last sitrep. If the scan role lacks read-only permissions, it names them.
-- **Is the fleet patched?** Fleet patch dashboard, per-instance patch compliance, every missing patch (known-exploited CVEs from CISA's KEV catalog first, with how long it has been missing), and gaps in your Patch Manager setup.
-- **What needs doing?** An Operations Checks sheet: unpatched or unmanaged instances, end-of-support OSes, missing backups, alarms firing, expiring certificates, open security groups, idle resources costing money.
-- **What do we have?** One sheet per resource type: EC2 with OS and installed software, EBS, VPCs, security groups, load balancers, RDS, S3, IAM, NAT/endpoints/TGW, Auto Scaling, containers, databases, queues, backups, alarms and more.
+## Who it's for
 
-It works the same in both partitions: GovCloud is detected automatically and uses FIPS endpoints by default (`--fips` turns them on in commercial too), and reports carry a handling banner: **FOR INTERNAL USE ONLY** in commercial and a neutral **COMPANY CONFIDENTIAL** in GovCloud; **CUI** is your explicit choice (`--marking CUI`, or in the menu's classification question), because whether information is CUI depends on what it is, not on the partition. One run can cover a single account or a whole AWS Organization. Nothing is ever changed: every call is Describe/List/Get.
+- **Cloud and system administrators and IT operations teams** who keep AWS workloads patched, supported and secure across many accounts, in commercial AWS and GovCloud (US).
+- **Their managers, ISSOs and auditors**, who receive the report and need a clear, marked picture of compliance, risk and cost.
 
-**Portable and offline:** `cloudsitrep-portable.zip` (attached to every release, or `python3 tools/make_bundle.py dist/`) is the whole tool in one file. Unzip it anywhere with Python 3.9+ (AWS CloudShell, a Linux host, Windows) and run `./run.sh` or `run.cmd`: nothing is downloaded or installed, and on a network with no internet it works through VPC endpoints (`preflight` lists the ones you need). See [docs/PORTABLE.md](docs/PORTABLE.md) and, for CloudShell, [CLOUDSHELL.md](CLOUDSHELL.md). Release history is in [CHANGELOG.md](CHANGELOG.md).
+## What the report answers
 
-Step-by-step guide for admins (setup, scanning, reading the report, acting on findings, troubleshooting): [docs/HOW-TO.md](docs/HOW-TO.md).
+- **Is the fleet patched?** Patch Manager compliance per instance, every missing patch with how long it has been missing, fixes for actively exploited CVEs (CISA's KEV catalog) first, instances that no schedule will patch, instances Systems Manager doesn't manage, and gaps in the Patch Manager setup. Amazon Inspector findings are cross-checked against Patch Manager.
+- **What is past or near end of support?** Operating systems (dated from the vendors' own lifecycle pages) and managed services (RDS, Lambda, EKS, ElastiCache, OpenSearch, MQ, MSK, EMR, SageMaker, WorkSpaces, Beanstalk) in one End of Support register, counted on the front page.
+- **What do I fix first?** **Fix First** ranks instances and other resources by a published score (exploited CVEs, internet exposure, patch age, end of support) and spells out the reason. The front page opens with the top 5.
+- **How do I fix it?** Each of the 119 Operations Checks says why it matters and what to do, links to the AWS documentation page for the fix, and, where one command is safe, gives a ready-to-run CLI command. Every finding has a stable ID and a due date for Jira or ServiceNow.
+- **What do we have?** Inventory of 89 resource types, infrastructure and managed services: EC2 with OS and installed software, networking (with a network diagram), storage, databases, containers, serverless, end-user computing, data and analytics, security services, IAM, backups and alarms.
+- **What does it cost, and where can we save?** In commercial AWS: last month and this month by service, AWS's forecast, every right-sizing and savings recommendation (Cost Optimization Hub, Compute Optimizer and what the scan itself found), what to delete, and next month's cost if every recommendation were done. In GovCloud, where Cost Explorer isn't offered: Compute Optimizer, the scan's own estimates and a clearly labelled run-rate estimate, with a pointer to the commercial billing account.
+- **What's the bottom line, and is it getting better?** A one-page **Briefing** with patch compliance, exploited-CVE exposure, end of support, top actions and the change since the last run. If the scan role is missing read-only permissions, it names them, so a partial scan is never mistaken for a clean one.
 
-MIT licensed.
+You get **one Excel workbook** and **the same report as a single HTML page** with dashboards that opens offline in any browser, plus optional CSV and JSON and a draw.io network diagram. Reports carry a handling banner (**FOR INTERNAL USE ONLY** in commercial, **COMPANY CONFIDENTIAL** in GovCloud, **CUI** when you choose it) and no tool branding, so they can be handed on as they are.
 
-## Install
+## What it is not
+
+- **It never changes anything in AWS.** Read-only permissions only; fixes are text and commands for a person to review and run.
+- **No agents, no SaaS, no server.** Nothing is installed in the accounts, there is no hosted service or database, and no data leaves the machine it runs on.
+- **Not monitoring or alerting.** It is a point-in-time report; run it again after fixes to see the findings go down. Continuous watching is the job of Security Hub, CloudWatch and similar services.
+- **Not a replacement for Patch Manager, Security Hub or Cost Explorer.** It reads and summarizes them.
+- **AWS only.** Commercial and GovCloud (US) partitions; it runs on Linux (including AWS CloudShell) and Windows, with Python 3.9 or later, and depends only on boto3 and openpyxl.
+
+## Quick start
+
+**In AWS CloudShell or on a locked-down machine (nothing to install):** download `cloudsitrep-portable.zip` from the [latest release](https://github.com/adamwzl/cloudsitrep/releases/latest). It holds the whole tool and its two dependencies, signed and checksummed.
+
+```bash
+unzip -o cloudsitrep-portable.zip && cd cloudsitrep
+./run.sh verify        # check every file against the bundle's SHA256SUMS
+./run.sh               # menu (Windows: run.cmd)
+```
+
+It also runs on networks with no internet, through VPC endpoints (`./run.sh preflight` lists the ones you need). See [CLOUDSHELL.md](CLOUDSHELL.md) and [docs/PORTABLE.md](docs/PORTABLE.md).
+
+**From source:**
 
 ```bash
 git clone https://github.com/adamwzl/cloudsitrep.git
 cd cloudsitrep
 pip install .            # or: pip install -e ".[dev]" for tests
+cloudsitrep              # menu
 ```
 
-Requires Python 3.9+, `boto3` and `openpyxl`.
+**Permissions:** the scan identity needs read-only access: `ReadOnlyAccess`, or the least-privilege policy in [`policies/`](policies/) (see [Permissions](#permissions); several accounts: [Several accounts](#several-accounts)).
+
+**New to it?** The step-by-step guide for admins covers setup, scanning, reading the report, acting on findings and troubleshooting: [docs/HOW-TO.md](docs/HOW-TO.md). Release history is in [CHANGELOG.md](CHANGELOG.md). MIT licensed.
 
 ## Use
 
@@ -84,51 +109,6 @@ Each scan ends with a banner showing the **full path** of the download and, in C
 
 `cloudsitrep preflight` exits 0 when every AWS endpoint the scan needs is reachable and 3 when some have no network route.
 
-## No internet: VPC endpoints only
-
-CloudSitrep calls nothing but the AWS APIs, so it runs on a network with no internet when the VPC has
-interface endpoints (private DNS on) for the services it reads. `cloudsitrep preflight` (or `./run.sh preflight`,
-`run.cmd preflight`) tests every endpoint the chosen regions and services need and lists the VPC endpoints to
-create, such as `com.amazonaws.us-east-1.ssm`. During a scan, each AWS host gets one quick connection test (a busy DNS resolver is retried, never
-taken for "no route"; `CLOUDSITREP_PROBE=off` skips the test); a host with no route fails at once instead of
-retrying for minutes, a region with no route at all is listed
-separately (like a region denied by an SCP), and a single unreachable service is reported with the endpoint
-to create. Custom endpoint URLs (`AWS_ENDPOINT_URL_<SERVICE>`, `endpoint_url` in `~/.aws/config`) and
-`HTTPS_PROXY` are honored. Details: [docs/PORTABLE.md](docs/PORTABLE.md).
-
-## Export just what you need (drill-down)
-
-`cloudsitrep export` (or menu choice **6. Export / drill-down**) writes only the sheets you pick (the menu lists every sheet in one numbered list: with saved data each shows its row count or "(not in last scan)", and picking one that scan lacks offers to scan just those; type `b` at any menu question to go back one step), filtered, as a small Excel workbook (one sheet per choice, with the report's marking, a title of "<friendly name> - <sheet>" and the account number above the columns; sheets with an OS column carry an `OSEndOfLife` date) or CSV files. No Briefing, history, tickets or zip.
-
-```bash
-cloudsitrep export -s ec2_instances --where State=stopped           # stopped EC2 instances, nothing else
-cloudsitrep export -s ec2_instances,rds_instances --state stopped   # same, on every sheet that has a run state
-cloudsitrep export -s ec2_instances,ebs_volumes --where ec2_instances.State=stopped --where ebs_volumes.State=available
-cloudsitrep export -s operations_checks --where Severity=High --columns Severity,Check,Resource,Due
-cloudsitrep export -s ec2_instances --where "LaunchTime<2025-01-01"   # launched before 2025
-cloudsitrep export -s missing_patches --where "DaysMissing>30"      # missing more than 30 days
-cloudsitrep export -s rds_instances --scan -r us                    # scan just RDS now, then export
-cloudsitrep export --list                                           # every sheet (incl. os_summary, software_summary, fix_commands), with row counts from the last scan
-```
-
-- **Where the data comes from:** every scan saves its sheets for this (`<output>/.cloudsitrep-data`, owner-only, the newest 10 kept; `CLOUDSITREP_SNAPSHOTS=N`, or `off`). Export uses the newest saved scan that has the sheets, or `--from FILE`. `--scan` instead scans only what those sheets need (EC2 Instances needs one API area; Operations Checks needs everything) and saves that too, so you can export it again with another filter.
-- **Sheets:** any resource type (`-s` takes keys, group names or titles: `ec2_instances`, `stack`, `"EBS Volumes"`) and the report sheets built from several: `fix_first`, `operations_checks`, `patch_compliance`, `missing_patches`, `patch_coverage`, `ssm_managed_nodes`, `ssm_not_managed`, `end_of_support`, `savings_recommendations`, `delete_candidates`.
-- **Filters:** `--where COLUMN=VALUE[,VALUE]` (any of the values), `COLUMN!=VALUE` (leave out), `COLUMN~TEXT` (contains), `SHEET.COLUMN=VALUE` for one sheet only. Repeat `--where` to combine them. Matching ignores case. **Dates and numbers:** `<`, `>`, `<=`, `>=` with an ISO date (`LaunchTime<2025-01-01`: before that day, UTC), a number of days with a `d` (`LaunchTime>30d`: more than 30 days ago; `LaunchTime<30d`: within the last 30 days) or a plain number for number columns (`DaysMissing>30`). Rows with an empty or unreadable date are left out. Quote these in a shell (`<` and `>` are redirects). The menu takes the same filters at its column prompt. A column no chosen sheet has is an error, so a typo never exports everything.
-- **Running or stopped:** `--state running|stopped` keeps only those rows on every chosen sheet that has a run state: EC2 Instances, EC2 Health and Events, RDS DB Instances, RDS / Aurora Clusters (`Status`; `available` counts as running), and the patching/SSM sheets that carry the instance state (SSM Managed, SSM Not Managed, Patch Compliance, Patch Coverage). Running = running, pending, starting, available, rebooting; stopped = stopped, stopping; other states (terminated, shutting-down) show only under All. It is an error if no chosen sheet has one.
-- **The menu** lists the sheets with their row counts, then for each sheet that has a run state asks first `1. All / 2. Running only / 3. Stopped only` (with counts; `--where` in the printed command line). Then it offers the columns with a short list of values (State, Region, Severity, Engine...) with each value's count, so you pick `stopped (3)` rather than type it. It shows the same export as a command line.
-- Exports go to `<output>/exports/<name> - Export - <sheet> - <filter> - <date time>.xlsx`, owner-only.
-
-## The HTML report
-
-Every run also writes `<name> - AWS Situation Report - <Mon YYYY>.html` (`-f html`; on by default). It's one file that opens straight from disk in any modern browser - no server, no network, nothing to install - and it holds the whole sitrep:
-
-- **Dashboard:** the bottom line; tiles for patch compliance, missing exploited-CVE fixes, overdue patching, instances nothing will patch, unmanaged instances, High findings and scan status, each with the change since the last sitrep; **Fix these 5 first** with the why; patch status, compliance by OS, schedule coverage, findings by category and severity, image age, the compliance trend, top actions, and changes since the last run. Every chart has a "Show data" table, and every tile and card links to the sheet behind it.
-- **Every sheet of the workbook**, in the same sections and tab colours (the side menu is the legend, with each sheet's size): sortable columns, a filter box, paging for big sheets, the per-instance +/- groups on Patch Details and Software Inventory, the same status colours, and the same links (instance IDs to EC2 Instances, Briefing to findings, Previous / Next). Any filtered view downloads as CSV.
-- **Network diagram** (below the dashboard, and in the side menu): one diagram per account and region, drawn from the scan, in a sideways-scrolling frame. VPCs hold a column per availability zone; subnets are coloured **Public** (default route to an internet gateway), **Private via NAT**, **Private via transit / virtual private gateway** or **Isolated** (no default route) from the **route tables**, not the public-IP setting; each subnet lists its instances (with a state dot), load balancers, databases and NAT gateways, and the other services that sit in subnets: Amazon MQ brokers, MSK clusters, EMR clusters, SageMaker notebooks, Redshift clusters, AppStream fleets, Directory Service directories, FSx file systems, Network Firewalls, Transfer Family servers, Client VPN and Resolver endpoints (in each subnet they use), and WorkSpaces as one box per subnet with a count ("WorkSpaces x12"). Internet gateways, VPC endpoints, transit gateways and their attachments, Site-to-Site VPN, Direct Connect and VPC peering are drawn too (NAT gateways, endpoints, transit gateways, VPN and Direct Connect come from the `ops` group, so run the Full scan for a complete picture). Big accounts stay readable: up to 30 VPCs, 12 subnets per zone and 8 resources per subnet are drawn and the rest counted. The same diagram is a **Network Diagram** sheet in the Excel report (one picture per region) and a separate `<name> - Network Diagram.drawio` file that opens in draw.io / diagrams.net (the free desktop app works offline) and uses draw.io's AWS icon set for VPCs, subnets, instances, gateways, load balancers, databases and each service in a subnet (MQ, MSK, EMR, SageMaker, Redshift, WorkSpaces, Directory Service, FSx, Network Firewall, Transfer Family, Client VPN, Route 53 Resolver; AppStream uses the End User Computing category icon, as draw.io has no AppStream tile); both carry the report marking. Needs `ec2:DescribeRouteTables`, `ec2:DescribeInternetGateways`, `ec2:DescribeVpcPeeringConnections` and, for Redshift, `redshift:DescribeClusterSubnetGroups` (in the policy files).
-- **Search every sheet** from the top bar, light and dark themes, and a print layout.
-
-It carries the report's marking as a banner fixed to the top and bottom of the window. It is built for sensitive environments: a Content-Security-Policy forbids loading anything from anywhere, and AWS data (names, tags, descriptions) is only ever shown as text, so a tag containing markup or a spreadsheet formula can't run. The HTML is built from the workbook itself, so the two never disagree.
-
 ## The report
 
 Sheets, in order. A resource type with nothing to report gets no sheet: the Summary lists it under *Nothing found*, and the workbook guide says how many were left out (set `CLOUDSITREP_KEEP_EMPTY_SHEETS=1` to keep a sheet for every type). Systems Manager, patching and lifecycle sheets are always written, empty or not. Tabs are grouped by section and coloured by it (Excel can't fold tabs themselves, so the Briefing's workbook guide is the collapsible index). Every sheet's first row is a navigation bar: `< Briefing`, `< Previous`, `Next >` and where you are; it stays in view while you scroll and doesn't print. On data sheets the column headers are on row 2. Instance IDs on the patch, SSM and findings sheets link to the instance on EC2 Instances:
@@ -153,6 +133,17 @@ Sheets, in order. A resource type with nothing to report gets no sheet: the Summ
 | OS Summary, Software Summary | Instances per OS (with end-of-support flags); installed software across the fleet |
 | **SSM Managed / SSM Not Managed** | Every server registered with Systems Manager (problem nodes first), and every EC2 instance that isn't, with the likely cause and the fix |
 | One sheet per resource type | Grouped by section with a tab colour each: Systems Manager, Patching, Compute, Network, Storage & backup, Databases & messaging, Identity & secrets, Monitoring |
+
+## The HTML report
+
+Every run also writes `<name> - AWS Situation Report - <Mon YYYY>.html` (`-f html`; on by default). It's one file that opens straight from disk in any modern browser - no server, no network, nothing to install - and it holds the whole sitrep:
+
+- **Dashboard:** the bottom line; tiles for patch compliance, missing exploited-CVE fixes, overdue patching, instances nothing will patch, unmanaged instances, High findings and scan status, each with the change since the last sitrep; **Fix these 5 first** with the why; patch status, compliance by OS, schedule coverage, findings by category and severity, image age, the compliance trend, top actions, and changes since the last run. Every chart has a "Show data" table, and every tile and card links to the sheet behind it.
+- **Every sheet of the workbook**, in the same sections and tab colours (the side menu is the legend, with each sheet's size): sortable columns, a filter box, paging for big sheets, the per-instance +/- groups on Patch Details and Software Inventory, the same status colours, and the same links (instance IDs to EC2 Instances, Briefing to findings, Previous / Next). Any filtered view downloads as CSV.
+- **Network diagram** (below the dashboard, and in the side menu): one diagram per account and region, drawn from the scan, in a sideways-scrolling frame. VPCs hold a column per availability zone; subnets are coloured **Public** (default route to an internet gateway), **Private via NAT**, **Private via transit / virtual private gateway** or **Isolated** (no default route) from the **route tables**, not the public-IP setting; each subnet lists its instances (with a state dot), load balancers, databases and NAT gateways, and the other services that sit in subnets: Amazon MQ brokers, MSK clusters, EMR clusters, SageMaker notebooks, Redshift clusters, AppStream fleets, Directory Service directories, FSx file systems, Network Firewalls, Transfer Family servers, Client VPN and Resolver endpoints (in each subnet they use), and WorkSpaces as one box per subnet with a count ("WorkSpaces x12"). Internet gateways, VPC endpoints, transit gateways and their attachments, Site-to-Site VPN, Direct Connect and VPC peering are drawn too (NAT gateways, endpoints, transit gateways, VPN and Direct Connect come from the `ops` group, so run the Full scan for a complete picture). Big accounts stay readable: up to 30 VPCs, 12 subnets per zone and 8 resources per subnet are drawn and the rest counted. The same diagram is a **Network Diagram** sheet in the Excel report (one picture per region) and a separate `<name> - Network Diagram.drawio` file that opens in draw.io / diagrams.net (the free desktop app works offline) and uses draw.io's AWS icon set for VPCs, subnets, instances, gateways, load balancers, databases and each service in a subnet (MQ, MSK, EMR, SageMaker, Redshift, WorkSpaces, Directory Service, FSx, Network Firewall, Transfer Family, Client VPN, Route 53 Resolver; AppStream uses the End User Computing category icon, as draw.io has no AppStream tile); both carry the report marking. Needs `ec2:DescribeRouteTables`, `ec2:DescribeInternetGateways`, `ec2:DescribeVpcPeeringConnections` and, for Redshift, `redshift:DescribeClusterSubnetGroups` (in the policy files).
+- **Search every sheet** from the top bar, light and dark themes, and a print layout.
+
+It carries the report's marking as a banner fixed to the top and bottom of the window. It is built for sensitive environments: a Content-Security-Policy forbids loading anything from anywhere, and AWS data (names, tags, descriptions) is only ever shown as text, so a tag containing markup or a spreadsheet formula can't run. The HTML is built from the workbook itself, so the two never disagree.
 
 ## Patch Manager
 
@@ -230,6 +221,76 @@ Columns: critical, security, total missing and failed counts; patches pending re
 
 What must be enabled in AWS: the **SSM agent** registered on each instance (an instance profile with `AmazonSSMManagedInstanceCore`, or Default Host Management Configuration), and **Patch Manager scans** (a Quick Setup patch policy, or a maintenance window or association running `AWS-RunPatchBaseline`). Installed-software lists also need **SSM Inventory** turned on.
 
+## Known-exploited vulnerabilities and patch aging
+
+Missing patches are matched against CISA's **Known Exploited Vulnerabilities** catalog, bundled as a dated file (`cloudsitrep/data/kev.csv`, catalog version shown on the Briefing). A missing patch that fixes a known-exploited CVE goes to the top of Missing Patches, is counted per instance on Patch Compliance (`KnownExploitedMissing`), and raises a High finding first in Operations Checks, noting ransomware use where CISA records it. Refresh the data with `tools/update_kev.py` (it reads a KEV JSON file you download), or point `CLOUDSITREP_KEV_FILE` at your own copy.
+
+Patch Manager doesn't record when a patch went missing, so CloudSitrep keeps its own **history**: each missing patch gets a first-seen date, and `DaysMissing` counts from the first sitrep that saw it (the first run shows 0). A critical, security or known-exploited patch missing for more than 30 days (`CLOUDSITREP_PATCH_SLA_DAYS`) raises an overdue finding. Where patch data couldn't be read on a run (throttled, denied, timed out), first-seen dates are carried forward, so aging never restarts.
+
+If the KEV file can't be read (for example a mistyped `CLOUDSITREP_KEV_FILE`), the run says so as a scan error and the KEV check is marked not checked; it never silently flags nothing.
+
+## Fix-first score
+
+| Signal | Points |
+|---|---|
+| Missing fix for a known-exploited CVE (+5 per extra KEV CVE, up to +15) | 40 |
+| ... and CISA records ransomware use | 10 |
+| Critical or security patch missing | 15 |
+| Critical/security/KEV patch missing longer than the SLA (30 days) | 15 |
+| Other patches missing or failed | 5 |
+| Patch state unknown (no SSM agent, or never scanned) | 10 |
+| Public IP address | 15 |
+| Target of an internet-facing load balancer | 10 |
+| Security group open to the internet on SSH, RDP or WinRM (any other port: 10) | 20 |
+| IMDSv1 allowed | 5 |
+| Other resource past end of support (End of Support register: RDS, Lambda, EKS, MQ, MSK, EMR, ...) | 30 |
+| Other resource ending support within 180 days, or deprecated | 10 |
+| ... and that MQ broker, RDS instance or SageMaker notebook is open to the internet | 15 |
+
+Only running instances with something to patch (or whose patch state is unknown), and non-EC2 resources on the End of Support register, are ranked (the **ResourceType** column says which); exposure on its own is a Security finding.
+
+## From report to action: finding IDs, due dates, fix commands and tickets
+
+Every finding gets a **finding ID** (`CS-` + a hash of account, check, resource and region), so the same problem keeps the same ID from run to run, and a **first-seen** date from the history. Its **due date** is CISA's own `dueDate` for a missing fix to a known-exploited CVE (from the bundled KEV catalog), otherwise first seen + 30 / 90 / 180 days for High / Medium / Low (`CLOUDSITREP_DUE_DAYS="High=15,Medium=60,Low=120"`). Overdue findings say so.
+
+Where a one-line fix exists, the finding carries the **fix command**, and the **Fix Commands** sheet and `... - Fix Commands.txt` batch them per account and region, for example:
+
+```
+aws ssm send-command --document-name AWS-RunPatchBaseline --parameters Operation=Install,RebootOption=RebootIfNeeded --targets Key=InstanceIds,Values=i-0abc,i-0def --region us-gov-west-1
+```
+
+CloudSitrep never runs them, and its role can't: review each command and run it with an operator role.
+
+The **Tickets** folder holds two import files keyed on the finding ID:
+
+- `... - Tickets (ServiceNow).csv`, `ServiceNow - transform script (onBefore).js` and `ServiceNow - how to import.txt`. The CSV's columns are Incident field names (`correlation_id`, `short_description`, `description`, `impact`, `urgency`, `due_date`, `assignment_group`, `caller_id`, `category`, `state`, `close_code`, `close_notes`), so after **Load Data** one click on **Auto Map Matching Fields** maps them. Tick **Coalesce** on `correlation_id` (the finding ID) and paste the script, and every later import updates the same incidents: new findings open one, fixed findings resolve theirs, findings that come back reopen a resolved incident, and on open incidents only the description and due date refresh (the analyst's state, assignment and priority are kept). Priority comes from impact and urgency (High -> 2-High, Medium -> 3-Moderate, Low -> 4-Low with the default matrix). Optional settings: `CLOUDSITREP_SNOW_ASSIGNMENT_GROUP`, `CLOUDSITREP_SNOW_CALLER`, `CLOUDSITREP_SNOW_CATEGORY` and `CLOUDSITREP_SNOW_CLOSE_CODE` (default `Solution provided`).
+- `... - Jira 1 - new issues.csv`, `... - Jira 2 - updates.csv` and `Jira - how to import.txt`. Every issue carries the labels `cloudsitrep` and its finding ID. Before each run, export your CloudSitrep issues from Jira (search `labels = cloudsitrep`, Export > CSV) to `jira-issues.csv` in the output folder (or `--jira-issues FILE`). CloudSitrep then splits the findings: ones that already have an issue go to the **updates** file keyed on **Issue Key** (Jira's admin CSV import - External System Import - updates an existing issue when Issue Key is mapped), keeping the issue's current status and priority, moving fixed findings to Done and reopening ones that came back; only genuinely new findings go to the **new issues** file. Columns are named after Jira fields, so they map to themselves. Settings: `CLOUDSITREP_JIRA_ISSUE_TYPE` (Task), `CLOUDSITREP_JIRA_DONE_STATUS` (Done), `CLOUDSITREP_JIRA_REOPEN_STATUS` (To Do).
+
+Findings resolved since the last sitrep are exported as Resolved. Findings whose data couldn't be read this run are left out, so a throttled or denied region never closes a ticket.
+
+## Other Operations Checks
+
+| Category | Checks |
+|---|---|
+| Lifecycle | OS past or near end of support · Amazon MQ engine version no longer offered · MSK Kafka version DEPRECATED · SageMaker notebook on an AL1 / AL2 platform · EMR release past end of support · Redshift DC1 node type · Lambda runtime deprecated or ending · database engine past standard support (RDS Extended Support charges) · EKS version past or near end of standard support · Beanstalk platform branch deprecated or retired · ElastiCache and OpenSearch versions past or near end of standard support · previous-generation instance types · Auto Scaling group on a launch configuration · WorkSpace operating system past or near end of support |
+| Reliability & backup | RDS backups off · no deletion protection · DynamoDB PITR off · EC2/RDS/EFS/DynamoDB not in AWS Backup · stale recovery points · load balancer with no healthy targets · unhealthy Auto Scaling group · certificates expired or expiring within 45 days · EC2 scheduled events (retirement, reboot) · EC2 status checks failing · unhealthy Beanstalk environment · VPN tunnel down · Direct Connect down · pending RDS maintenance and ElastiCache service updates · OpenSearch software update · KMS key scheduled for deletion · service quota 80%+ used · subnet running out of IP addresses · FSx automatic backups off · Directory Service directory Impaired or Failed · WorkSpace in an error or unhealthy state · Redshift automated snapshots off · Network Firewall without delete protection · Route 53 Resolver endpoint with fewer than 2 IP addresses |
+| Security | Security groups open to the internet (SSH/RDP High) · public RDS, S3, Lambda URLs, OpenSearch, EKS endpoints · plain-HTTP load balancers · IMDSv1 allowed · IAM console users without MFA (admins High) · old or unused access keys · root without MFA or with keys · unencrypted EBS, RDS and S3 · WorkSpace root or user volume not encrypted · Amazon MQ broker publicly accessible · MSK cluster without TLS · SageMaker notebook with direct internet access · Redshift cluster unencrypted or publicly accessible · internet-facing ALB or REST API with no WAF web ACL · no IAM Access Analyzer in a region · active external-access findings · Macie off where S3 buckets exist · open high-severity Macie findings · Security Hub critical or high findings open · Transfer Family server using plaintext FTP or with a public endpoint |
+| Monitoring | CloudWatch alarms in ALARM · alarms with no actions · CloudTrail not logging a region · AWS Config not recording · GuardDuty off or holding high-severity findings · VPC without flow logs · Security Hub not enabled in a region or enabled with no standard · Client VPN endpoint without connection logging · Transfer Family server without logging · Global Accelerator flow logs off |
+| Cost | Unattached EBS volumes · gp2 volumes · snapshots over a year old · unattached Elastic IPs · instances stopped over 30 days · Reserved Instance or Savings Plan ending within 60 days · log group kept forever (1 GB+) · WorkSpace not connected for 60+ days · EMR cluster up 7+ days without auto-termination · SageMaker notebook InService 30+ days |
+| Housekeeping | Amazon MQ auto minor version upgrade off · Secrets without rotation or unread for 90 days · ECR without scan on push · SQS queues without a dead-letter queue · unattached network interfaces · security groups nothing uses |
+
+**Security status services** (group `ops`, one row per region unless noted): **Security Hub** (enabled or not, subscription date, auto-enable controls, standards with their status, and open CRITICAL and HIGH findings: `GetFindings` filtered to this account and region, RecordState ACTIVE, workflow NEW or NOTIFIED, counted 100 per page up to 300 per severity and shown as `300+`; passed controls are INFORMATIONAL, so the counts are real open problems from every integration, not only failed controls), **IAM Access Analyzer** (one row per analyzer with type, status and active finding count by resource type, up to 500 per analyzer; a *No analyzer* row where a region has no active account or organization analyzer), **Macie** (status, finding publishing frequency, classification job count, and not-suppressed findings by severity from `GetFindingStatistics`; not enabled is a row, Macie has no GovCloud endpoint so those regions are skipped), **WAF Web ACLs** (regional ACLs in every region and CloudFront-scope ACLs from us-east-1 in the commercial partition: default action, rule count, managed rule groups, and what each ACL protects from `ListResourcesForWebACL` and, for CloudFront, `ListDistributionsByWebACLId`) and **Network Firewalls** (VPC, subnets, policy name, status, endpoint sync, delete / subnet / policy change protection). A service that is off is shown as such, never as an error. New Operations Checks: *Security Hub not enabled in region* (Medium), *Security Hub enabled with no standards* (Low), *Security Hub critical or high findings open* (High), *No IAM Access Analyzer in region* (Low), *IAM Access Analyzer has active external-access findings* (High), *Macie not enabled where S3 buckets exist* (Low), *Macie high-severity findings open* (High), *Public-facing load balancer or API without a WAF web ACL* (Medium: internet-facing ALBs and non-private REST APIs; HTTP APIs cannot have a web ACL) and *Network Firewall without delete protection* (Low).
+
+**Network and file-transfer services** (group `ops`): **Client VPN endpoints** (`ec2` `DescribeClientVpnEndpoints` and `DescribeClientVpnTargetNetworks`: status, client CIDR, VPC, associated subnets, security groups, split tunnel, transport and port, authentication types, connection logging, server certificate, session timeout), **Route 53 Resolver** endpoints (direction, status, VPC, IP addresses and the subnets they sit in) and forwarding rules (the built-in SYSTEM rules are left out; domain, targets, endpoint, share status and associated VPCs; query logging configurations and DNS Firewall are not collected), **Transfer Family** servers (`ListServers` and `DescribeServer`: protocols, endpoint type, VPC and subnets, identity provider, security policy, logging, certificate, user count from `DescribeServer`, so no `ListUsers` call) and **Global Accelerator** (standard and custom routing accelerators: static IPs, flow logs, listener ports and endpoint regions; a global collector that calls the only API endpoint, us-west-2, and is skipped without an error in GovCloud, where the service is not offered). Client VPN, Resolver and Transfer Family are available in both GovCloud regions. Client VPN and Resolver endpoints are drawn as small boxes in their subnets in the network diagram. New Operations Checks: *Client VPN endpoint without connection logging* (Medium), *Route 53 Resolver endpoint with fewer than 2 IP addresses* (Medium; Route 53 requires two when an endpoint is created), *Transfer Family server using plaintext FTP* (High), *Transfer Family server with a public endpoint* (Low, informational), *Transfer Family server without logging* (Low; neither a logging role nor a structured log group) and *Global Accelerator flow logs disabled* (Low). Transfer Family security policies are not judged by age: AWS publishes no deprecated-policy list.
+
+Lambda runtime, ElastiCache and OpenSearch dates have no AWS API: they're bundled in `cloudsitrep/data/lambda_runtimes.csv` and `engine_support.csv` with the AWS page and check date for each row (override with `CLOUDSITREP_LAMBDA_RUNTIMES_CSV` / `CLOUDSITREP_ENGINE_SUPPORT_CSV`). RDS, Aurora and EKS dates come live from AWS (`DescribeDBMajorEngineVersions`, `DescribeClusterVersions`), Beanstalk from the platform branch lifecycle.
+
+A check only reports on data that was actually read. If a call was denied in a region, that check is marked *Partly checked* and raises no findings from the missing data. Thresholds are constants at the top of `cloudsitrep/opschecks.py` and `cloudsitrep/patching.py`.
+
+## Operating system detection and end of support
+
+Each EC2 instance gets `OS`, `OSVersion`, `OSSupport`, `OSSource` and `SSMAgent` columns. Sources, best first: the SSM agent (the OS actually installed), the launch AMI name (the OS at launch), then the EC2 platform family. End-of-support dates come from `cloudsitrep/data/os_support.csv`, with the vendor page and check date for each row; point `CLOUDSITREP_OS_SUPPORT_CSV` at your own copy to update them.
+
 ## Cost
 
 The **Cost** section (orange-brown tabs, after Patching) answers four questions:
@@ -255,52 +316,17 @@ So that a GovCloud report still shows an order of magnitude, the Cost Dashboard,
 
 **Notes:** Cost Explorer charges $0.01 per API request; a run makes four. With `--fips` in a commercial account, Cost Explorer and the Hub are skipped (they have no FIPS endpoint, and FIPS mode never falls back). If Cost Explorer isn't enabled, or billing data is closed to IAM roles, the run says how to turn it on instead of failing. `-s cost` runs just this section.
 
-## From report to action: finding IDs, due dates, fix commands and tickets
+## What it collects
 
-Every finding gets a **finding ID** (`CS-` + a hash of account, check, resource and region), so the same problem keeps the same ID from run to run, and a **first-seen** date from the history. Its **due date** is CISA's own `dueDate` for a missing fix to a known-exploited CVE (from the bundled KEV catalog), otherwise first seen + 30 / 90 / 180 days for High / Medium / Low (`CLOUDSITREP_DUE_DAYS="High=15,Medium=60,Low=120"`). Overdue findings say so.
-
-Where a one-line fix exists, the finding carries the **fix command**, and the **Fix Commands** sheet and `... - Fix Commands.txt` batch them per account and region, for example:
-
-```
-aws ssm send-command --document-name AWS-RunPatchBaseline --parameters Operation=Install,RebootOption=RebootIfNeeded --targets Key=InstanceIds,Values=i-0abc,i-0def --region us-gov-west-1
-```
-
-CloudSitrep never runs them, and its role can't: review each command and run it with an operator role.
-
-The **Tickets** folder holds two import files keyed on the finding ID:
-
-- `... - Tickets (ServiceNow).csv`, `ServiceNow - transform script (onBefore).js` and `ServiceNow - how to import.txt`. The CSV's columns are Incident field names (`correlation_id`, `short_description`, `description`, `impact`, `urgency`, `due_date`, `assignment_group`, `caller_id`, `category`, `state`, `close_code`, `close_notes`), so after **Load Data** one click on **Auto Map Matching Fields** maps them. Tick **Coalesce** on `correlation_id` (the finding ID) and paste the script, and every later import updates the same incidents: new findings open one, fixed findings resolve theirs, findings that come back reopen a resolved incident, and on open incidents only the description and due date refresh (the analyst's state, assignment and priority are kept). Priority comes from impact and urgency (High -> 2-High, Medium -> 3-Moderate, Low -> 4-Low with the default matrix). Optional settings: `CLOUDSITREP_SNOW_ASSIGNMENT_GROUP`, `CLOUDSITREP_SNOW_CALLER`, `CLOUDSITREP_SNOW_CATEGORY` and `CLOUDSITREP_SNOW_CLOSE_CODE` (default `Solution provided`).
-- `... - Jira 1 - new issues.csv`, `... - Jira 2 - updates.csv` and `Jira - how to import.txt`. Every issue carries the labels `cloudsitrep` and its finding ID. Before each run, export your CloudSitrep issues from Jira (search `labels = cloudsitrep`, Export > CSV) to `jira-issues.csv` in the output folder (or `--jira-issues FILE`). CloudSitrep then splits the findings: ones that already have an issue go to the **updates** file keyed on **Issue Key** (Jira's admin CSV import - External System Import - updates an existing issue when Issue Key is mapped), keeping the issue's current status and priority, moving fixed findings to Done and reopening ones that came back; only genuinely new findings go to the **new issues** file. Columns are named after Jira fields, so they map to themselves. Settings: `CLOUDSITREP_JIRA_ISSUE_TYPE` (Task), `CLOUDSITREP_JIRA_DONE_STATUS` (Done), `CLOUDSITREP_JIRA_REOPEN_STATUS` (To Do).
-
-Findings resolved since the last sitrep are exported as Resolved. Findings whose data couldn't be read this run are left out, so a throttled or denied region never closes a ticket.
-
-## Fix-first score
-
-| Signal | Points |
+| Group | Resource types |
 |---|---|
-| Missing fix for a known-exploited CVE (+5 per extra KEV CVE, up to +15) | 40 |
-| ... and CISA records ransomware use | 10 |
-| Critical or security patch missing | 15 |
-| Critical/security/KEV patch missing longer than the SLA (30 days) | 15 |
-| Other patches missing or failed | 5 |
-| Patch state unknown (no SSM agent, or never scanned) | 10 |
-| Public IP address | 15 |
-| Target of an internet-facing load balancer | 10 |
-| Security group open to the internet on SSH, RDP or WinRM (any other port: 10) | 20 |
-| IMDSv1 allowed | 5 |
-| Other resource past end of support (End of Support register: RDS, Lambda, EKS, MQ, MSK, EMR, ...) | 30 |
-| Other resource ending support within 180 days, or deprecated | 10 |
-| ... and that MQ broker, RDS instance or SageMaker notebook is open to the internet | 15 |
-
-Only running instances with something to patch (or whose patch state is unknown), and non-EC2 resources on the End of Support register, are ranked (the **ResourceType** column says which); exposure on its own is a Security finding.
-
-## Known-exploited vulnerabilities and patch aging
-
-Missing patches are matched against CISA's **Known Exploited Vulnerabilities** catalog, bundled as a dated file (`cloudsitrep/data/kev.csv`, catalog version shown on the Briefing). A missing patch that fixes a known-exploited CVE goes to the top of Missing Patches, is counted per instance on Patch Compliance (`KnownExploitedMissing`), and raises a High finding first in Operations Checks, noting ransomware use where CISA records it. Refresh the data with `tools/update_kev.py` (it reads a KEV JSON file you download), or point `CLOUDSITREP_KEV_FILE` at your own copy.
-
-Patch Manager doesn't record when a patch went missing, so CloudSitrep keeps its own **history**: each missing patch gets a first-seen date, and `DaysMissing` counts from the first sitrep that saw it (the first run shows 0). A critical, security or known-exploited patch missing for more than 30 days (`CLOUDSITREP_PATCH_SLA_DAYS`) raises an overdue finding. Where patch data couldn't be read on a run (throttled, denied, timed out), first-seen dates are carried forward, so aging never restarts.
-
-If the KEV file can't be read (for example a mistyped `CLOUDSITREP_KEV_FILE`), the run says so as a scan error and the KEV check is marked not checked; it never silently flags nothing.
+| `core` | EC2 instances (OS and version, end-of-support status, SSM agent, installed software, IMDSv2), EC2 status checks and scheduled events, EBS volumes and snapshots, VPCs, subnets, route tables, internet gateways, VPC peering connections, security group rules, load balancers (listeners, TLS policy, target health), RDS instances and clusters, RDS/Aurora engine support dates, S3 buckets |
+| `ssm` | Systems Manager nodes: the **SSM Managed** and **SSM Not Managed** sheets (with likely cause and fix for each unmanaged instance) |
+| `patching` | Patch compliance per instance, patch details, patch baselines, patch schedules (maintenance windows and associations), patch run results, maintenance window runs, Amazon Inspector coverage and findings, Inspector open-port (network reachability) findings, image age, EC2 Image Builder pipelines (enabled, schedule, last successful build) |
+| `ops` | NAT gateways, VPC endpoints, Transit Gateways, Site-to-Site VPN, Direct Connect, Elastic IPs, network interfaces, Auto Scaling groups, ECS, ECR, DynamoDB, ElastiCache, EFS, FSx (Windows, ONTAP, OpenZFS, Lustre: capacity, throughput, backup retention), WorkSpaces (state, OS, bundle, running mode, encryption, last user connection), AppStream 2.0 fleets and image builders (platform and image age), Directory Service (Microsoft AD, AD Connector, Simple AD: stage, VPC, domain controllers), Amazon MQ brokers (engine version and whether AWS still offers it), MSK clusters (Kafka version and its ACTIVE / DEPRECATED status), EMR clusters (release, auto-termination), SageMaker notebook instances (platform identifier), Redshift clusters (encryption, public access, snapshots), SQS, SNS, Secrets Manager (names and rotation only, never values), KMS keys (customer-managed), CloudFront, API Gateway, AWS Backup plans and protected resources, CloudWatch alarms and log groups, pending maintenance (RDS, ElastiCache), service quotas with usage, CloudTrail / Config / GuardDuty / Inspector status per region, Security Hub (enabled, standards, open critical and high findings), IAM Access Analyzer (analyzers and active findings), Macie (status and open findings by severity), AWS WAF web ACLs (what each protects), Network Firewall (VPC, subnets, policy, protection), Client VPN endpoints (subnets, authentication, connection logging), Route 53 Resolver endpoints and forwarding rules, Transfer Family servers (protocols, endpoint type, security policy, logging), Global Accelerator (commercial partition: static IPs, flow logs, listeners, endpoint regions) |
+| `iam` | Users (MFA, console access, key age and last use, admin flag), roles, customer-managed policies, account settings |
+| `stack` | Elastic Beanstalk environments (health, platform lifecycle, managed updates), OpenSearch (including service software updates), EKS and Kubernetes version support dates, Lambda, Route 53, ACM certificates |
+| `cost` | Spend by service, AWS forecast, Cost Optimization Hub, Compute Optimizer, Reserved Instances (EC2, RDS) and Savings Plans |
 
 ## History and changes since the last sitrep
 
@@ -328,41 +354,6 @@ Whether a report is CUI is the information owner's decision, based on what it co
 
 The marking appears as a banner at the top of the Briefing, Summary, Operations Checks, Patch Dashboard, Changes and Scan Errors sheets, in the print header and footer of every sheet, in the file properties, as `marking` in the JSON, and as a `_<MARKING> - READ FIRST.txt` file in the CSV folder.
 
-## Other Operations Checks
-
-| Category | Checks |
-|---|---|
-| Lifecycle | OS past or near end of support · Amazon MQ engine version no longer offered · MSK Kafka version DEPRECATED · SageMaker notebook on an AL1 / AL2 platform · EMR release past end of support · Redshift DC1 node type · Lambda runtime deprecated or ending · database engine past standard support (RDS Extended Support charges) · EKS version past or near end of standard support · Beanstalk platform branch deprecated or retired · ElastiCache and OpenSearch versions past or near end of standard support · previous-generation instance types · Auto Scaling group on a launch configuration · WorkSpace operating system past or near end of support |
-| Reliability & backup | RDS backups off · no deletion protection · DynamoDB PITR off · EC2/RDS/EFS/DynamoDB not in AWS Backup · stale recovery points · load balancer with no healthy targets · unhealthy Auto Scaling group · certificates expired or expiring within 45 days · EC2 scheduled events (retirement, reboot) · EC2 status checks failing · unhealthy Beanstalk environment · VPN tunnel down · Direct Connect down · pending RDS maintenance and ElastiCache service updates · OpenSearch software update · KMS key scheduled for deletion · service quota 80%+ used · subnet running out of IP addresses · FSx automatic backups off · Directory Service directory Impaired or Failed · WorkSpace in an error or unhealthy state · Redshift automated snapshots off · Network Firewall without delete protection · Route 53 Resolver endpoint with fewer than 2 IP addresses |
-| Security | Security groups open to the internet (SSH/RDP High) · public RDS, S3, Lambda URLs, OpenSearch, EKS endpoints · plain-HTTP load balancers · IMDSv1 allowed · IAM console users without MFA (admins High) · old or unused access keys · root without MFA or with keys · unencrypted EBS, RDS and S3 · WorkSpace root or user volume not encrypted · Amazon MQ broker publicly accessible · MSK cluster without TLS · SageMaker notebook with direct internet access · Redshift cluster unencrypted or publicly accessible · internet-facing ALB or REST API with no WAF web ACL · no IAM Access Analyzer in a region · active external-access findings · Macie off where S3 buckets exist · open high-severity Macie findings · Security Hub critical or high findings open · Transfer Family server using plaintext FTP or with a public endpoint |
-| Monitoring | CloudWatch alarms in ALARM · alarms with no actions · CloudTrail not logging a region · AWS Config not recording · GuardDuty off or holding high-severity findings · VPC without flow logs · Security Hub not enabled in a region or enabled with no standard · Client VPN endpoint without connection logging · Transfer Family server without logging · Global Accelerator flow logs off |
-| Cost | Unattached EBS volumes · gp2 volumes · snapshots over a year old · unattached Elastic IPs · instances stopped over 30 days · Reserved Instance or Savings Plan ending within 60 days · log group kept forever (1 GB+) · WorkSpace not connected for 60+ days · EMR cluster up 7+ days without auto-termination · SageMaker notebook InService 30+ days |
-| Housekeeping | Amazon MQ auto minor version upgrade off · Secrets without rotation or unread for 90 days · ECR without scan on push · SQS queues without a dead-letter queue · unattached network interfaces · security groups nothing uses |
-
-**Security status services** (group `ops`, one row per region unless noted): **Security Hub** (enabled or not, subscription date, auto-enable controls, standards with their status, and open CRITICAL and HIGH findings: `GetFindings` filtered to this account and region, RecordState ACTIVE, workflow NEW or NOTIFIED, counted 100 per page up to 300 per severity and shown as `300+`; passed controls are INFORMATIONAL, so the counts are real open problems from every integration, not only failed controls), **IAM Access Analyzer** (one row per analyzer with type, status and active finding count by resource type, up to 500 per analyzer; a *No analyzer* row where a region has no active account or organization analyzer), **Macie** (status, finding publishing frequency, classification job count, and not-suppressed findings by severity from `GetFindingStatistics`; not enabled is a row, Macie has no GovCloud endpoint so those regions are skipped), **WAF Web ACLs** (regional ACLs in every region and CloudFront-scope ACLs from us-east-1 in the commercial partition: default action, rule count, managed rule groups, and what each ACL protects from `ListResourcesForWebACL` and, for CloudFront, `ListDistributionsByWebACLId`) and **Network Firewalls** (VPC, subnets, policy name, status, endpoint sync, delete / subnet / policy change protection). A service that is off is shown as such, never as an error. New Operations Checks: *Security Hub not enabled in region* (Medium), *Security Hub enabled with no standards* (Low), *Security Hub critical or high findings open* (High), *No IAM Access Analyzer in region* (Low), *IAM Access Analyzer has active external-access findings* (High), *Macie not enabled where S3 buckets exist* (Low), *Macie high-severity findings open* (High), *Public-facing load balancer or API without a WAF web ACL* (Medium: internet-facing ALBs and non-private REST APIs; HTTP APIs cannot have a web ACL) and *Network Firewall without delete protection* (Low).
-
-**Network and file-transfer services** (group `ops`): **Client VPN endpoints** (`ec2` `DescribeClientVpnEndpoints` and `DescribeClientVpnTargetNetworks`: status, client CIDR, VPC, associated subnets, security groups, split tunnel, transport and port, authentication types, connection logging, server certificate, session timeout), **Route 53 Resolver** endpoints (direction, status, VPC, IP addresses and the subnets they sit in) and forwarding rules (the built-in SYSTEM rules are left out; domain, targets, endpoint, share status and associated VPCs; query logging configurations and DNS Firewall are not collected), **Transfer Family** servers (`ListServers` and `DescribeServer`: protocols, endpoint type, VPC and subnets, identity provider, security policy, logging, certificate, user count from `DescribeServer`, so no `ListUsers` call) and **Global Accelerator** (standard and custom routing accelerators: static IPs, flow logs, listener ports and endpoint regions; a global collector that calls the only API endpoint, us-west-2, and is skipped without an error in GovCloud, where the service is not offered). Client VPN, Resolver and Transfer Family are available in both GovCloud regions. Client VPN and Resolver endpoints are drawn as small boxes in their subnets in the network diagram. New Operations Checks: *Client VPN endpoint without connection logging* (Medium), *Route 53 Resolver endpoint with fewer than 2 IP addresses* (Medium; Route 53 requires two when an endpoint is created), *Transfer Family server using plaintext FTP* (High), *Transfer Family server with a public endpoint* (Low, informational), *Transfer Family server without logging* (Low; neither a logging role nor a structured log group) and *Global Accelerator flow logs disabled* (Low). Transfer Family security policies are not judged by age: AWS publishes no deprecated-policy list.
-
-Lambda runtime, ElastiCache and OpenSearch dates have no AWS API: they're bundled in `cloudsitrep/data/lambda_runtimes.csv` and `engine_support.csv` with the AWS page and check date for each row (override with `CLOUDSITREP_LAMBDA_RUNTIMES_CSV` / `CLOUDSITREP_ENGINE_SUPPORT_CSV`). RDS, Aurora and EKS dates come live from AWS (`DescribeDBMajorEngineVersions`, `DescribeClusterVersions`), Beanstalk from the platform branch lifecycle.
-
-A check only reports on data that was actually read. If a call was denied in a region, that check is marked *Partly checked* and raises no findings from the missing data. Thresholds are constants at the top of `cloudsitrep/opschecks.py` and `cloudsitrep/patching.py`.
-
-## What it collects
-
-| Group | Resource types |
-|---|---|
-| `core` | EC2 instances (OS and version, end-of-support status, SSM agent, installed software, IMDSv2), EC2 status checks and scheduled events, EBS volumes and snapshots, VPCs, subnets, route tables, internet gateways, VPC peering connections, security group rules, load balancers (listeners, TLS policy, target health), RDS instances and clusters, RDS/Aurora engine support dates, S3 buckets |
-| `ssm` | Systems Manager nodes: the **SSM Managed** and **SSM Not Managed** sheets (with likely cause and fix for each unmanaged instance) |
-| `patching` | Patch compliance per instance, patch details, patch baselines, patch schedules (maintenance windows and associations), patch run results, maintenance window runs, Amazon Inspector coverage and findings, Inspector open-port (network reachability) findings, image age, EC2 Image Builder pipelines (enabled, schedule, last successful build) |
-| `ops` | NAT gateways, VPC endpoints, Transit Gateways, Site-to-Site VPN, Direct Connect, Elastic IPs, network interfaces, Auto Scaling groups, ECS, ECR, DynamoDB, ElastiCache, EFS, FSx (Windows, ONTAP, OpenZFS, Lustre: capacity, throughput, backup retention), WorkSpaces (state, OS, bundle, running mode, encryption, last user connection), AppStream 2.0 fleets and image builders (platform and image age), Directory Service (Microsoft AD, AD Connector, Simple AD: stage, VPC, domain controllers), Amazon MQ brokers (engine version and whether AWS still offers it), MSK clusters (Kafka version and its ACTIVE / DEPRECATED status), EMR clusters (release, auto-termination), SageMaker notebook instances (platform identifier), Redshift clusters (encryption, public access, snapshots), SQS, SNS, Secrets Manager (names and rotation only, never values), KMS keys (customer-managed), CloudFront, API Gateway, AWS Backup plans and protected resources, CloudWatch alarms and log groups, pending maintenance (RDS, ElastiCache), service quotas with usage, CloudTrail / Config / GuardDuty / Inspector status per region, Security Hub (enabled, standards, open critical and high findings), IAM Access Analyzer (analyzers and active findings), Macie (status and open findings by severity), AWS WAF web ACLs (what each protects), Network Firewall (VPC, subnets, policy, protection), Client VPN endpoints (subnets, authentication, connection logging), Route 53 Resolver endpoints and forwarding rules, Transfer Family servers (protocols, endpoint type, security policy, logging), Global Accelerator (commercial partition: static IPs, flow logs, listeners, endpoint regions) |
-| `iam` | Users (MFA, console access, key age and last use, admin flag), roles, customer-managed policies, account settings |
-| `stack` | Elastic Beanstalk environments (health, platform lifecycle, managed updates), OpenSearch (including service software updates), EKS and Kubernetes version support dates, Lambda, Route 53, ACM certificates |
-| `cost` | Spend by service, AWS forecast, Cost Optimization Hub, Compute Optimizer, Reserved Instances (EC2, RDS) and Savings Plans |
-
-## Operating system detection and end of support
-
-Each EC2 instance gets `OS`, `OSVersion`, `OSSupport`, `OSSource` and `SSMAgent` columns. Sources, best first: the SSM agent (the OS actually installed), the launch AMI name (the OS at launch), then the EC2 platform family. End-of-support dates come from `cloudsitrep/data/os_support.csv`, with the vendor page and check date for each row; point `CLOUDSITREP_OS_SUPPORT_CSV` at your own copy to update them.
-
 ## Commercial, GovCloud and other partitions
 
 - The same bundle, collectors and checks run everywhere. The partition comes from the caller ARN (`arn:aws:`, `arn:aws-us-gov:`, `arn:aws-iso:` ...), so GovCloud keys work even if your default region is a commercial one. Partitions without a built-in home region use the first region botocore knows for them.
@@ -372,6 +363,40 @@ Each EC2 instance gets `OS`, `OSVersion`, `OSSupport`, `OSSource` and `SSMAgent`
 ## Permissions
 
 Everything is read-only. Attach `ReadOnlyAccess`, or use the least-privilege policy in `policies/cloudsitrep-readonly.json` (regenerate it with `cloudsitrep policy`; `--hub` and `--member-role-template` print the multi-account pieces). It never grants secret values: there's no `GetSecretValue`, `GetParameter` or `Decrypt`, and `apigateway:GET` is limited to the API list resources. If a call is denied, the scan carries on, records it in the Scan Errors workbook and reports itself as Partial.
+
+## No internet: VPC endpoints only
+
+CloudSitrep calls nothing but the AWS APIs, so it runs on a network with no internet when the VPC has
+interface endpoints (private DNS on) for the services it reads. `cloudsitrep preflight` (or `./run.sh preflight`,
+`run.cmd preflight`) tests every endpoint the chosen regions and services need and lists the VPC endpoints to
+create, such as `com.amazonaws.us-east-1.ssm`. During a scan, each AWS host gets one quick connection test (a busy DNS resolver is retried, never
+taken for "no route"; `CLOUDSITREP_PROBE=off` skips the test); a host with no route fails at once instead of
+retrying for minutes, a region with no route at all is listed
+separately (like a region denied by an SCP), and a single unreachable service is reported with the endpoint
+to create. Custom endpoint URLs (`AWS_ENDPOINT_URL_<SERVICE>`, `endpoint_url` in `~/.aws/config`) and
+`HTTPS_PROXY` are honored. Details: [docs/PORTABLE.md](docs/PORTABLE.md).
+
+## Export just what you need (drill-down)
+
+`cloudsitrep export` (or menu choice **6. Export / drill-down**) writes only the sheets you pick (the menu lists every sheet in one numbered list: with saved data each shows its row count or "(not in last scan)", and picking one that scan lacks offers to scan just those; type `b` at any menu question to go back one step), filtered, as a small Excel workbook (one sheet per choice, with the report's marking, a title of "<friendly name> - <sheet>" and the account number above the columns; sheets with an OS column carry an `OSEndOfLife` date) or CSV files. No Briefing, history, tickets or zip.
+
+```bash
+cloudsitrep export -s ec2_instances --where State=stopped           # stopped EC2 instances, nothing else
+cloudsitrep export -s ec2_instances,rds_instances --state stopped   # same, on every sheet that has a run state
+cloudsitrep export -s ec2_instances,ebs_volumes --where ec2_instances.State=stopped --where ebs_volumes.State=available
+cloudsitrep export -s operations_checks --where Severity=High --columns Severity,Check,Resource,Due
+cloudsitrep export -s ec2_instances --where "LaunchTime<2025-01-01"   # launched before 2025
+cloudsitrep export -s missing_patches --where "DaysMissing>30"      # missing more than 30 days
+cloudsitrep export -s rds_instances --scan -r us                    # scan just RDS now, then export
+cloudsitrep export --list                                           # every sheet (incl. os_summary, software_summary, fix_commands), with row counts from the last scan
+```
+
+- **Where the data comes from:** every scan saves its sheets for this (`<output>/.cloudsitrep-data`, owner-only, the newest 10 kept; `CLOUDSITREP_SNAPSHOTS=N`, or `off`). Export uses the newest saved scan that has the sheets, or `--from FILE`. `--scan` instead scans only what those sheets need (EC2 Instances needs one API area; Operations Checks needs everything) and saves that too, so you can export it again with another filter.
+- **Sheets:** any resource type (`-s` takes keys, group names or titles: `ec2_instances`, `stack`, `"EBS Volumes"`) and the report sheets built from several: `fix_first`, `operations_checks`, `patch_compliance`, `missing_patches`, `patch_coverage`, `ssm_managed_nodes`, `ssm_not_managed`, `end_of_support`, `savings_recommendations`, `delete_candidates`.
+- **Filters:** `--where COLUMN=VALUE[,VALUE]` (any of the values), `COLUMN!=VALUE` (leave out), `COLUMN~TEXT` (contains), `SHEET.COLUMN=VALUE` for one sheet only. Repeat `--where` to combine them. Matching ignores case. **Dates and numbers:** `<`, `>`, `<=`, `>=` with an ISO date (`LaunchTime<2025-01-01`: before that day, UTC), a number of days with a `d` (`LaunchTime>30d`: more than 30 days ago; `LaunchTime<30d`: within the last 30 days) or a plain number for number columns (`DaysMissing>30`). Rows with an empty or unreadable date are left out. Quote these in a shell (`<` and `>` are redirects). The menu takes the same filters at its column prompt. A column no chosen sheet has is an error, so a typo never exports everything.
+- **Running or stopped:** `--state running|stopped` keeps only those rows on every chosen sheet that has a run state: EC2 Instances, EC2 Health and Events, RDS DB Instances, RDS / Aurora Clusters (`Status`; `available` counts as running), and the patching/SSM sheets that carry the instance state (SSM Managed, SSM Not Managed, Patch Compliance, Patch Coverage). Running = running, pending, starting, available, rebooting; stopped = stopped, stopping; other states (terminated, shutting-down) show only under All. It is an error if no chosen sheet has one.
+- **The menu** lists the sheets with their row counts, then for each sheet that has a run state asks first `1. All / 2. Running only / 3. Stopped only` (with counts; `--where` in the printed command line). Then it offers the columns with a short list of values (State, Region, Severity, Engine...) with each value's count, so you pick `stopped (3)` rather than type it. It shows the same export as a command line.
+- Exports go to `<output>/exports/<name> - Export - <sheet> - <filter> - <date time>.xlsx`, owner-only.
 
 ## Releases, signatures and DoD approval
 
@@ -409,3 +434,7 @@ pytest
 The tests run against [moto](https://github.com/getmoto/moto) and botocore stubs, so no AWS account is needed.
 
 > Reports contain account data. `.gitignore` excludes `output/` and report files, so don't commit them.
+
+## Name
+
+CloudSitrep was called CloudCensus before 0.6.0. The `cloudcensus` command and `CLOUDCENSUS_*` settings still work for now; `sitrep` is a short alias for `cloudsitrep`.
