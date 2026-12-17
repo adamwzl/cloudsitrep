@@ -127,7 +127,7 @@ def _stub(tmp_path, account=ACCT):
     d = tmp_path / "bin"
     d.mkdir(exist_ok=True)
     stub = d / "aws"
-    stub.write_text(
+    stub.write_bytes((
         '#!/usr/bin/env bash\n'
         'echo "$*" >> "$STUB_LOG"\n'
         'if [ "$1 $2" = "sts get-caller-identity" ]; then\n'
@@ -135,7 +135,7 @@ def _stub(tmp_path, account=ACCT):
         '  exit 0\n'
         'fi\n'
         'case "$*" in *FAILME*) echo "boom" >&2; exit 1;; esac\n'
-        'exit 0\n', encoding="utf-8", newline="\n")
+        'exit 0\n').encode("utf-8"))
     stub.chmod(0o755)
     return d
 
@@ -257,7 +257,7 @@ def test_settings_filled_in_and_partition_derived(tmp_path):
     p = _write(tmp_path, rows)
     text = p.read_text(encoding="utf-8").replace('FLOW_LOG_BUCKET=""', 'FLOW_LOG_BUCKET="my-logs"').replace(
         'SSM_INSTANCE_PROFILE=""', 'SSM_INSTANCE_PROFILE="ssm-prof"')
-    p.write_text(text, encoding="utf-8", newline="\n")
+    p.write_bytes(text.encode("utf-8"))
     bin_dir = _stub(tmp_path, account=ACCT)
     r = _sh(tmp_path, p, ["--apply", "--log", "run.log"], answers="a\n", bin_dir=bin_dir,
             extra_env={"STUB_LOG": "calls.log"})
