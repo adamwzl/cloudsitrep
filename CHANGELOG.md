@@ -6,6 +6,8 @@ Builds delivered between 0.1.0 and 0.2.0 still reported version 0.1.0; they are 
 
 ## [Unreleased]
 
+## [0.24.0] - 2026-12-17
+
 ### Changed
 
 - **Clearer interactive menu.** Every screen has a title, one line on what it does and an example, and long text wraps to the terminal with options lined up under themselves. The start screen names its options *Full report* and *Patching report* (not "sitrep"), with an example each. Service groups show their key and a short description (and the scan summary names them: *Core infrastructure, Patch Manager*), output formats say what each is, and the friendly name, FIPS, region and network-check questions explain themselves.
