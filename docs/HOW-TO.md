@@ -101,6 +101,21 @@ cloudsitrep            # opens the menu
 
 `python -m cloudsitrep ...` works without installing. Everywhere below, `./run.sh <command>` and `cloudsitrep <command>` are the same.
 
+### Check which version you have
+
+Where you check depends on how you got CloudSitrep:
+
+| You have | Run | Prints |
+|---|---|---|
+| The release zip, or `~/cloudsitrep` built by `./tools/from-git.sh` | `./run.sh --version` | `cloudsitrep 0.22.0` |
+| A pip install (Option C) | `cloudsitrep --version` | `cloudsitrep 0.22.0` |
+| The git checkout, after `git pull` | `python3 -c "import cloudsitrep; print(cloudsitrep.__version__)"` | `0.22.0` |
+| The git checkout, against release tags | `git describe --tags` | `v0.22.0`, or `v0.22.0-2-gabc1234` when you are 2 commits past it. If it names an older release, run `git fetch --tags` first |
+
+`./run.sh` works only in a built bundle (the release zip, or `~/cloudsitrep` after `./tools/from-git.sh`). In the source checkout itself it stops with `integrity: SHA256SUMS manifest is missing - refusing to run`: the checkout has no integrity manifest and no bundled packages, so the launcher won't start there. That is expected; run it from `~/cloudsitrep` instead.
+
+After `git pull`, run `./tools/from-git.sh` again so `~/cloudsitrep` gets the new code, then `./run.sh --version` there.
+
 ## 3. Set up access (IAM)
 
 CloudSitrep uses whatever credentials the AWS SDK finds: CloudShell, `aws configure`, `aws sso login`, an instance role, environment variables, or `-p <profile>`.
@@ -343,7 +358,7 @@ To fix it:
 
 If you use AWS's managed `ReadOnlyAccess`, you may still see this line for a few services it doesn't cover; add those actions from the table to a small extra policy. Denials that come from an organization policy (SCP), a VPC endpoint policy or an explicit deny are not counted as missing permissions, because a role update can't fix them.
 
-After any upgrade, check `./run.sh --version` matches the release you expect.
+After any upgrade, check `./run.sh --version` matches the release you expect (see [Check which version you have](#check-which-version-you-have)).
 
 ## 10. Long scans and CloudShell timeouts
 
@@ -392,6 +407,7 @@ Open the Scan Errors workbook. Each row has a service, region, error code and me
 | `NoNetworkRoute` in Scan Errors | The message gives the reason and the VPC endpoint to create. With internet access, rerun with `CLOUDSITREP_PROBE=off` |
 | Region listed as denied by SCP | An organization policy blocks the region. It's shown separately and doesn't make the run Partial |
 | Account can't be assumed (multi-account) | The member role is missing, has a different name (`--role-name`), or doesn't trust the hub account. The other accounts are still scanned |
+| `integrity: SHA256SUMS manifest is missing`, exit code 5 | You ran `./run.sh` in the git source checkout. Build the bundle with `./tools/from-git.sh` and run it from `~/cloudsitrep`. See [Check which version you have](#check-which-version-you-have) |
 | `integrity: CHECK FAILED`, exit code 5 | A bundle file changed. Unzip or rebuild it fresh, and extract it as-is (no line-ending conversion) |
 | Throttling errors | Lower parallel calls with `-w 4`, or scan fewer groups with `-s` |
 | Cost sheet empty | Turn on Cost Explorer and give the role billing access; in GovCloud only right-sizing is shown |

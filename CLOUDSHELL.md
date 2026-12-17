@@ -29,6 +29,16 @@ again. It replaces the previous build in `~/cloudsitrep` (and refuses to touch a
 reports and resume data stay in `~/cloudsitrep-output`. For production runs, prefer the signed release
 zip (`curl -fsSLO https://github.com/adamwzl/cloudsitrep/releases/latest/download/cloudsitrep-portable.zip`).
 
+**Check the version.** After `git pull` and `./tools/from-git.sh`:
+
+```
+cd ~/cloudsitrep && ./run.sh --version                                  # the bundle you run: cloudsitrep 0.22.0
+cd ~/cloudsitrep-src && git fetch --tags && git describe --tags        # the checkout: v0.22.0 (or v0.22.0-2-g... if past it)
+python3 -c "import cloudsitrep; print(cloudsitrep.__version__)"          # in ~/cloudsitrep-src, without building
+```
+
+`./run.sh` works only in a built bundle (the release zip, or `~/cloudsitrep` after `./tools/from-git.sh`). In the source checkout itself it stops with `integrity: SHA256SUMS manifest is missing - refusing to run`: the checkout has no integrity manifest and no bundled packages, so the launcher won't start there. That is expected; run it from `~/cloudsitrep` instead.
+
 ## 2. Run
 
 ```bash
