@@ -46,6 +46,7 @@ ICONS = {
     "dx": ("direct_connect", "#8C4FFF", False), "nat": ("nat_gateway", "#8C4FFF", False),
     "lb": ("elastic_load_balancing", "#8C4FFF", False), "rds": ("rds", "#C925D1", False),
     "instance": ("ec2", "#ED7100", False), "endpoint": ("endpoints", "#8C4FFF", True),
+    "service": ("endpoints", "#1A9C8A", True),
 }
 ICON_PAD = 4          # px around an icon inside its row
 

@@ -212,6 +212,11 @@ def sitrep_summary(res: ScanResult, ops) -> dict:
         c = cost_summary(res)
         out.update({"cost_last_month": c["last_month"], "cost_forecast_next": c["forecast_next_month"],
                     "cost_savings": c["savings"], "cost_next_if_done": c["next_if_done"]})
+        if res.partition != "aws":
+            from .cost import govcloud_estimate
+            g = govcloud_estimate(res)
+            if g:
+                out["cost_gov_estimate"] = g["total"]
     return out
 
 
@@ -224,6 +229,7 @@ BRIEFING_ROWS = (
     ("not_managed", "Instances not managed by SSM"),
     ("eos_past", "Resources past end of support"), ("eos_soon", "Resources whose support ends within 180 days"),
     ("cost_last_month", "AWS cost last month"), ("cost_forecast_next", "AWS forecast for next month"),
+    ("cost_gov_estimate", "Estimated monthly run rate, EC2 + EBS (on-demand list price; not the bill)"),
     ("cost_savings", "Savings found (per month)"), ("cost_next_if_done", "Next month if every recommendation is done"),
     ("high", "High findings"), ("medium", "Medium findings"), ("low", "Low findings"))
 

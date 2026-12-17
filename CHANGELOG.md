@@ -6,6 +6,16 @@ Builds delivered between 0.1.0 and 0.2.0 still reported version 0.1.0; they are 
 
 ## [Unreleased]
 
+### Added
+
+- **Date and number filters for exports**: `--where` takes `<`, `>`, `<=` and `>=` with an ISO date (`LaunchTime<2025-01-01`), a number of days (`LaunchTime>30d` = more than 30 days ago, `LaunchTime<30d` = within the last 30 days) or a plain number (`DaysMissing>30`). Rows with an empty or unreadable date are left out; filter wording in file names and titles reads "LaunchTime before 2025-01-01". The export menu takes the same filters at its column prompt.
+- **More services on the network diagram**: Amazon MQ brokers, MSK clusters, EMR clusters, SageMaker notebooks, AppStream fleets, Directory Service directories, FSx file systems, Network Firewalls and Transfer Family servers are drawn as small boxes in their subnets (a multi-subnet service in each of them), and WorkSpaces as one box per subnet with a count. Same in the HTML report, the Excel picture and the .drawio file, with a legend entry "Other AWS service in a subnet". Redshift is not drawn (only its subnet group name is collected).
+- **GovCloud estimated run rate**: where Cost Explorer isn't offered, the Cost Dashboard, the HTML dashboard and the Briefing show an estimated monthly on-demand run rate of the running EC2 instances and EBS volumes, from AWS's public Price List for us-gov-west-1 and us-gov-east-1 (bundled `govcloud_prices.json`, as of 2026-12-16; rebuilt with `tools/govcloud_prices.py`). It states how many instances were priced, lists the types it couldn't price, and is labelled as an estimate (no RDS or other services, no Reserved Instances, Savings Plans or discounts); the bill is in the associated commercial account. Commercial reports are unchanged.
+
+### Changed
+
+- The GovCloud Cost Dashboard note now says "run a cost scan in the commercial billing account" instead of naming the command, so the workbook stays unbranded.
+
 ## [0.19.0] - 2026-12-16
 
 ### Added

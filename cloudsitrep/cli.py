@@ -129,7 +129,10 @@ def build_parser() -> argparse.ArgumentParser:
                          "--list shows them")
     ex.add_argument("--where", action="append", default=[], metavar="COLUMN=VALUE",
                     help="keep rows where COLUMN is VALUE (comma = any of). Also COLUMN!=VALUE, COLUMN~TEXT "
-                         "(contains) and SHEET.COLUMN=VALUE for one sheet only. Repeat to combine (AND)")
+                         "(contains) and SHEET.COLUMN=VALUE for one sheet only. Repeat to combine (AND). "
+                         "Dates and numbers: COLUMN<2025-01-01 (before; > is after), COLUMN>30d (more than 30 "
+                         "days ago), COLUMN<30d (within the last 30 days), COLUMN>30 (a number column); also "
+                         "<= and >=. Rows with no usable date are left out. Quote it in a shell: 'LaunchTime>30d'")
     ex.add_argument("--state", choices=["running", "stopped"], default=None,
                     help="only running or only stopped rows, on every chosen sheet that has a run state "
                          "(EC2 instances, RDS instances and clusters, ...)")

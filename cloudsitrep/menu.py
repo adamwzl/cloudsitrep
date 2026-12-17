@@ -573,10 +573,28 @@ def _filter_loop(view: str, rows: list[dict], filters: list, current: list[dict]
             shown = ", ".join(f"{v} ({n})" for v, n in vals[:4]) + (f", +{len(vals) - 4} more" if len(vals) > 4 else "")
             print(f"  {i:>2}. {col:<20} {shown}")
         print("   Enter = " + ("done" if filters else "keep every row") + "   b = back")
+        print("   Dates: type e.g. LaunchTime<2025-01-01 (before), LaunchTime>30d (more than 30 days ago), "
+              "DaysMissing>30")
         asked = True
         raw = _ask("Column number or name", "")
         if not raw:
             break
+        if any(ch in raw for ch in "<>"):
+            try:
+                f = ex.parse_where(raw)
+                f = ex.Filter(view, f.column, f.op, f.values)
+                if ex._match_col(rows, f.column) is None:
+                    raise ex.ExportError(f"no column {f.column!r} on this sheet")
+            except ex.ExportError as exc:
+                print(f"  {exc}")
+                continue
+            filters.append(f)
+            current = ex.apply_filters(current, [f])
+            print(f"  -> {len(current):,} of {len(rows):,} rows")
+            if not current:
+                print("  Nothing left: the sheet will say no rows match.")
+                break
+            continue
         pick = next((c for c in cands if c[0].lower() == raw.lower()), None)
         if pick is None and raw.isdigit() and 1 <= int(raw) <= len(cands):
             pick = cands[int(raw) - 1]

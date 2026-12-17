@@ -26,11 +26,17 @@ def write_cost_dashboard(sh, res: ScanResult, Font, head_font, head_fill, link_f
             "Hub and Compute Optimizer, plus this report's own estimates for what the scan found.")
     if res.partition != "aws":
         note = ("GovCloud: Cost Explorer and Cost Optimization Hub aren't offered here - costs are billed to the "
-                "associated commercial account (run the scan with -s cost there). Savings below come from Compute "
+                "associated commercial account (run a cost scan in the commercial billing account). Savings below come from Compute "
                 "Optimizer and this report's own estimates.")
     sh.append((note,))
     sh.cell(row=sh.max_row, column=1).font = Font(italic=True, color="666666")
     sh.append(())
+    from .cost import govcloud_estimate, govcloud_estimate_text
+    gov = govcloud_estimate(res)
+    if gov:
+        sh.append((govcloud_estimate_text(gov),))
+        sh.cell(row=sh.max_row, column=1).font = Font(bold=True, color="9C5700")
+        sh.append(())
 
     def header(*cols):
         sh.append(cols)

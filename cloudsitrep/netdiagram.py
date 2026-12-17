@@ -52,6 +52,7 @@ PALETTE = {
     "rds": ("#e4ecfb", "#3b48cc", "#16191f"),
     "instance": ("#ffffff", "#9aa5b1", "#16191f"),
     "endpoint": ("#fde8f2", "#e7157b", "#16191f"),
+    "service": ("#e6f5f2", "#1a9c8a", "#16191f"),
     "peering": ("#fde8f2", "#e7157b", "#16191f"),
     "more": ("#ffffff", "#c8ced6", "#5f6b7a"),
 }
@@ -77,6 +78,7 @@ LEGEND_TEXT = {
     "subnet_isolated": "Isolated subnet (no default route)", "igw": "Internet gateway", "vgw": "Virtual private gateway",
     "tgw": "Transit gateway", "dx": "Direct Connect", "nat": "NAT gateway", "lb": "Load balancer",
     "rds": "RDS database", "instance": "EC2 instance", "endpoint": "VPC, Client VPN and Resolver endpoints",
+    "service": "Other AWS service in a subnet",
     "igw_link": "Internet", "tgw_link": "Transit gateway attachment", "vpn_link": "Site-to-Site VPN",
     "dx_link": "Direct Connect", "peering": "VPC peering",
 }
@@ -196,7 +198,9 @@ def classify_subnets(subnets, route_tables) -> dict:
 
 _SUBNET_ORDER = {"subnet_public": 0, "subnet_private_nat": 1, "subnet_private_tgw": 2, "subnet_isolated": 3}
 _USED = ("vpcs", "subnets", "route_tables", "internet_gateways", "vpc_peering", "ec2_instances", "load_balancers",
-         "rds_instances", "nat_gateways", "vpc_endpoints", "transit_gateways", "vpn_connections", "direct_connect", "client_vpn_endpoints", "resolver_endpoints")
+         "rds_instances", "nat_gateways", "vpc_endpoints", "transit_gateways", "vpn_connections", "direct_connect", "client_vpn_endpoints", "resolver_endpoints",
+         "mq_brokers", "msk_clusters", "emr_clusters", "sagemaker_notebooks", "workspaces", "appstream", "ds", "fsx",
+         "network_firewalls", "transfer_servers")
 
 MARGIN, LANE_W, NODE_H, NODE_GAP = 20, 150, 44, 20
 LEFT_PAD, AZ_W, ITEM_H, PORT = 70, 268, 20, 34
@@ -222,6 +226,9 @@ def diagrams_for(res) -> list:
     if "_netdiagrams" not in res.extras:
         res.extras["_netdiagrams"] = build(res)
     return res.extras["_netdiagrams"]
+
+
+_OK_STATES = ("inservice", "waiting", "online", "ready", "running", "active")   # service-specific 'healthy' words
 
 
 def _dot(state, good=("running", "available", "active", "operational")) -> str:
@@ -279,6 +286,31 @@ def _scope(account, region, d) -> Diagram:
         for sid in r.get("_subnets") or []:
             put(sid, 1, f"Resolver {str(r.get('Direction') or '').lower()} {_name(r, 'ResolverEndpointId')}", "endpoint",
                 r.get("Status"), f"{r.get('Direction') or ''} endpoint")
+    # other services that live in subnets (order 2 = beside RDS); a multi-subnet service goes in each of its subnets
+    for key, order, prefix, id_key, state_key in (
+            ("mq_brokers", 2, "MQ", "BrokerName", "State"), ("msk_clusters", 2, "MSK", "ClusterName", "State"),
+            ("emr_clusters", 2, "EMR", "Name", "State"), ("sagemaker_notebooks", 2, "SageMaker", "NotebookName", "State"),
+            ("appstream", 2, "AppStream", "Name", "State"), ("ds", 2, "Directory", "DirectoryId", "Stage"),
+            ("fsx", 2, "FSx", "FileSystemId", "Lifecycle"), ("network_firewalls", 1, "Network Firewall", "FirewallName", "Status"),
+            ("transfer_servers", 2, "Transfer", "ServerId", "State")):
+        for r in d[key]:
+            nm = _name(r, id_key) if key in ("fsx", "transfer_servers", "ds") and r.get("Name") else (r.get(id_key) or "")
+            subs = list(r.get("_subnets") or [])
+            if key in ("mq_brokers", "emr_clusters", "sagemaker_notebooks"):
+                subs = subs[:1]      # one instance (or standby pair) is drawn once, in its first subnet
+            st = str(r.get(state_key) or "")
+            st = "available" if st.lower() in _OK_STATES else st
+            for sid in subs:
+                put(sid, order, f"{prefix} {nm}".strip(), "service", st, key.replace("_", " "))
+    ws = {}   # WorkSpaces: hundreds per subnet are possible, so one box per subnet with a count
+    for w in d["workspaces"]:
+        for sid in w.get("_subnets") or []:
+            ws.setdefault(sid, []).append(w)
+    for sid, lst in sorted(ws.items()):
+        calm = all((w.get("State") or "") in ("AVAILABLE", "STOPPED", "STOPPING") for w in lst)
+        names = [str(w.get("UserName") or w.get("WorkspaceId") or "") for w in lst[:5]]
+        put(sid, 2, f"WorkSpaces x{len(lst)}", "service", "available" if calm else "warn",
+            ", ".join(names) + (f" and {len(lst) - 5} more" if len(lst) > 5 else ""))
     ninst = 0
     for i in d["ec2_instances"]:
         if (i.get("State") or "") in ("terminated", "shutting-down"):

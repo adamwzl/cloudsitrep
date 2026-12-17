@@ -16,7 +16,7 @@ import os
 import re
 import sys
 from dataclasses import dataclass, field
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 from .output import _cell, _columns, _csv_safe, owner_only, safe_filename
@@ -350,27 +350,148 @@ def pick_snapshot(output: Path, views: list[str], source: str | None = None) -> 
 class Filter:
     view: str | None        # None = every chosen sheet that has the column
     column: str
-    op: str                 # "=", "!=", "~"
+    op: str                 # "=", "!=", "~", or a comparison: "<", ">", "<=", ">="
     values: list[str]
 
     def text(self) -> str:
+        if self.op in COMPARE_OPS:
+            return f"{self.column} {_compare_words(self.op, self.values[0])}"
         return f"{self.column} {'contains' if self.op == '~' else self.op} {', '.join(self.values)}"
 
 
-_WHERE = re.compile(r"^\s*(?:(?P<view>[A-Za-z0-9_]+)\.)?(?P<col>[^=!~]+?)\s*(?P<op>!=|=|~)\s*(?P<vals>.*)$")
+COMPARE_OPS = ("<", ">", "<=", ">=")
+_WHERE = re.compile(r"^\s*(?:(?P<view>[A-Za-z0-9_]+)\.)?(?P<col>[^=!~<>]+?)\s*"
+                    r"(?P<op>!=|<=|>=|=|~|<|>)\s*(?P<vals>.*)$")
+_DAYS = re.compile(r"^(\d+(?:\.\d+)?)\s*d$", re.I)
+_DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+
+
+def _now() -> datetime:
+    """The clock the 'Nd' comparisons use (UTC). Tests replace this."""
+    return datetime.now(timezone.utc)
+
+
+def _compare_kind(value: str):
+    """('days', N) for '30d', ('date', date) for '2025-01-01', ('num', N) for '30'; None if none of those."""
+    v = value.strip()
+    m = _DAYS.match(v)
+    if m:
+        return "days", float(m.group(1))
+    if _DATE.match(v):
+        try:
+            return "date", date.fromisoformat(v)
+        except ValueError:
+            return None
+    try:
+        return "num", float(v)
+    except ValueError:
+        return None
+
+
+def _compare_words(op: str, value: str) -> str:
+    kind = _compare_kind(value)
+    if kind and kind[0] == "days":
+        return {">": f"more than {value[:-1]} days ago", ">=": f"{value[:-1]} days ago or more",
+                "<": f"within the last {value[:-1]} days", "<=": f"within the last {value[:-1]} days"}[op].replace(
+                    " 1 days", " 1 day")
+    if kind and kind[0] == "num":
+        return {">": "over", ">=": "at least", "<": "under", "<=": "at most"}[op] + f" {value}"
+    return {">": "after", ">=": "on or after", "<": "before", "<=": "on or before"}[op] + f" {value}"
 
 
 def parse_where(spec: str) -> Filter:
-    """'State=stopped', 'State=running,stopped', 'Severity!=Low', 'Name~web', 'ec2_instances.State=stopped'."""
+    """Row filters for `export --where`:
+
+    'State=stopped', 'State=running,stopped', 'Severity!=Low', 'Name~web', 'ec2_instances.State=stopped'.
+
+    Date and number comparisons use < > <= >= with one value:
+      LaunchTime<2025-01-01   before that date (UTC; > is after it)
+      LaunchTime>30d          more than 30 days ago (older than 30 days)
+      LaunchTime<30d          within the last 30 days
+      DaysMissing>30          plain numbers compare numerically
+    Rows whose cell is empty or not a date/number are left out of a comparison.
+    """
     m = _WHERE.match(spec or "")
     if not m or not m.group("vals").strip():
-        raise ExportError(f"--where {spec!r}: use COLUMN=VALUE[,VALUE] (also != and ~ for 'contains'), "
-                          f"optionally SHEET.COLUMN=VALUE")
+        raise ExportError(f"--where {spec!r}: use COLUMN=VALUE[,VALUE] (also != and ~ for 'contains', and "
+                          f"< > <= >= with a date, Nd or number), optionally SHEET.COLUMN=VALUE")
     view = m.group("view")
     if view:
         view = resolve_views([view])[0]
-    return Filter(view, m.group("col").strip(), m.group("op"),
+    op = m.group("op")
+    if op in COMPARE_OPS:
+        value = m.group("vals").strip()
+        if _compare_kind(value) is None:
+            raise ExportError(f"--where {spec!r}: {op} needs a date (2025-01-01), a number of days (30d) or a "
+                              f"number, not {value!r}")
+        return Filter(view, m.group("col").strip(), op, [value])
+    return Filter(view, m.group("col").strip(), op,
                   [v.strip() for v in m.group("vals").split(",") if v.strip()])
+
+
+def _cell_datetime(v):
+    """A UTC-aware datetime from a datetime/date or an ISO string; None if it isn't one."""
+    if isinstance(v, bool) or v is None:
+        return None
+    if isinstance(v, datetime):
+        d = v
+    elif isinstance(v, date):
+        d = datetime(v.year, v.month, v.day)
+    elif isinstance(v, str):
+        s = v.strip()
+        if not re.match(r"^\d{4}-\d{2}-\d{2}", s):
+            return None
+        s = re.sub(r"Z$", "+00:00", s)
+        s = re.sub(r"([+-]\d{2})(\d{2})$", r"\1:\2", s) if re.search(r"[T ]\d", s) else s
+        s = re.sub(r"\.(\d+)", lambda m: "." + (m.group(1) + "000000")[:6], s)
+        try:
+            d = datetime.fromisoformat(s)
+        except ValueError:
+            return None
+    else:
+        return None
+    return d.replace(tzinfo=timezone.utc) if d.tzinfo is None else d.astimezone(timezone.utc)
+
+
+def _cell_number(v):
+    if isinstance(v, bool) or v is None:
+        return None
+    if isinstance(v, (int, float)):
+        return float(v)
+    if isinstance(v, str):
+        try:
+            return float(v.strip())
+        except ValueError:
+            return None
+    return None
+
+
+def _compare(op: str, a, b) -> bool:
+    return {"<": a < b, ">": a > b, "<=": a <= b, ">=": a >= b}[op]
+
+
+def _compare_rows(rows: list[dict], col: str, op: str, value: str) -> list[dict]:
+    kind, want = _compare_kind(value)
+    out = []
+    now = _now()
+    for r in rows:
+        raw = r.get(col)
+        if kind == "num":
+            n = _cell_number(raw)
+            ok = n is not None and _compare(op, n, want)
+        else:
+            d = _cell_datetime(raw)
+            if d is None:
+                ok = False
+            elif kind == "date":
+                ok = _compare(op, d.date(), want)
+            else:
+                # age > 30d means dated before the cutoff; age < 30d means dated after it
+                cutoff = now - timedelta(days=want)
+                ok = _compare({"<": ">", ">": "<", "<=": ">=", ">=": "<="}[op], d, cutoff)
+        if ok:
+            out.append(r)
+    return out
 
 
 def _match_col(rows: list[dict], column: str) -> str | None:
@@ -388,6 +509,9 @@ def apply_filters(rows: list[dict], filters: list[Filter]) -> list[dict]:
     for f in filters:
         col = _match_col(rows, f.column)
         if col is None:
+            continue
+        if f.op in COMPARE_OPS:
+            out = _compare_rows(out, col, f.op, f.values[0])
             continue
         want = [v.lower() for v in f.values]
         if f.op == "=":
@@ -407,7 +531,7 @@ def filters_for(view: str, rows: list[dict], filters: list[Filter]) -> list[Filt
         if col is None:
             continue
         values = f.values
-        if f.op != "~":
+        if f.op not in ("~",) + COMPARE_OPS:
             actual = {_text(r.get(col)): str(_cell(r.get(col))) for r in rows}
             values = [actual.get(v.lower(), v) for v in f.values]
         out.append(Filter(f.view, col, f.op, values))
@@ -539,7 +663,8 @@ def export_name(snap: Snapshot, parts: list[Part]) -> str:
     who = snap.meta.get("account_name") or snap.meta.get("account", "")
     what = view_title(parts[0].view) + (f" and {len(parts) - 1} more" if len(parts) > 1 else "")
     if len(parts) == 1 and parts[0].filters:
-        what += " - " + " - ".join(f"{f.column} {'not ' if f.op == '!=' else ''}"
+        what += " - " + " - ".join(f.text() if f.op in COMPARE_OPS else
+                                   f"{f.column} {'not ' if f.op == '!=' else ''}"
                                    f"{'containing ' if f.op == '~' else ''}{' or '.join(f.values)}"
                                    for f in parts[0].filters)
     stamp = datetime.now(timezone.utc).strftime("%Y-%m-%d %H%M")
@@ -706,5 +831,7 @@ def list_text(output: Path) -> str:
     else:
         lines.append("No saved scan data yet: run a scan first, or use --scan.")
     lines += ["", "Filters: --where State=stopped   --where Severity=High,Critical   --where Name~web",
-              "         --where ec2_instances.State=stopped (one sheet only)   --where State!=terminated"]
+              "         --where ec2_instances.State=stopped (one sheet only)   --where State!=terminated",
+              "Dates:   --where LaunchTime<2025-01-01 (before)   --where LaunchTime>30d (more than 30 days ago)",
+              "         --where LaunchTime<30d (within the last 30 days)   --where DaysMissing>30 (numbers)"]
     return "\n".join(lines)

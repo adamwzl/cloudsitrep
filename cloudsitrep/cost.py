@@ -25,6 +25,7 @@ from .util import days_since
 HOURS_PER_MONTH = 730
 DATA = Path(__file__).parent / "data" / "prices.json"
 INSTANCE_DATA = Path(__file__).parent / "data" / "instance_prices.json"
+GOV_DATA = Path(__file__).parent / "data" / "govcloud_prices.json"
 
 ACTION = {  # Cost Optimization Hub action -> plain action
     "Rightsize": "Right-size", "Stop": "Stop", "Delete": "Delete", "ScaleIn": "Scale in",
@@ -40,6 +41,10 @@ def prices() -> dict:
 
 def instance_prices() -> dict:
     return json.loads(INSTANCE_DATA.read_text(encoding="utf-8"))
+
+
+def govcloud_prices() -> dict:
+    return json.loads(GOV_DATA.read_text(encoding="utf-8"))
 
 
 def _n(v) -> float:
@@ -178,6 +183,54 @@ def _estimates(res: ScanResult) -> list[dict]:
 # PlatformDetails -> price column; anything else (SQL Server editions, BYOL...) is not priced here
 _OS = {"Linux/UNIX": ("linux", "Linux"), "Windows": ("windows", "Windows"),
        "Red Hat Enterprise Linux": ("rhel", "RHEL"), "SUSE Linux": ("sles", "SLES")}
+
+
+def govcloud_estimate(res: ScanResult):
+    """GovCloud only (no Cost Explorer there): monthly on-demand run rate of the running EC2 instances and EBS
+    volumes the scan found, from the bundled GovCloud list-price table. An ESTIMATE, not the bill.
+    Returns None for the commercial partition or when nothing priceable was scanned. Nothing here calls AWS."""
+    if res.partition == "aws":
+        return None
+    T = govcloud_prices()
+    regions = T["regions"]
+    ec2 = ebs = 0.0
+    running = priced = 0
+    unpriced: dict = {}
+    for i in res.rows.get("ec2_instances", []):
+        if i.get("State") != "running":
+            continue
+        running += 1
+        itype, os_ = str(i.get("InstanceType") or "?"), _OS.get(i.get("Platform"))
+        p = ((regions.get(i.get("Region")) or {}).get("instances", {}).get(itype) or {}).get(os_[0]) if os_ else None
+        # on-demand shared tenancy only: spot, dedicated and SQL Server / BYOL are not priced here
+        if p is None or (i.get("_tenancy") or "default") != "default" or i.get("_lifecycle"):
+            unpriced[itype] = unpriced.get(itype, 0) + 1
+            continue
+        priced += 1
+        ec2 += p * HOURS_PER_MONTH
+    vols = 0
+    for v in res.rows.get("ebs_volumes", []):
+        rate = ((regions.get(v.get("Region")) or {}).get("ebs_gb_month") or {}).get(str(v.get("VolumeType") or ""))
+        if rate is None:
+            continue
+        vols += 1
+        ebs += _n(v.get("SizeGiB")) * rate
+    if not running and not vols:
+        return None
+    return {"ec2": round(ec2, 2), "ebs": round(ebs, 2), "total": round(ec2 + ebs, 2), "running": running,
+            "priced": priced, "unpriced_types": sorted(unpriced), "volumes": vols, "as_of": T["as_of"]}
+
+
+def govcloud_estimate_text(e: dict) -> str:
+    """One plain-language line for the report; every number is labelled as an estimate."""
+    m = lambda v: f"${v:,.0f}"  # noqa: E731 - order of magnitude only
+    line = (f"Estimated monthly run rate (on-demand list price, GovCloud, {e['as_of']}): EC2 {m(e['ec2'])}, "
+            f"EBS {m(e['ebs'])}, total {m(e['total'])} - an estimate, not your bill. Priced {e['priced']} of "
+            f"{e['running']} running instances and {e['volumes']} EBS volumes; RDS and other services are not included.")
+    if e["unpriced_types"]:
+        u = e["unpriced_types"]
+        line += " Not priced: " + ", ".join(u[:10]) + (f" and {len(u) - 10} more types" if len(u) > 10 else "") + "."
+    return line + " See the associated commercial billing account for the real cost."
 
 
 def _instance_moves(res: ScanResult, est) -> None:

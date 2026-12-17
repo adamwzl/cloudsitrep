@@ -305,6 +305,12 @@ def dashboard_html(res: ScanResult, ops, sheet_names: set[str]) -> str:
         from .output import money
         c = cost_summary(res)
         recs = savings_rows(res)
+        from .cost import govcloud_estimate, govcloud_estimate_text
+        gest = govcloud_estimate(res)
+        if gest:
+            cards.append(_card("Estimated monthly run rate (GovCloud)", f'<p class="small">'
+                               f'{_e(govcloud_estimate_text(gest))} (Run <code>cloudsitrep -s cost</code> in the '
+                               f'commercial account for actual costs.)</p>', link="Cost Dashboard"))
         if c["baseline"] is not None or recs:
             steps = [("Baseline: " + (c["baseline_basis"] or "n/a"), "Baseline", c["baseline"], STATUS["none"]),
                      ("Savings found", "Savings found", -c["savings"], STATUS["good"]),
