@@ -6,6 +6,8 @@ Builds delivered between 0.1.0 and 0.2.0 still reported version 0.1.0; they are 
 
 ## [Unreleased]
 
+## [0.22.0] - 2026-12-17
+
 ### Added
 
 - `... - Fix Script.sh` next to the Fix Commands file: the same fixes as a bash script (CloudShell, Linux, Git Bash) that previews by default, and with `--apply` asks before each check (`y`/`n`/`a`/`q`). `--only` and `--severity` filter, checks for another account are skipped, placeholders (instance profile, flow-log bucket, Client VPN log group) are settings at the top, the partition comes from your credentials, commands that need values by hand are shown but never run, and each run is logged. CloudSitrep still never runs a fix itself.
