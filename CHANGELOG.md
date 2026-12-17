@@ -6,6 +6,11 @@ Builds delivered between 0.1.0 and 0.2.0 still reported version 0.1.0; they are 
 
 ## [Unreleased]
 
+### Added
+
+- **End of Support on the front page**: the Briefing and the HTML dashboard count resources past end of support and resources whose support ends within the register's 180-day window (key figures with the change since the last run, linked to the End of Support sheet), and the bottom line says "N resource(s) past end of support" after the patching figures. Only when the End of Support sources were scanned; a previous run without these figures simply shows no "last run" value.
+- **Missing IAM permissions are named**: when collectors fail with access denied (other than organization-policy / SCP, VPC endpoint policy or explicit denies, which a role update cannot fix), the Briefing, the dashboard and the console say "The scan role is missing N read-only permission(s), so M sheet(s) are empty or incomplete: ..." with the first six actions, and the Scan Errors workbook gets a **Missing permissions** table (action, accounts, sheets). The action comes from the AWS message ("not authorized to perform: x:Y"), else the failed API call matched to the collector's registered actions, else all of that collector's registered actions.
+
 ## [0.18.0] - 2026-12-16
 
 ### Added

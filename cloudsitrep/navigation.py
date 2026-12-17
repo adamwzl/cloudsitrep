@@ -109,6 +109,8 @@ FIGURE_SHEETS = {
     "Critical patches missing": ["Missing Patches", "Patch Dashboard"],
     "Instances missing known-exploited fixes (CISA KEV)": ["Missing Patches", "Patch Compliance"],
     "Instances with overdue patches": ["Patch Compliance"],
+    "Resources past end of support": ["End of Support"],
+    "Resources whose support ends within 180 days": ["End of Support"],
     "Instances not managed by SSM": ["SSM Not Managed", "Patch Compliance"],
     "Instances missing patches that no schedule installs": ["Patch Coverage"],
     "AWS cost last month": ["Cost Dashboard"], "AWS forecast for next month": ["Cost Dashboard"],

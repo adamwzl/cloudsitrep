@@ -241,6 +241,8 @@ def dashboard_html(res: ScanResult, ops, sheet_names: set[str]) -> str:
              tile("High findings", "high", link="Operations Checks"),
              tile("Instances in patch scope", "in_scope", good_low=False, link="Patch Compliance"),
              tile("Scan status", "status", link="Summary")]
+    if "eos_past" in now:
+        tiles.insert(5, tile("Past end of support", "eos_past", link="End of Support"))
     if any(k in now for k in ("cost_last_month", "cost_savings")):
         from .output import money
 
@@ -271,9 +273,14 @@ def dashboard_html(res: ScanResult, ops, sheet_names: set[str]) -> str:
         bl.append(f"{now['unscheduled_gap']} instance(s) missing patches that no schedule installs")
     if now.get("not_managed"):
         bl.append(f"{now['not_managed']} instance(s) invisible to Patch Manager")
+    if now.get("eos_past"):
+        bl.append(f"{now['eos_past']} resource(s) past end of support")
     bl.append(f"{now.get('high', 0)} High finding(s)")
     if now.get("status") != "Complete":
         bl.append(f"scan {str(now.get('status', '')).upper()} - some data unread")
+    from .permissions import missing_summary
+    if missing_summary(res):
+        parts.insert(0, f'<p class="bottomline">{_e(missing_summary(res))}</p>')
     parts.insert(0, f'<p class="bottomline">{_e("; ".join(bl))}.</p>')
 
     cards = []

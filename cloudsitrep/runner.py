@@ -291,6 +291,9 @@ def run_scan(aws: AwsContext, collectors: list[Collector], regions: list[str],
     blocked = mark_policy_blocked(result)
     if blocked:
         log(f"  {len(blocked)} region(s) denied by organization policy (SCP), listed separately: {', '.join(blocked)}")
+    from .permissions import missing_summary
+    if missing_summary(result):
+        log("  " + missing_summary(result, show=8))
     no_route = mark_no_route(result)
     result.extras.pop("_tasks_per_region", None)
     if no_route:

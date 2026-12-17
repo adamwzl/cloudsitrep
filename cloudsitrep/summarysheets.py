@@ -153,6 +153,18 @@ def write_errors_xlsx(res: ScanResult, path: Path, account_name: str = "") -> Pa
                    e["Message"]))
     ws.auto_filter.ref = f"A{hdr}:E{ws.max_row}"
     ws.freeze_panes = f"A{hdr + 1}"
+    from .permissions import missing_permissions
+    miss = missing_permissions(res)
+    if miss:         # the full list the Briefing truncates
+        ws.append(())
+        ws.append(("Missing permissions (add these read-only actions to the scan role)",))
+        ws.cell(row=ws.max_row, column=1).font = font(bold=True)
+        ws.append(("Action", "", "", "Accounts", "Sheets"))      # long lists go in the wide columns
+        for c in (1, 4, 5):
+            cell = ws.cell(row=ws.max_row, column=c)
+            cell.font, cell.fill = font(bold=True, color="FFFFFF"), PatternFill("solid", fgColor="1F3B57")
+        for m in miss:
+            ws.append((m["Action"], "", "", ", ".join(m["Accounts"]), ", ".join(m["Sheets"])))
     for i, w in enumerate((32, 16, 10, 28, 100), 1):
         ws.column_dimensions[get_column_letter(i)].width = w
     ws.sheet_view.showGridLines = False
@@ -190,6 +202,11 @@ def sitrep_summary(res: ScanResult, ops) -> dict:
     if "patch_schedules" in res.rows and "ec2_instances" in res.rows:
         from .schedule import coverage_rows, coverage_summary
         out["unscheduled_gap"] = coverage_summary(coverage_rows(res))["gap"]
+    from .sections import _has_lifecycle
+    if _has_lifecycle(res):      # the End of Support register's own PAST / SOON (180-day) statuses
+        from .lifecycle import PAST, SOON, support_rows
+        sup = support_rows(res)
+        out.update({"eos_past": sum(r["Status"] == PAST for r in sup), "eos_soon": sum(r["Status"] == SOON for r in sup)})
     if any(k in res.rows for k in ("cost_by_service", "cost_optimization_hub", "compute_optimizer")):
         from .cost import cost_summary
         c = cost_summary(res)
@@ -205,6 +222,7 @@ BRIEFING_ROWS = (
     ("overdue_instances", "Instances with overdue patches"),
     ("unscheduled_gap", "Instances missing patches that no schedule installs"),
     ("not_managed", "Instances not managed by SSM"),
+    ("eos_past", "Resources past end of support"), ("eos_soon", "Resources whose support ends within 180 days"),
     ("cost_last_month", "AWS cost last month"), ("cost_forecast_next", "AWS forecast for next month"),
     ("cost_savings", "Savings found (per month)"), ("cost_next_if_done", "Next month if every recommendation is done"),
     ("high", "High findings"), ("medium", "Medium findings"), ("low", "Low findings"))
@@ -238,6 +256,8 @@ def write_briefing(sh, res: ScanResult, ops, account_name, Font, head_font, head
         parts.append(f"{now['kev_instances']} instance(s) missing fixes for actively exploited CVEs")
     if now.get("not_managed"):
         parts.append(f"{now['not_managed']} instance(s) invisible to Patch Manager")
+    if now.get("eos_past"):
+        parts.append(f"{now['eos_past']} resource(s) past end of support")
     parts.append(f"{now['high']} High finding(s)")
     if now["status"] != "Complete":
         parts.append(f"scan {now['status'].upper()} - see Scan Errors")
@@ -248,6 +268,14 @@ def write_briefing(sh, res: ScanResult, ops, account_name, Font, head_font, head
     sh.cell(row=sh.max_row, column=1).alignment = wrap
     sh.merge_cells(start_row=sh.max_row, start_column=1, end_row=sh.max_row, end_column=4)
     sh.row_dimensions[sh.max_row].height = 34
+    from .permissions import missing_summary
+    miss = missing_summary(res)
+    if miss:
+        sh.append((miss,))
+        sh.cell(row=sh.max_row, column=1).font = Font(bold=True, color="C00000")
+        sh.cell(row=sh.max_row, column=1).alignment = wrap
+        sh.merge_cells(start_row=sh.max_row, start_column=1, end_row=sh.max_row, end_column=4)
+        sh.row_dimensions[sh.max_row].height = 62
     sh.append(())
 
     def header(*cols):
