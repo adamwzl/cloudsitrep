@@ -1,0 +1,145 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
+<title>CloudSitrep - read-only AWS situation report for commercial and GovCloud</title>
+<meta name="description" content="One read-only report on the real state of your AWS estate, commercial or GovCloud. Patch compliance first, with a fix for every finding. Open source, MIT licensed.">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="site">
+  <div class="wrap">
+    <a class="brand" href="#top"><img src="favicon.svg" alt="" width="32" height="32"><span>CloudSitrep</span></a>
+    <nav aria-label="Main">
+      <ul>
+        <li><a href="#features">Features</a></li>
+        <li><a href="#quick-start">Quick start</a></li>
+        <li><a href="https://github.com/adamwzl/cloudsitrep/blob/main/docs/HOW-TO.md" rel="noopener">Docs</a></li>
+        <li><a href="https://github.com/adamwzl/cloudsitrep" rel="noopener">GitHub</a></li>
+      </ul>
+    </nav>
+  </div>
+</header>
+
+<main id="main">
+  <section class="hero" id="top">
+    <div class="wrap">
+      <h1>One read-only report on the real state of your AWS estate</h1>
+      <p class="lead">For commercial AWS and GovCloud (US). Patch compliance first, then end of support, inventory and cost, with a fix for every finding.</p>
+      <div class="actions">
+        <a class="btn" href="https://github.com/adamwzl/cloudsitrep/releases/latest" rel="noopener">Download the latest release</a>
+        <a class="btn secondary" href="https://github.com/adamwzl/cloudsitrep/blob/main/docs/HOW-TO.md" rel="noopener">Read the guide</a>
+      </div>
+      <p class="trust">Read-only &middot; Nothing installed in your accounts &middot; MIT licensed</p>
+    </div>
+  </section>
+
+  <section class="alt" aria-labelledby="who">
+    <div class="wrap">
+      <h2 id="who">Who it's for</h2>
+      <div class="grid two">
+        <div class="card">
+          <h3>Admins and operations teams</h3>
+          <p>Cloud and system administrators and IT operations teams who keep AWS workloads patched, supported and secure across many accounts, in commercial AWS and GovCloud (US). They get a ranked list of what to fix and the command or guide to fix it.</p>
+        </div>
+        <div class="card">
+          <h3>Managers, ISSOs and auditors</h3>
+          <p>They receive the report and need a clear, marked picture of compliance, risk and cost. It is marked and dated, so they can accept it as it is, without console access and without anyone reworking it in a spreadsheet.</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section id="features" aria-labelledby="answers">
+    <div class="wrap">
+      <h2 id="answers">What the report answers</h2>
+      <div class="grid">
+        <div class="card">
+          <h3>Is the fleet patched?</h3>
+          <p>Patch Manager compliance per instance, with every missing patch and how long it has been missing. Fixes for actively exploited CVEs (CISA's KEV catalog) come first. It also lists instances no schedule will patch and instances Systems Manager does not manage.</p>
+        </div>
+        <div class="card">
+          <h3>What is past or near end of support?</h3>
+          <p>Operating systems, dated from the vendors' own lifecycle pages, and managed services such as RDS, Lambda, EKS and ElastiCache in one End of Support register. The count is on the front page.</p>
+        </div>
+        <div class="card">
+          <h3>What do I fix first?</h3>
+          <p>Fix First ranks instances and other resources by a published score: exploited CVEs, internet exposure, patch age and end of support. It states the reason. The front page opens with the top 5.</p>
+        </div>
+        <div class="card">
+          <h3>How do I fix it?</h3>
+          <p>Each of the 119 Operations Checks says why it matters and what to do, and links to the AWS documentation for the fix. Where one command is safe, it gives a ready-to-run CLI command. Every finding has a stable ID and a due date for Jira or ServiceNow.</p>
+        </div>
+        <div class="card">
+          <h3>What do we have?</h3>
+          <p>An inventory of 89 resource types, infrastructure and managed services. This covers EC2 with OS and installed software, networking with a network diagram, storage, databases, containers, serverless, security services, IAM, backups and alarms.</p>
+        </div>
+        <div class="card">
+          <h3>What does it cost, and where can we save?</h3>
+          <p>In commercial AWS: last month and this month by service, AWS's forecast and every right-sizing and savings recommendation. In GovCloud, where Cost Explorer is not offered, it uses Compute Optimizer, the scan's own estimates and a clearly labelled run-rate estimate.</p>
+        </div>
+        <div class="card">
+          <h3>What is the bottom line, and is it getting better?</h3>
+          <p>A one-page Briefing with patch compliance, exploited-CVE exposure, end of support, top actions and the change since the last run. If the scan role lacks read-only permissions, the report names them, so a partial scan is never mistaken for a clean one.</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="alt" aria-labelledby="get">
+    <div class="wrap">
+      <h2 id="get">What you get</h2>
+      <p>One Excel workbook, and the same report as a single HTML page with dashboards that opens offline in any browser. You can also add CSV and JSON files and a draw.io network diagram.</p>
+      <p>Reports carry a handling banner: FOR INTERNAL USE ONLY in commercial AWS, COMPANY CONFIDENTIAL in GovCloud, or CUI when you choose it. They carry no tool branding, so they can be handed on as they are.</p>
+    </div>
+  </section>
+
+  <section aria-labelledby="not">
+    <div class="wrap">
+      <h2 id="not">What it is not</h2>
+      <ul class="list">
+        <li><strong>It never changes anything in AWS.</strong> Read-only permissions only. Fixes are text and commands for a person to review and run.</li>
+        <li><strong>No agents, no SaaS, no server.</strong> Nothing is installed in your accounts, and no data leaves the machine it runs on.</li>
+        <li><strong>Not monitoring or alerting.</strong> It is a point-in-time report. Run it again after fixes to see the findings go down.</li>
+        <li><strong>Not a replacement for Patch Manager, Security Hub or Cost Explorer.</strong> It reads and summarizes them.</li>
+        <li><strong>AWS only.</strong> Commercial and GovCloud (US). It runs on Linux (including AWS CloudShell) and Windows, needs Python 3.9 or later, and depends only on boto3 and openpyxl.</li>
+      </ul>
+    </div>
+  </section>
+
+  <section class="alt" id="quick-start" aria-labelledby="qs">
+    <div class="wrap">
+      <h2 id="qs">Quick start</h2>
+      <p>In AWS CloudShell or on a locked-down machine, with nothing to install: download <code>cloudsitrep-portable.zip</code> from the <a href="https://github.com/adamwzl/cloudsitrep/releases/latest" rel="noopener">latest release</a>. It holds the whole tool and its two dependencies.</p>
+<pre><code>unzip -o cloudsitrep-portable.zip &amp;&amp; cd cloudsitrep
+./run.sh verify        # check every file against the bundle's SHA256SUMS
+./run.sh               # menu (Windows: run.cmd)</code></pre>
+      <h3>From source</h3>
+<pre><code>git clone https://github.com/adamwzl/cloudsitrep.git
+cd cloudsitrep
+pip install .
+cloudsitrep              # menu</code></pre>
+      <p><strong>Permissions:</strong> read-only. The scan identity needs <code>ReadOnlyAccess</code>, or the least-privilege policy in <a href="https://github.com/adamwzl/cloudsitrep/tree/main/policies" rel="noopener"><code>policies/</code></a>.</p>
+      <p>More detail: <a href="https://github.com/adamwzl/cloudsitrep/blob/main/CLOUDSHELL.md" rel="noopener">CLOUDSHELL.md</a> and <a href="https://github.com/adamwzl/cloudsitrep/blob/main/docs/PORTABLE.md" rel="noopener">docs/PORTABLE.md</a>.</p>
+    </div>
+  </section>
+</main>
+
+<footer class="site">
+  <div class="wrap">
+    <ul>
+      <li><a href="https://github.com/adamwzl/cloudsitrep" rel="noopener">GitHub</a></li>
+      <li><a href="https://github.com/adamwzl/cloudsitrep/releases" rel="noopener">Releases</a></li>
+      <li><a href="https://github.com/adamwzl/cloudsitrep/blob/main/CHANGELOG.md" rel="noopener">Changelog</a></li>
+    </ul>
+    <p>MIT licensed.</p>
+    <p>AWS and AWS GovCloud are trademarks of Amazon.com, Inc. or its affiliates. CloudSitrep is not affiliated with or endorsed by AWS.</p>
+  </div>
+</footer>
+</body>
+</html>
