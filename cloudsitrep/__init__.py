@@ -1,5 +1,5 @@
 """CloudSitrep (formerly CloudCensus): read-only AWS operations sitrep with Patch Manager status, Commercial and GovCloud."""
-__version__ = "0.20.0"
+__version__ = "0.21.0"
 
 
 def _legacy_env() -> None:
