@@ -13,6 +13,7 @@ Builds delivered between 0.1.0 and 0.2.0 still reported version 0.1.0; they are 
 
 ### Added
 
+- **Patch baseline checks.** Compliance is measured against the patches a baseline approves, so a weak baseline makes instances look compliant. Three new Patching checks judge every baseline in use (a default, mapped to a patch group, or named by an instance's patch state): *Patch baseline approval cutoff over 30 days old* (High; an `ApproveUntilDate` that old means nothing released since is installed automatically), *Patch baseline delays approval over 30 days* (Medium; an `ApproveAfterDays` longer than the patch SLA), and *Patch baseline approves no patches* (High; no approval rules and no approved patches). The 30 days is the patch SLA (`CLOUDSITREP_PATCH_SLA_DAYS`). No new permissions: the baseline rules were already read. 124 Operations Checks.
 - **The report says which version made it**: on the Briefing's header line (*Version X.Y.Z*), as *Report version* on the Summary, and as a custom document property, so reports from different runs can be compared.
 
 ## [0.26.0] - 2026-12-17

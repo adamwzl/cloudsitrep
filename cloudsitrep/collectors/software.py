@@ -166,6 +166,11 @@ def patch_baselines(ctx):
             "ApprovedPatches": "" if detail is None else len(detail.get("ApprovedPatches", [])),
             "RejectedPatches": "" if detail is None else len(detail.get("RejectedPatches", [])),
             "BaselineId": bid,
+            # for the baseline-quality checks: each rule's delay / cutoff, and whether the detail was read
+            "_readable": detail is not None,
+            "_rules": [] if detail is None else [
+                {"text": _rule_text(r), "days": r.get("ApproveAfterDays"), "until": r.get("ApproveUntilDate") or ""}
+                for r in (detail.get("ApprovalRules") or {}).get("PatchRules", [])],
         })
     return rows
 

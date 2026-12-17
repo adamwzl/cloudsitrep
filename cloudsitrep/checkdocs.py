@@ -30,6 +30,8 @@ REFERENCES: tuple[tuple[str, str], ...] = (
     (r"Running instances on a deprecated image", D + "AWSEC2/latest/UserGuide/ami-deprecate.html"),
     (r"SSM agent out of date", D + "systems-manager/latest/userguide/ssm-agent-automatic-updates.html"),
     (r"Region with managed instances but no patch schedule", D + "systems-manager/latest/userguide/patch-manager-policies.html"),
+    (r"Patch baseline (approval cutoff over \d+ days old|delays approval over \d+ days|approves no patches)",
+     D + "systems-manager/latest/userguide/patch-manager-predefined-and-custom-patch-baselines.html"),
     (r"Patching maintenance window disabled or without targets", D + "systems-manager/latest/userguide/maintenance-windows.html"),
     (r"Missing patches and no schedule installs them", D + "systems-manager/latest/userguide/patch-manager-policies.html"),
     (r"Instance has no patching schedule", D + "systems-manager/latest/userguide/patch-manager-policies.html"),

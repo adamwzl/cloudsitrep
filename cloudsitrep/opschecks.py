@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import date, datetime
 
 from .runner import ScanResult
 from .util import days_since
@@ -325,6 +325,53 @@ def run_ops_checks(res: ScanResult) -> tuple[list[OpsFinding], list[CheckResult]
             add(cr, "Medium", "Maintenance Window", w.get("Name"), "", w.get("Region"),
                 "Disabled" if not w.get("Enabled") else "No registered targets",
                 "Enable it, or register targets (tags or instance IDs).", acct=w.get("Account"))
+
+    # Patch baselines in use: compliance is measured against the patches a baseline approves, so a baseline that
+    # approves too little makes instances look compliant. Only baselines that are a default, mapped to a patch
+    # group, or named by an instance's patch state are judged.
+    in_use = {(p.get("Account"), p.get("Region"), p.get("BaselineId")) for p in R.get("patch_compliance", [])
+              if p.get("BaselineId")}
+    used = [b for b in R.get("patch_baselines", []) if b.get("_readable") and (
+        b.get("DefaultForOS") or b.get("PatchGroups")
+        or (b.get("Account"), b.get("Region"), b.get("BaselineId")) in in_use)]
+    today = res.started.date()
+    cr_cut = check(f"Patch baseline approval cutoff over {PATCH_SLA_DAYS} days old", "Patching", ("patch_baselines",))
+    cr_delay = check(f"Patch baseline delays approval over {PATCH_SLA_DAYS} days", "Patching", ("patch_baselines",))
+    cr_none = check("Patch baseline approves no patches", "Patching", ("patch_baselines",))
+    for b in used:
+        cr_cut.checked += 1
+        cr_delay.checked += 1
+        cr_none.checked += 1
+        where = (f"{b.get('OperatingSystem')}, "
+                 + ("default baseline" if b.get("DefaultForOS") else f"patch groups {b.get('PatchGroups')}"
+                    if b.get("PatchGroups") else "used by instances"))
+        rules = b.get("_rules") or []
+        if not rules and not b.get("ApprovedPatches"):
+            add(cr_none, "High", "Patch Baseline", b.get("BaselineId"), b.get("BaselineName"), b.get("Region"),
+                f"{where}: no approval rules and no approved patches, so instances using it are measured against "
+                "nothing and report compliant",
+                "Add approval rules for security and critical updates (or use the AWS predefined baseline).",
+                acct=b.get("Account"))
+            continue
+        for r in rules:
+            try:
+                cut = date.fromisoformat(str(r.get("until"))[:10]) if r.get("until") else None
+            except ValueError:
+                cut = None
+            if cut and (today - cut).days > PATCH_SLA_DAYS:
+                add(cr_cut, "High", "Patch Baseline", b.get("BaselineId"), b.get("BaselineName"), b.get("Region"),
+                    f"{where}: rule '{r.get('text')}' approves only patches released on or before {cut} "
+                    f"({(today - cut).days} days ago). Newer patches are not installed automatically, and "
+                    "compliance is measured against approved patches only",
+                    "Move the cutoff date forward every patch cycle, or switch the rule to an auto-approval delay "
+                    f"of {PATCH_SLA_DAYS} days or less.", acct=b.get("Account"))
+            days = r.get("days")
+            if isinstance(days, int) and not isinstance(days, bool) and days > PATCH_SLA_DAYS:
+                add(cr_delay, "Medium", "Patch Baseline", b.get("BaselineId"), b.get("BaselineName"), b.get("Region"),
+                    f"{where}: rule '{r.get('text')}' approves patches {days} days after release, longer than the "
+                    f"{PATCH_SLA_DAYS}-day patch SLA, so a patch can't be installed within it",
+                    f"Shorten the auto-approval delay to {PATCH_SLA_DAYS} days or less (test rings can use "
+                    "separate baselines).", acct=b.get("Account"))
 
     cr = check("Previous-generation instance type", "Lifecycle", ("ec2_instances",))
     for i in instances:

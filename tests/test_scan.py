@@ -1076,6 +1076,9 @@ def test_patch_baselines_and_schedules():
     assert set(rows) == {"AWS-RedHatDefaultPatchBaseline", "prod-rhel"}          # unused AWS baseline skipped
     assert rows["prod-rhel"]["PatchGroups"] == "prod" and rows["prod-rhel"]["Owner"] == "Custom"
     assert rows["AWS-RedHatDefaultPatchBaseline"]["ApprovalRules"] == "CLASSIFICATION=Security -> approve after 7 days"
+    assert rows["AWS-RedHatDefaultPatchBaseline"]["_rules"] == [
+        {"text": "CLASSIFICATION=Security -> approve after 7 days", "days": 7, "until": ""}]
+    assert rows["prod-rhel"]["_readable"] and rows["prod-rhel"]["_rules"] == []
 
     ctx = _stubbed_ctx({"ssm": [
         ("describe_maintenance_windows", {"WindowIdentities": [
