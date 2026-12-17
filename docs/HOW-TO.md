@@ -27,7 +27,7 @@ Each run produces one zip, `<Name> - AWS Situation Report - <Mon YYYY>.zip`, in 
 |---|---|
 | Excel report | A one-page Briefing, Fix First, Operations Checks, patch status, End of Support, cost, a network diagram, and one sheet per resource type |
 | HTML report | The same report as one web page with dashboards, search and sorting. It opens offline in any browser |
-| Fix Commands | A sheet, and a `... - Fix Commands.txt` file, with ready-to-run fix commands. CloudSitrep never runs them |
+| Fix Commands | A sheet, and a `... - Fix Commands.txt` file, with ready-to-run fix commands, and a `... - Fix Script.sh` that previews them and runs them check by check. CloudSitrep never runs them |
 | Tickets | Import files for Jira and ServiceNow, when there is something to fix |
 | Network Diagram | A `.drawio` file that opens in draw.io / diagrams.net (the free desktop app works offline) |
 | Scan Errors workbook | Only when some data couldn't be read. Names the problem and, when the role is short of permissions, which ones |
@@ -279,6 +279,8 @@ A separate workbook, present only when something couldn't be read. Each row name
 Every finding has a stable ID (`CS-...`), a due date and, where one exists, a ready-to-run fix command. CloudSitrep never runs the commands and its read-only role couldn't: you review them and run them with an operator role.
 
 **Fix text.** Start with Fix First and Operations Checks. The action column says what to do. Due dates follow CISA's deadline for exploited CVEs; otherwise they are 30, 90 and 180 days from first seen for High, Medium and Low (`CLOUDSITREP_DUE_DAYS` changes that).
+
+**Fix Script.** To avoid running commands one at a time, use `... - Fix Script.sh` from the zip (bash: CloudShell, Linux or Git Bash). `bash "<file>"` only previews: it lists every check, its resources and its commands, and runs nothing. `bash "<file>" --apply` runs them, asking before each check (`y` run, `n` skip, `a` run the rest, `q` quit); `--severity High` or `--only "flow logs"` narrows it. Use credentials for the account named on each check (other accounts are skipped). Fill in the settings at the top of the file (instance profile, flow-log bucket, VPN log group) for the checks that need them. Every run writes a log. Review the preview first, run it with an operator role, then re-run the scan to confirm.
 
 **Fix Commands.** Run commands from the Fix Commands sheet (also `... - Fix Commands.txt` in the zip). They are batched per account and region, for example one `AWS-RunPatchBaseline` Install for exactly the affected instances. Read each one before you run it.
 

@@ -114,17 +114,19 @@ def command_for(check: str, rtype: str, ids: list[str], region: str, name: str =
         return "\n".join(f"aws ec2 modify-instance-metadata-options --instance-id {_q(i)} --http-tokens required "
                          f"--http-endpoint enabled --region {_q(region)}" for i in ids)
     if check == "Auto Scaling launches from a stale or deprecated image" and rtype == "Auto Scaling group":
-        return ("# after publishing a launch template version with a current AMI:\n"
-                f"aws autoscaling start-instance-refresh --auto-scaling-group-name {_q(one)} --region {_q(region)}")
+        return "# after publishing a launch template version with a current AMI:\n" + "\n".join(
+            f"aws autoscaling start-instance-refresh --auto-scaling-group-name {_q(i)} --region {_q(region)}"
+            for i in ids)
     if check == "RDS automated backups off":
-        return (f"aws rds modify-db-instance --db-instance-identifier {_q(one)} --backup-retention-period 7 "
-                f"--apply-immediately --region {_q(region)}")
+        return "\n".join(f"aws rds modify-db-instance --db-instance-identifier {_q(i)} --backup-retention-period 7 "
+                         f"--apply-immediately --region {_q(region)}" for i in ids)
     if check == "Database without deletion protection" and rtype.startswith("RDS"):
-        return (f"aws rds modify-db-instance --db-instance-identifier {_q(one)} --deletion-protection "
-                f"--region {_q(region)}")
+        return "\n".join(f"aws rds modify-db-instance --db-instance-identifier {_q(i)} --deletion-protection "
+                         f"--region {_q(region)}" for i in ids)
     if check == "DynamoDB point-in-time recovery off":
-        return (f"aws dynamodb update-continuous-backups --table-name {_q(one)} "
-                f"--point-in-time-recovery-specification PointInTimeRecoveryEnabled=true --region {_q(region)}")
+        return "\n".join(f"aws dynamodb update-continuous-backups --table-name {_q(i)} "
+                         f"--point-in-time-recovery-specification PointInTimeRecoveryEnabled=true "
+                         f"--region {_q(region)}" for i in ids)
     if check == "gp2 volume (gp3 is cheaper)":
         return "\n".join(f"aws ec2 modify-volume --volume-id {_q(i)} --volume-type gp3 --region {_q(region)}"
                          for i in ids)
@@ -165,8 +167,8 @@ def command_for(check: str, rtype: str, ids: list[str], region: str, name: str =
         return (f"aws accessanalyzer create-analyzer --analyzer-name external-access --type ACCOUNT "
                 f"--region {_q(region)}  # use --type ORGANIZATION from the management or delegated admin account")
     if check == "ECR repository without scan on push":
-        return (f"aws ecr put-image-scanning-configuration --repository-name {_q(one)} "
-                f"--image-scanning-configuration scanOnPush=true --region {_q(region)}")
+        return "\n".join(f"aws ecr put-image-scanning-configuration --repository-name {_q(i)} "
+                         f"--image-scanning-configuration scanOnPush=true --region {_q(region)}" for i in ids)
     return ""
 
 
@@ -219,7 +221,7 @@ def fix_command_rows(findings) -> list[dict]:
             cmd = replacement_command(rb, region) if rb else command_for(check, rtype, b, region)
             rows.append({"Severity": g["severity"], "Due": g["due"], "Check": check, "Account": acct,
                          "Region": region, "Resources": len(b), "Command": cmd,
-                         "ResourceIds": ", ".join(b), "FindingIds": ", ".join(sorted(set(g["fids"])))[:2000]})
+                         "ResourceIds": ", ".join(b), "_ids": list(b), "FindingIds": ", ".join(sorted(set(g["fids"])))[:2000]})
     sev = {"High": 0, "Medium": 1, "Low": 2}
     rows.sort(key=lambda r: (sev.get(r["Severity"], 9), r["Due"], r["Check"], r["Account"], r["Region"]))
     return rows

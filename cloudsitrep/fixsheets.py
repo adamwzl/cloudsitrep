@@ -86,5 +86,6 @@ def write_fix_commands(wb, ops, kit) -> None:
         row[0].alignment = Alignment(wrap_text=True, vertical="top")
     sh.append(())
     sh.append(("", "", "These are never run automatically. Review each command, run it with an operator role, "
-                       "then re-run the scan to confirm. Also saved as '... - Fix Commands.txt'."))
+                       "then re-run the scan to confirm. Also saved as '... - Fix Commands.txt', and as a script that "
+                       "previews and runs them check by check: '... - Fix Script.sh'."))
     sh.cell(row=sh.max_row, column=3).font = Font(italic=True, color="666666")

@@ -295,11 +295,14 @@ def write_all(res: ScanResult, out_dir: Path, formats: list[str], account_name: 
         dpath.write_text(to_drawio(diagrams_for(inv), res.marking, report_title(res, account_name)), encoding="utf-8")
         written.append(dpath)
     if ops[0]:
+        from .fixscript import write_fix_script
         from .tickets import fix_command_rows, write_fix_commands_txt, write_ticket_csvs
         fixes = fix_command_rows(ops[0])
         if fixes:
             written.append(write_fix_commands_txt(fixes, _unique(out_dir / f"{base} - Fix Commands.txt"),
                                                   report_title(res, account_name) + " - Fix Commands"))
+            written.append(write_fix_script(fixes, _unique(out_dir / f"{base} - Fix Script.sh"),
+                                            report_title(res, account_name) + " - Fix Script", res.marking))
         tdir = _unique(out_dir / f"{base} Tickets")
         write_ticket_csvs(res, ops[0], tdir, base)
         written.append(tdir)

@@ -6,6 +6,14 @@ Builds delivered between 0.1.0 and 0.2.0 still reported version 0.1.0; they are 
 
 ## [Unreleased]
 
+### Added
+
+- `... - Fix Script.sh` next to the Fix Commands file: the same fixes as a bash script (CloudShell, Linux, Git Bash) that previews by default, and with `--apply` asks before each check (`y`/`n`/`a`/`q`). `--only` and `--severity` filter, checks for another account are skipped, placeholders (instance profile, flow-log bucket, Client VPN log group) are settings at the top, the partition comes from your credentials, commands that need values by hand are shown but never run, and each run is logged. CloudSitrep still never runs a fix itself.
+
+### Fixed
+
+- The fix command for Auto Scaling groups launching a stale or deprecated image, RDS automated backups off, databases without deletion protection, DynamoDB point-in-time recovery off and ECR repositories without scan on push covered only the first resource of a batch. Each now has one command per resource.
+
 ## [0.21.0] - 2026-12-17
 
 ### Added
