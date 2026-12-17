@@ -6,6 +6,8 @@ Builds delivered between 0.1.0 and 0.2.0 still reported version 0.1.0; they are 
 
 ## [Unreleased]
 
+## [0.23.0] - 2026-12-17
+
 ### Added
 
 - **Zombie instances.** New `zombie_instances` collector (Cost group), a *Zombie Instances* sheet, an Operations Check *EC2 instance idle for 30+ days (zombie)* (Cost, Medium, one finding per instance), a `aws ec2 stop-instances` fix command (stop only), and a *Zombie instances* figure in the Briefing's Cost panel (status *Watch* when above zero). A zombie is a running instance launched 30+ days ago whose daily peak CPU stayed under 5% and daily network in plus out under 5 MB on every one of the last 30 full UTC days (Compute Optimizer's idle rule with a 30-day lookback, from CloudWatch, so it works in GovCloud too). It needs data on 25 of the 30 days (otherwise *Not enough data*), restarts its clock when an instance is stopped and started (LaunchTime), and an instance tagged `ZombieIgnore=true` is listed as *Exempt (tag)*. Costs about $0.05 per 1,000 instances per region in CloudWatch GetMetricData charges. No new permissions.
