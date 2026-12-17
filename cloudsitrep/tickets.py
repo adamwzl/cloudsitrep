@@ -65,6 +65,10 @@ _PATCH_INSTALL = ("Missing critical or security patches", "Missing patch fixes a
                   "Missing patches and no schedule installs them", "Critical or security patch missing over 30 days")
 
 
+_INSPECTOR_PATCH = ("Inspector finds critical/high CVEs that Patch Manager calls compliant",
+                    "Inspector: known-exploited CVE (CISA KEV) present")
+
+
 def _run_patch(ids, region, operation="Install") -> str:
     reboot = "RebootIfNeeded" if operation == "Install" else "NoReboot"
     return ("aws ssm send-command --document-name AWS-RunPatchBaseline "
@@ -153,6 +157,13 @@ def command_for(check: str, rtype: str, ids: list[str], region: str, name: str =
         return "\n".join(f"aws ec2 modify-client-vpn-endpoint --client-vpn-endpoint-id {_q(i)} "
                           f"--connection-log-options Enabled=true,CloudwatchLogGroup=<LOG-GROUP> --region {_q(region)}"
                           for i in ids)
+    if check in _INSPECTOR_PATCH and rtype in ("EC2 Instance", "AWS_EC2_INSTANCE") and one.startswith("i-"):
+        return _run_patch([i for i in ids if i.startswith("i-")], region)
+    if check == "Security Hub not enabled in region":
+        return f"aws securityhub enable-security-hub --enable-default-standards --region {_q(region)}"
+    if check == "No IAM Access Analyzer in region":
+        return (f"aws accessanalyzer create-analyzer --analyzer-name external-access --type ACCOUNT "
+                f"--region {_q(region)}  # use --type ORGANIZATION from the management or delegated admin account")
     if check == "ECR repository without scan on push":
         return (f"aws ecr put-image-scanning-configuration --repository-name {_q(one)} "
                 f"--image-scanning-configuration scanOnPush=true --region {_q(region)}")
@@ -276,6 +287,9 @@ def _description(f, plain: bool = True) -> str:
              f"First seen: {f.first_seen}  Due: {f.due} ({f.due_basis})"]
     if getattr(f, "fix", ""):
         parts.append("Fix command (review before running):\n" + f.fix)
+    from .checkdocs import reference_for
+    if reference_for(f.check):
+        parts.append(f"Reference: {reference_for(f.check)}")
     parts.append(f"CloudSitrep finding ID: {f.finding_id}")
     return "\n".join(parts)
 

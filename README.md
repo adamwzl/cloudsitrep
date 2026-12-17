@@ -15,6 +15,8 @@ It works the same in both partitions: GovCloud is detected automatically and use
 
 **Portable and offline:** `cloudsitrep-portable.zip` (attached to every release, or `python3 tools/make_bundle.py dist/`) is the whole tool in one file. Unzip it anywhere with Python 3.9+ (AWS CloudShell, a Linux host, Windows) and run `./run.sh` or `run.cmd`: nothing is downloaded or installed, and on a network with no internet it works through VPC endpoints (`preflight` lists the ones you need). See [docs/PORTABLE.md](docs/PORTABLE.md) and, for CloudShell, [CLOUDSHELL.md](CLOUDSHELL.md). Release history is in [CHANGELOG.md](CHANGELOG.md).
 
+Step-by-step guide for admins (setup, scanning, reading the report, acting on findings, troubleshooting): [docs/HOW-TO.md](docs/HOW-TO.md).
+
 MIT licensed.
 
 ## Install
@@ -127,13 +129,13 @@ It carries the report's marking as a banner fixed to the top and bottom of the w
 
 ## The report
 
-Sheets, in order. Tabs are grouped by section and coloured by it (Excel can't fold tabs themselves, so the Briefing's workbook guide is the collapsible index). Every sheet's first row is a navigation bar: `< Briefing`, `< Previous`, `Next >` and where you are; it stays in view while you scroll and doesn't print. On data sheets the column headers are on row 2. Instance IDs on the patch, SSM and findings sheets link to the instance on EC2 Instances:
+Sheets, in order. A resource type with nothing to report gets no sheet: the Summary lists it under *Nothing found*, and the workbook guide says how many were left out (set `CLOUDSITREP_KEEP_EMPTY_SHEETS=1` to keep a sheet for every type). Systems Manager, patching and lifecycle sheets are always written, empty or not. Tabs are grouped by section and coloured by it (Excel can't fold tabs themselves, so the Briefing's workbook guide is the collapsible index). Every sheet's first row is a navigation bar: `< Briefing`, `< Previous`, `Next >` and where you are; it stays in view while you scroll and doesn't print. On data sheets the column headers are on row 2. Instance IDs on the patch, SSM and findings sheets link to the instance on EC2 Instances:
 
 | Sheet | What it shows |
 |---|---|
 | **Briefing** | One printable page: bottom line, key figures against the last run with the change (including resources past end of support and ending within 180 days), compliance trend, a red line naming any read-only IAM actions the scan role is missing (full list in the Scan Errors workbook), top 10 actions, what changed. Key figures and top actions are links to the sheet (or finding) behind them. Below it, the **workbook guide**: the tab-colour legend, and each section as a +/- group of links to its sheets with a line on what each shows and its size |
 | **Summary** | Account(s), regions, scan status (and regions denied by organization SCPs, listed separately), patch compliance headline, resource counts with links |
-| **Fix First** | The instances to fix first, ranked by a published score: missing fixes for exploited CVEs (CISA KEV), critical/security patches and how long they've been missing, a public IP, an internet-facing load balancer, security groups open to the internet, IMDSv1. Every point is spelled out in **Why**. The Briefing opens with the top 5 |
+| **Fix First** | The instances, and other resources past or near end of support (databases, brokers, clusters, functions), to fix first, ranked by a published score: missing fixes for exploited CVEs (CISA KEV), critical/security patches and how long they've been missing, a public IP, an internet-facing load balancer, security groups open to the internet, IMDSv1. Every point is spelled out in **Why**. The Briefing opens with the top 5 |
 | **Operations Checks** | Every finding with severity, resource, detail, suggested action, **due date**, **fix command** and a stable **finding ID**, highest severity first (patching leads), then a status line per check |
 | **Fix Commands** | The AWS CLI command that fixes each check, batched per account and region (for example one `AWS-RunPatchBaseline` Install for exactly the affected instances). Also saved as `... - Fix Commands.txt`. CloudSitrep never runs them |
 | **Patch Dashboard** | Fleet patch status, key figures, breakdown by OS, region and patch group, most widespread missing patches |
@@ -282,8 +284,11 @@ Findings resolved since the last sitrep are exported as Resolved. Findings whose
 | Target of an internet-facing load balancer | 10 |
 | Security group open to the internet on SSH, RDP or WinRM (any other port: 10) | 20 |
 | IMDSv1 allowed | 5 |
+| Other resource past end of support (End of Support register: RDS, Lambda, EKS, MQ, MSK, EMR, ...) | 30 |
+| Other resource ending support within 180 days, or deprecated | 10 |
+| ... and that MQ broker, RDS instance or SageMaker notebook is open to the internet | 15 |
 
-Only running instances with something to patch (or whose patch state is unknown) are ranked; exposure on its own is a Security finding.
+Only running instances with something to patch (or whose patch state is unknown), and non-EC2 resources on the End of Support register, are ranked (the **ResourceType** column says which); exposure on its own is a Security finding.
 
 ## Known-exploited vulnerabilities and patch aging
 

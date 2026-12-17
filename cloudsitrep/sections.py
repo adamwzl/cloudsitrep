@@ -1,7 +1,7 @@
 """The workbook's sections (tab groups and colours), the one-line sheet notes, and which collector rows count as resources."""
 from __future__ import annotations
 
-
+import os
 
 
 # Workbook sections: tabs are ordered and coloured by section so related sheets sit together.
@@ -195,3 +195,23 @@ def section_of(key: str) -> str:
 
 NOT_RESOURCES = ("software_inventory", "patch_compliance", "patch_details", "ssm_managed_nodes", "cost_by_service",
                  "cost_forecast", "cost_optimization_hub", "compute_optimizer")  # rows about instances
+
+
+# Sections whose sheets stay even when empty: patching comes first, and "no missing patches" or "nothing past
+# end of support" is itself the answer a reader is looking for
+ALWAYS_SECTIONS = ("Systems Manager", "Patching", "Lifecycle")
+
+
+def keep_empty_sheets() -> bool:
+    """CLOUDSITREP_KEEP_EMPTY_SHEETS=1 keeps a sheet for every collector, even with nothing found."""
+    return os.environ.get("CLOUDSITREP_KEEP_EMPTY_SHEETS", "").strip().lower() in ("1", "true", "yes", "on")
+
+
+def empty_collectors(res) -> list:
+    """Collectors with no rows and no problem reading them (not enabled / not in region counts as nothing
+    found): they get no sheet, only a line on the Summary. One that failed or was denied keeps its sheet."""
+    if keep_empty_sheets():
+        return []
+    problem = {e.get("Collector") for e in res.errors if e.get("Severity") != "info"}
+    return [c for c in res.collectors
+            if section_of(c.key) not in ALWAYS_SECTIONS and not res.rows.get(c.key) and c.key not in problem]

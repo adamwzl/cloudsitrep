@@ -293,10 +293,10 @@ def dashboard_html(res: ScanResult, ops, sheet_names: set[str]) -> str:
         rows = "".join(
             f'<tr><td class="rank">{r["Rank"]}</td><td><a href="#sheet=Fix%20First&row={r["Rank"] + 2}">'
             f'{_e(r["Name"] or r["InstanceId"])}</a><div class="muted small">{_e(r["InstanceId"])} - {_e(r["Account"])} '
-            f'{_e(r["Region"])}</div></td><td class="score">{r["Score"]}</td><td>{_e(r["Why"])}</td></tr>'
+            f'{_e(r["Region"])}{" - " + _e(r["ResourceType"]) if r.get("ResourceType", "EC2 Instance") != "EC2 Instance" else ""}</div></td><td class="score">{r["Score"]}</td><td>{_e(r["Why"])}</td></tr>'
             for r in ff[:5])
         cards.append(f'<section class="card wide"><h3>Fix these {min(5, len(ff))} first</h3>'
-                     f'<table class="mini fix"><thead><tr><th>#</th><th>Instance</th><th>Score</th><th>Why</th></tr>'
+                     f'<table class="mini fix"><thead><tr><th>#</th><th>Resource</th><th>Score</th><th>Why</th></tr>'
                      f'</thead><tbody>{rows}</tbody></table>'
                      f'<a class="more" href="#sheet=Fix%20First">All {len(ff)} ranked &rsaquo;</a></section>')
     # cost

@@ -44,7 +44,7 @@ def write_operations_checks(wb, res: ScanResult, ops, kit) -> None:
     sh.append(("Check status",))
     crow = sh.max_row
     sh.cell(row=crow, column=1).font = Font(bold=True)
-    cols = ("Findings", "Category", "Check", "Checked", "Status")   # lines up with the widths above
+    cols = ("Findings", "Category", "Check", "Checked", "Status", "Reference")   # lines up with the widths above
     sh.append(cols)
     for c in range(1, len(cols) + 1):
         cell = sh.cell(row=sh.max_row, column=c)

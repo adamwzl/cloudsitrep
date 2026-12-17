@@ -74,9 +74,39 @@ try:
 except OSError:   # missing/unreadable file: no flags rather than a crash
     _TABLE = []
 
+# Windows 11 build -> feature version. SSM reports the build as PlatformVersion (10.0.22631);
+# Microsoft's Windows 11 release information page maps build to version. Support ends per version.
+WINDOWS_11_BUILDS = {"22621": "22H2", "22631": "23H2", "26100": "24H2", "26200": "25H2"}
+
+
+def _windows_client(m) -> tuple[str, None]:
+    """Windows 10/11 client. LTSC/IoT have their own lifecycle, so they never take the plain row.
+    Windows 11 is only dated when the string carries a build we can map to a feature version."""
+    text = m.string
+    major = m[1]
+    if re.search(r"ltsc|ltsb|\biot\b", text):
+        return f"Windows {major} LTSC", None
+    if major == "11":
+        b = re.search(r"\b10\.0\.(\d{5})\b", text)
+        ver = WINDOWS_11_BUILDS.get(b[1]) if b else None
+        return (f"Windows 11 {ver}" if ver else "Windows 11"), None
+    return "Windows 10", None
+
+
+def _sles(m) -> tuple[str, str]:
+    """SLES 12 keeps one row; SLES 15 support is per service pack (SSM reports 15.6 = SP6)."""
+    major = m[1]
+    sp = m[2] or m[3]
+    if major == "15" and sp and sp != "0":
+        return f"SLES 15 SP{sp}", f"15.{sp}"
+    return f"SLES {major}", f"{major}.{sp}" if sp else major
+
+
 _PATTERNS: list[tuple[re.Pattern, callable]] = [
     (re.compile(r"windows[\s_-]*server[\s_-]*(20\d\d)(?:[\s_-]*(r2))?"),
      lambda m: (f"Windows Server {m[1]}{' R2' if m[2] else ''}", None)),
+    # Client Windows: never when "server" appears, and "windows 10.0.x" (a build number) is not Windows 10.
+    (re.compile(r"^(?!.*server).*?windows[\s_-]*(10|11)(?![.\d])"), _windows_client),
     (re.compile(r"(?:\brhel|red\s*hat\s*enterprise\s*linux(?:\s*server)?)[\s_-]*(\d{1,2})(?:\.(\d{1,2}))?"),
      lambda m: (f"RHEL {m[1]}", f"{m[1]}.{m[2]}" if m[2] else m[1])),
     (re.compile(r"(?:amazon\s*linux\s*2023|\bal2023)"), lambda m: ("Amazon Linux 2023", None)),
@@ -92,8 +122,7 @@ _PATTERNS: list[tuple[re.Pattern, callable]] = [
      lambda m: (f"AlmaLinux {m[1]}", f"{m[1]}.{m[2]}" if m[2] else m[1])),
     (re.compile(r"oracle\s*linux[^0-9]{0,20}(\d{1,2})(?:\.(\d{1,2}))?"),
      lambda m: (f"Oracle Linux {m[1]}", f"{m[1]}.{m[2]}" if m[2] else m[1])),
-    (re.compile(r"(?:sles|suse\s*linux\s*enterprise\s*server)[\s_-]*(\d{2})(?:[\s_-]*sp(\d))?"),
-     lambda m: (f"SLES {m[1]}", f"{m[1]} SP{m[2]}" if m[2] else m[1])),
+    (re.compile(r"(?:sles|suse\s*linux\s*enterprise\s*server)[\s_-]*(\d{2})(?:[\s_-]*sp(\d)|\.(\d))?"), _sles),
     (re.compile(r"debian[^0-9]{0,20}(\d{1,2})"), lambda m: (f"Debian {m[1]}", m[1])),
 ]
 

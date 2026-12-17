@@ -21,7 +21,7 @@ def workbook_guide(wb, sheet_for: dict) -> list[tuple[str, str, str, list[tuple[
 
 
 def write_workbook_guide(wb, sheet_for: dict, Font, head_font, head_fill, link_font, collapsed: bool = True,
-                         counts: dict | None = None) -> None:
+                         counts: dict | None = None, skipped: int = 0) -> None:
     """Workbook guide at the foot of the Briefing: a colour legend for the tab sections, each
     section a collapsible group (+/-) listing its sheets as links with a one-line description."""
     from openpyxl.styles import Alignment, PatternFill
@@ -70,6 +70,10 @@ def write_workbook_guide(wb, sheet_for: dict, Font, head_font, head_fill, link_f
             sh.row_dimensions.group(hr + 1, sh.max_row, outline_level=1, hidden=collapsed)
             if collapsed:
                 sh.row_dimensions[hr].collapsed = True
+    if skipped:
+        sh.append((f"{skipped} resource type(s) had nothing to report and have no sheet; the Summary lists them. "
+                   "A scan setting (see the README) keeps a sheet for every type.",))
+        sh.cell(row=sh.max_row, column=1).font = Font(italic=True, color="666666")
     # the Briefing is now more than one page: fit to width only
     sh.page_setup.fitToHeight = 0
 

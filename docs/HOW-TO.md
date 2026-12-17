@@ -1,0 +1,442 @@
+# CloudSitrep how-to
+
+A step-by-step guide for the admin who runs the scan and acts on the report. It covers version 0.18.0 and later. Details live in the [README](../README.md), the [CloudShell guide](../CLOUDSHELL.md) and the [portable / offline guide](PORTABLE.md).
+
+Contents:
+
+1. [What you get](#1-what-you-get)
+2. [Get CloudSitrep](#2-get-cloudsitrep)
+3. [Set up access (IAM)](#3-set-up-access-iam)
+4. [Quick start in AWS CloudShell](#4-quick-start-in-aws-cloudshell)
+5. [Run a scan](#5-run-a-scan)
+6. [Read the report, top down](#6-read-the-report-top-down)
+7. [Act on findings](#7-act-on-findings)
+8. [Export just what you need](#8-export-just-what-you-need)
+9. [After an upgrade: update the role](#9-after-an-upgrade-update-the-role)
+10. [Long scans and CloudShell timeouts](#10-long-scans-and-cloudshell-timeouts)
+11. [Troubleshooting](#11-troubleshooting)
+12. [Quick reference](#12-quick-reference)
+
+## 1. What you get
+
+CloudSitrep reads one account, or a whole AWS Organization, and writes one report that answers three questions: is the fleet patched, what do I fix first, and what needs doing. It only reads. Every AWS call is a Describe, List or Get, and nothing in your account is changed.
+
+Each run produces one zip, `<Name> - AWS Situation Report - <Mon YYYY>.zip`, in `~/cloudsitrep-output` (Windows: `%USERPROFILE%\cloudsitrep-output`). Inside:
+
+| Item | What it is |
+|---|---|
+| Excel report | A one-page Briefing, Fix First, Operations Checks, patch status, End of Support, cost, a network diagram, and one sheet per resource type |
+| HTML report | The same report as one web page with dashboards, search and sorting. It opens offline in any browser |
+| Fix Commands | A sheet, and a `... - Fix Commands.txt` file, with ready-to-run fix commands. CloudSitrep never runs them |
+| Tickets | Import files for Jira and ServiceNow, when there is something to fix |
+| Network Diagram | A `.drawio` file that opens in draw.io / diagrams.net (the free desktop app works offline) |
+| Scan Errors workbook | Only when some data couldn't be read. Names the problem and, when the role is short of permissions, which ones |
+
+It runs on **Linux (including AWS CloudShell) and Windows**, in AWS commercial and GovCloud (US). It needs Python 3.9 or newer; CloudShell already has it.
+
+## 2. Get CloudSitrep
+
+Pick one.
+
+### Option A: the release zip (recommended, and the only option for production)
+
+Download `cloudsitrep-portable.zip` from the [latest release](https://github.com/adamwzl/cloudsitrep/releases/latest). Nothing else is downloaded or installed when you run it: boto3 and openpyxl are inside.
+
+```bash
+curl -fsSLO https://github.com/adamwzl/cloudsitrep/releases/latest/download/cloudsitrep-portable.zip
+unzip -o cloudsitrep-portable.zip && cd cloudsitrep
+```
+
+On Windows, download the same zip, then extract it:
+
+```powershell
+tar -xf cloudsitrep-portable.zip
+cd cloudsitrep
+```
+
+Extract the files as they are. Anything that converts line endings (`unzip -a`, some FTP transfers) changes `run.sh` or `run.cmd`, and the integrity check then refuses to run. On Windows, use `run.cmd` wherever this guide says `./run.sh`.
+
+### Check the download
+
+Every release lists two digests in `DIGESTS.txt`: the zip's SHA-256, and the digest of the bundle's manifest. Compare both with your own.
+
+```bash
+sha256sum cloudsitrep-portable.zip      # Windows: Get-FileHash cloudsitrep-portable.zip
+./run.sh verify                          # prints the manifest digest
+```
+
+For a signature check, also download `cloudsitrep-portable.zip.sigstore.json` from the release, then run this on a connected machine:
+
+```bash
+python3 -m pip install sigstore
+python3 -m sigstore verify github cloudsitrep-portable.zip \
+  --bundle cloudsitrep-portable.zip.sigstore.json \
+  --cert-identity https://github.com/adamwzl/cloudsitrep/.github/workflows/release.yml@refs/tags/v0.18.0
+```
+
+Replace `v0.18.0` with the release you downloaded. This pins the signature to the release workflow and that tag, not just to the repository.
+
+Every run also checks each bundled file against its manifest and refuses to start if anything changed (exit code 5).
+
+### Option B: git, in CloudShell or on Linux
+
+This builds the same bundle a release holds (pinned packages, SBOM, integrity manifest), locally and unsigned. It takes about a minute and needs internet access to PyPI.
+
+```bash
+git clone https://github.com/adamwzl/cloudsitrep ~/cloudsitrep-src     # first time
+cd ~/cloudsitrep-src && git pull                                       # every time after that
+./tools/from-git.sh                                                    # builds and unpacks into ~/cloudsitrep
+cd ~/cloudsitrep && ./run.sh menu
+```
+
+To try an unmerged branch, run `git fetch && git checkout <branch>`, then `./tools/from-git.sh` again. Reports and resume data stay in `~/cloudsitrep-output`.
+
+### Option C: pip
+
+```bash
+git clone https://github.com/adamwzl/cloudsitrep.git && cd cloudsitrep
+pip install .
+cloudsitrep            # opens the menu
+```
+
+`python -m cloudsitrep ...` works without installing. Everywhere below, `./run.sh <command>` and `cloudsitrep <command>` are the same.
+
+## 3. Set up access (IAM)
+
+CloudSitrep uses whatever credentials the AWS SDK finds: CloudShell, `aws configure`, `aws sso login`, an instance role, environment variables, or `-p <profile>`.
+
+The identity that runs the scan needs read access. There are two ways to give it:
+
+- AWS's managed `ReadOnlyAccess` policy, or
+- the least-privilege policy in `policies/cloudsitrep-readonly.json` (185 read-only actions). It never grants secret values: no `GetSecretValue`, `GetParameter` or `Decrypt`.
+
+You can regenerate the policy from the installed version at any time:
+
+```bash
+./run.sh policy > cloudsitrep-readonly.json
+```
+
+The Cost sheets also need Cost Explorer turned on and billing access for the role.
+
+### One account
+
+Create an IAM policy from `cloudsitrep-readonly.json`, attach it to the user or role you scan with, and you are done.
+
+### Several accounts: a hub and a member role
+
+One run can scan every account in an Organization and write one combined report. You run it from a **hub** account and it assumes a read-only role in each **member** account.
+
+1. **Deploy the member role** to every member account. The template creates a role named `CloudSitrepReadOnly` that trusts your hub account. Print it, then deploy it as a CloudFormation StackSet (or a stack per account) and set the `HubAccountId` parameter to the hub account's ID:
+
+   ```bash
+   ./run.sh policy --member-role-template > cloudsitrep-member-role.cfn.json
+   ```
+
+   The same file is in the repo as `policies/cloudsitrep-member-role.cfn.json`.
+
+2. **Give the hub identity the hub policy**: the read-only actions, plus permission to assume the member role and list the Organization's accounts.
+
+   ```bash
+   ./run.sh policy --hub > cloudsitrep-hub.json
+   ```
+
+   The same file is in the repo as `policies/cloudsitrep-hub.json`.
+
+3. **Scan**, from the management account or a delegated administrator:
+
+   ```bash
+   ./run.sh --org                                        # every active account in the Organization
+   ./run.sh --accounts 111122223333,444455556666         # only these accounts
+   ./run.sh --org --role-name OpsReadOnly                # if your member role has another name
+   ```
+
+If you use a different role name, create the member role template and the hub policy with the same name: `./run.sh policy --member-role-template --role-name OpsReadOnly` and `./run.sh policy --hub --role-name OpsReadOnly`.
+
+An account whose role can't be assumed is listed in Scan Errors and the rest are still scanned.
+
+### GovCloud
+
+Do the same steps inside the GovCloud partition: policies, member roles and the hub are all per partition, and a commercial hub can't assume roles in GovCloud. CloudSitrep detects GovCloud on its own and uses FIPS endpoints there by default (`--fips` turns them on in commercial too). GovCloud spend data lives in the linked commercial account, so the Cost sheet shows right-sizing only. Run `./run.sh -s cost` in the commercial account for spend.
+
+## 4. Quick start in AWS CloudShell
+
+Open CloudShell from the console, in the account you want to scan (or in the hub account for several accounts).
+
+```bash
+curl -fsSLO https://github.com/adamwzl/cloudsitrep/releases/latest/download/cloudsitrep-portable.zip
+unzip -o cloudsitrep-portable.zip && cd cloudsitrep
+./run.sh menu
+```
+
+Or upload the zip with **Actions > Upload file** instead of using `curl`. Pick **1. Full sitrep**, press Enter at each question, and confirm. When it finishes it prints a line like this:
+
+```
+ Download:   /home/cloudshell-user/cloudsitrep-output/<Name> - AWS Situation Report - Dec 2026.zip
+```
+
+Go to **Actions > Download file**, paste the path (everything after "Download:"), and download it. Unzip it on your computer and open the `.html` or `.xlsx` file in `Report/`.
+
+Keep using the same output folder from month to month. It holds the history that the next report compares against.
+
+## 5. Run a scan
+
+### The menu
+
+```bash
+./run.sh menu          # Windows: run.cmd menu
+```
+
+| Choice | What it does | Use it for |
+|---|---|---|
+| 1. Full sitrep | Every service group | The complete monthly report |
+| 2. Patching sitrep | EC2, Systems Manager and Patch Manager only | The quickest patch status check |
+| 3. Repeat last scan | Your previous answers, unchanged | Rerunning, or resuming after a dropped session |
+| 4. Custom scan | Service groups, resource types, regions, formats and folder you choose | Anything else |
+| 5. Network check | Scans nothing; tests that every AWS endpoint can be reached | Hosts with no internet |
+| 6. Export / drill-down | One sheet on its own, filtered | See [section 8](#8-export-just-what-you-need) |
+| q. Quit | | |
+
+Type `b` at any question to go back one step (at the first question it returns to the main menu). Ctrl+C cancels.
+
+The menu then asks, as needed:
+
+- **Credentials**: the default credentials, or one of your AWS profiles.
+- **Regions**: all US regions, all enabled regions, or a list you type.
+- **Friendly account name**, used in the report title and file names.
+- **Classification** of the report. The choices depend on the account's partition:
+  - commercial account: FOR INTERNAL USE ONLY, or CUI
+  - GovCloud account: CUI, or COMPANY CONFIDENTIAL (or `<your organization> CONFIDENTIAL`, after it asks for the organization name)
+
+  CUI is your call, not the partition's: it depends on what the information is.
+- **FIPS endpoints**: say yes for any federal system, commercial or GovCloud.
+
+It remembers every answer (never credentials) in `~/cloudsitrep-output/.cloudsitrep-menu.json`, so the next run is Enter, Enter. Before it starts, it shows a summary and the **same scan as a command line**, which you can reuse in a scheduled job.
+
+### The command line
+
+```bash
+./run.sh                                          # everything, all enabled regions, Excel + HTML
+./run.sh -s patching,ec2_instances                # patch report only (fast)
+./run.sh -r us-gov-west-1,us-gov-east-1 -n "PROD-GOV"
+./run.sh -r us,eu-west-1                          # all enabled US regions plus one more
+./run.sh -p prod-readonly                         # a named AWS profile
+./run.sh --boundary regions.txt --fips            # regions (and accounts) from a file, FIPS endpoints
+./run.sh --marking CUI --organization "Acme Corp" # report banner
+./run.sh list                                     # every group and resource type you can pass to -s
+```
+
+The groups for `-s` are `core`, `ssm`, `patching`, `ops`, `iam`, `stack` and `cost`. You can also pass resource-type keys such as `ec2_instances`. Formats for `-f` are `xlsx`, `html`, `csv` and `json` (default `xlsx,html`).
+
+`./run.sh` is the same as `./run.sh scan`. See `./run.sh scan --help` for every option.
+
+The exit code tells a scheduler how it went: 0 complete, 3 partial (some data couldn't be read; the report is still written), 4 failed, 2 usage or credentials error, 5 integrity check failed.
+
+### Marking
+
+Reports carry a handling banner: FOR INTERNAL USE ONLY in commercial, COMPANY CONFIDENTIAL in GovCloud. Use `--marking CUI` (and optionally `--cui-designation "Controlled by: ..."`) if the information is CUI. `--marking none` turns it off. Handle the download accordingly.
+
+## 6. Read the report, top down
+
+Work from the top of the report and stop when you have what you need. Every figure on the Briefing links to the sheet behind it, and every sheet's top row links back.
+
+### 1. Briefing
+
+One printable page: the bottom line, key figures against the last sitrep (patch compliance, instances missing fixes for exploited CVEs, resources past end of support), the top 10 actions, and what changed. If the scan role is missing read-only permissions, a red line says how many and names the first few (see [section 9](#9-after-an-upgrade-update-the-role)).
+
+### 2. Fix First
+
+The instances to fix first, ranked by known-exploited CVEs (CISA KEV), internet exposure and patch age. Each row spells out why it is on the list.
+
+### 3. Operations Checks
+
+Every finding: severity, resource, detail, the action to take (the fix text), due date, fix command and a stable finding ID. It covers unpatched or unmanaged instances, missing backups, alarms firing, expiring certificates, open security groups, idle resources costing money, and more.
+
+### 4. The sheets behind them
+
+| Sheet | Open it to see |
+|---|---|
+| Patch Dashboard, Patch Compliance | Fleet patch status, then one row per instance, worst first |
+| Missing Patches | Every missing patch, exploited CVEs first, and how long it has been missing |
+| Patch Coverage | Which schedule patches each instance, and missing patches no schedule will install |
+| Patch Run Failures, Maintenance Window Runs | Whether patching actually ran |
+| Inspector Findings | Amazon Inspector CVEs, where Inspector is on |
+| End of Support | Everything past, or within 180 days of, end of support: operating systems, Lambda runtimes, RDS and database engines, EKS, Elastic Beanstalk, ElastiCache, OpenSearch |
+| Changes | New, resolved and not re-checked findings since the last sitrep |
+| SSM Not Managed | EC2 instances Systems Manager can't reach, with the likely cause and fix |
+| Cost | Spend by service, AWS's forecast and savings recommendations |
+| Network Diagram | One picture per account and region: VPCs, subnets coloured by what their route table does (public, private via NAT, private via transit / VPN, isolated), the instances, load balancers and databases in each, and the gateways and links between them |
+| Everything else | One sheet per resource type, grouped by section and coloured by tab |
+
+For the network diagram, the full scan (choice 1) gives the most complete picture, because NAT gateways, endpoints and transit gateways come from the `ops` group. The `.drawio` file next to the report opens in draw.io / diagrams.net for editing.
+
+### Scan Errors
+
+A separate workbook, present only when something couldn't be read. Each row names the service, region, error code and message. A finding whose data couldn't be read is carried forward as "not re-checked", never shown as resolved. If the scan role lacks permissions, it also has a **Missing permissions** table (see [section 9](#9-after-an-upgrade-update-the-role)).
+
+## 7. Act on findings
+
+Every finding has a stable ID (`CS-...`), a due date and, where one exists, a ready-to-run fix command. CloudSitrep never runs the commands and its read-only role couldn't: you review them and run them with an operator role.
+
+**Fix text.** Start with Fix First and Operations Checks. The action column says what to do. Due dates follow CISA's deadline for exploited CVEs; otherwise they are 30, 90 and 180 days from first seen for High, Medium and Low (`CLOUDSITREP_DUE_DAYS` changes that).
+
+**Fix Commands.** Run commands from the Fix Commands sheet (also `... - Fix Commands.txt` in the zip). They are batched per account and region, for example one `AWS-RunPatchBaseline` Install for exactly the affected instances. Read each one before you run it.
+
+Instances in an Auto Scaling group or Elastic Beanstalk environment get a different fix: patch the image or platform (an instance refresh, or a Beanstalk platform update), because patching the instance itself is lost when it is replaced.
+
+**Tickets.** The `Tickets` folder in the zip holds import files keyed on the finding ID, so a finding is never raised twice:
+
+- ServiceNow: import `... - Tickets (ServiceNow).csv` using the included transform script and `ServiceNow - how to import.txt`.
+- Jira: import `... - Jira 1 - new issues.csv`, then `... - Jira 2 - updates.csv`.
+
+**Keep tickets in step.** Before each run, export your Jira issues (search `labels = cloudsitrep`, Export > CSV) to `jira-issues.csv` in the output folder, or pass `--jira-issues FILE`. Existing issues are then updated instead of created again. Resolved findings export as resolved. Findings that couldn't be re-checked are left out, so a throttled region never closes a ticket.
+
+**Run again next month** into the same output folder. The Briefing and the Changes sheet compare against the last sitrep.
+
+## 8. Export just what you need
+
+To get one list without a full report, such as stopped EC2 instances only, use the menu or `./run.sh export`. The result is a small file with one sheet per choice, the report's marking, and filters on the header row. It is saved in `~/cloudsitrep-output/exports/`.
+
+### From the menu
+
+Choose **6. Export / drill-down**, then:
+
+1. **Source.** "Data from the last scan" doesn't scan again: every scan saves its sheets for exports. "Scan only what I pick now" scans just what those sheets need; EC2 Instances alone takes seconds.
+2. **Sheets.** Any resource type, or report sheets such as Operations Checks, Fix First, Patch Compliance, Missing Patches, SSM Not Managed or End of Support. Each is listed with its row count.
+3. **Filters.** For sheets with a run state (EC2 and RDS instances, for example) it first asks **All / Running only / Stopped only**, with counts. Then it offers the columns that have a short list of values (State, Region, Severity, Engine), showing each value's count, for example `running (12), stopped (3)`. Pick the values to keep, add more filters, or press Enter when done. `b` goes back.
+4. **Format.** Excel, CSV, or both.
+
+The menu then prints the same export as a command line, to reuse later.
+
+### From the command line
+
+```bash
+./run.sh export --list                                           # every sheet, its row count, and the saved scans
+./run.sh export -s ec2_instances --where State=stopped           # stopped EC2 instances
+./run.sh export -s ec2_instances,rds_instances --state stopped   # stopped rows on every sheet with a run state
+./run.sh export -s operations_checks --where Severity=High
+./run.sh export -s ec2_instances --where "Region~us-east" --where State!=terminated
+./run.sh export -s ec2_instances --columns InstanceId,State,Region -f csv
+./run.sh export -s ec2_instances --scan -r us-east-1             # scan just this now, instead of saved data
+```
+
+`--where` takes `COLUMN=A,B` (any of the values), `COLUMN!=A` (leave out) or `COLUMN~text` (contains), and ignores case. Repeat it to combine filters (AND). Prefix a sheet key (`ec2_instances.State=stopped`) to limit a filter to one sheet. A column that none of the chosen sheets has is an error, so a typo never exports every row. `--from FILE` picks a particular saved scan.
+
+## 9. After an upgrade: update the role
+
+Each version can add checks. A check whose permission the scan role doesn't have shows up as an access-denied error, the scan carries on, and the affected sheets are empty or incomplete.
+
+CloudSitrep tells you when this happens. Look for this line on the Briefing, in the HTML dashboard and in the console:
+
+> The scan role is missing N read-only permission(s), so M sheet(s) are empty or incomplete: ...
+
+It names the first six actions. The **Scan Errors** workbook has a **Missing permissions** table with the full list: each action, the accounts it is missing in, and the sheets that are affected.
+
+To fix it:
+
+1. Regenerate the policy from the version you now run: `./run.sh policy > cloudsitrep-readonly.json` (add `--hub` for the hub identity).
+2. Replace the policy on the scan role. Policy changes apply at once.
+3. For several accounts, redeploy the member role stack (`./run.sh policy --member-role-template`) and the hub policy. The role in each member account carries the same permissions.
+4. Run the scan again.
+
+If you use AWS's managed `ReadOnlyAccess`, you may still see this line for a few services it doesn't cover; add those actions from the table to a small extra policy. Denials that come from an organization policy (SCP), a VPC endpoint policy or an explicit deny are not counted as missing permissions, because a role update can't fix them.
+
+After any upgrade, check `./run.sh --version` matches the release you expect.
+
+## 10. Long scans and CloudShell timeouts
+
+CloudShell ends a session after 20 to 30 minutes without keyboard input (10 minutes in GovCloud), and a running scan doesn't count as input.
+
+- **Resume.** Each finished task is saved under `~/cloudsitrep-output/.cloudsitrep-resume/`. If your session drops, run the same scan again within 12 hours (in the menu: **Repeat last scan**). It prints `Resuming an interrupted scan: N task(s) already done`, and only the task that was running is lost. Use `--no-resume` to start over.
+- **See how far it got:** `cat ~/cloudsitrep-output/last-run.log`. A `... still running:` line names a slow task.
+- **Slow tasks are stopped.** A task still running after 15 minutes is stopped at its next AWS call and listed in Scan Errors as `TaskTimeout`, so the rest of the report still arrives. Change the limit with `CLOUDSITREP_TASK_MINUTES` (0 = no limit).
+- **Keep the session alive** by pressing a key now and then. For very large accounts, scan fewer groups with `-s`, or run from an EC2 instance.
+
+## 11. Troubleshooting
+
+### No internet: VPC endpoints only
+
+CloudSitrep calls nothing but the AWS APIs, so it runs on a host with no internet when the VPC has endpoints for the services it reads. Copy the release zip to the host however your site allows (S3 through a VPC endpoint, a file share, removable media).
+
+Then check the network before the first scan. Use menu choice **5. Network check**, or:
+
+```bash
+./run.sh preflight -r us-east-1                    # Windows: run.cmd preflight -r us-east-1
+./run.sh preflight -r us-east-1,us-west-2 -s core,patching
+./run.sh preflight -r all --fips
+```
+
+It works out the endpoint of every service the scan would call, tries one connection to each, confirms your credentials through STS, and lists the VPC endpoints to create, such as `com.amazonaws.us-east-1.ssm`. Exit code 0 means everything is reachable; 3 means something isn't.
+
+- Create **interface endpoints with private DNS on**. S3 is a **gateway** endpoint.
+- IAM, Route 53 and CloudFront have one global endpoint, in us-east-1 (GovCloud: us-gov-west-1).
+- Run the scan. An endpoint with no route fails in seconds instead of retrying. A region with no route at all is listed separately and doesn't make the run Partial.
+- On a host that does have internet, `CLOUDSITREP_PROBE=off` skips the endpoint test.
+
+### SCP-denied regions
+
+If an organization policy (SCP) blocks a region, every call there is denied. CloudSitrep lists such a region separately and doesn't count it against the run, so the status stays meaningful in organizations whose SCPs deny most regions. To stop scanning it, leave it out with `-r` or a `--boundary` file.
+
+### Scan Errors
+
+Open the Scan Errors workbook. Each row has a service, region, error code and message.
+
+| Symptom | Cause and fix |
+|---|---|
+| Can't find the report | `find ~ -name "*AWS Situation Report*.zip"`. It goes to `~/cloudsitrep-output` unless you chose another folder. Nothing found means the scan didn't finish; rerun it and it resumes |
+| Session dropped mid-scan | Rerun the same scan within 12 hours; it resumes. `cat ~/cloudsitrep-output/last-run.log` shows how far it got |
+| Scan seems stuck near the end | Wait for the `... still running:` line, which names the task. A task past 15 minutes is stopped and listed as `TaskTimeout` |
+| `AccessDenied` in Scan Errors | The role lacks a permission this version uses. See [section 9](#9-after-an-upgrade-update-the-role) |
+| `NoNetworkRoute` in Scan Errors | The message gives the reason and the VPC endpoint to create. With internet access, rerun with `CLOUDSITREP_PROBE=off` |
+| Region listed as denied by SCP | An organization policy blocks the region. It's shown separately and doesn't make the run Partial |
+| Account can't be assumed (multi-account) | The member role is missing, has a different name (`--role-name`), or doesn't trust the hub account. The other accounts are still scanned |
+| `integrity: CHECK FAILED`, exit code 5 | A bundle file changed. Unzip or rebuild it fresh, and extract it as-is (no line-ending conversion) |
+| Throttling errors | Lower parallel calls with `-w 4`, or scan fewer groups with `-s` |
+| Cost sheet empty | Turn on Cost Explorer and give the role billing access; in GovCloud only right-sizing is shown |
+
+## 12. Quick reference
+
+Commands (`./run.sh <command>`, or `run.cmd` on Windows):
+
+| Command | Does |
+|---|---|
+| `menu` | Guided scan with presets, and export |
+| `scan` (or nothing) | Scan with the options given |
+| `export` | Export chosen sheets, filtered, as a small xlsx or CSV |
+| `preflight` | Test that every AWS endpoint the scan needs is reachable |
+| `list` | Show the groups and resource types |
+| `policy` | Print the least-privilege IAM policy (`--hub`, `--member-role-template`, `--role-name`) |
+| `verify` | Check the bundle's integrity and print its digest |
+
+Common scan options:
+
+| Option | Meaning |
+|---|---|
+| `-r` | Regions: `us`, `all` (default) or a comma list, mixable (`us,eu-west-1`) |
+| `-s` | Groups or resource-type keys |
+| `-n` | Friendly account name in titles and file names |
+| `-o` | Output folder (default `~/cloudsitrep-output`) |
+| `-f` | Formats: `xlsx`, `html`, `csv`, `json` |
+| `-p` | AWS profile |
+| `-w` | Parallel AWS calls (default 8) |
+| `--org`, `--accounts`, `--role-name` | Scan several accounts |
+| `--boundary FILE` | Limit the scan to the regions and accounts listed in a file |
+| `--fips`, `--no-fips` | FIPS endpoints (on by default in GovCloud) |
+| `--marking`, `--organization`, `--cui-designation` | Handling banner on the report |
+| `--jira-issues FILE` | Your Jira export, so existing issues are updated |
+| `--no-resume`, `--no-history`, `--no-zip` | Start over; skip the history; leave files unzipped |
+
+Environment variables:
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `CLOUDSITREP_OUTPUT_ROOT` | `~/cloudsitrep-output` | Output folder |
+| `CLOUDSITREP_TASK_MINUTES` | 15 | Stop a task after this many minutes; 0 = no limit |
+| `CLOUDSITREP_RESUME`, `CLOUDSITREP_RESUME_HOURS` | on, 12 | Resume interrupted scans, and for how long |
+| `CLOUDSITREP_PROBE` | on | `off` skips the endpoint reachability test |
+| `CLOUDSITREP_PROBE_TIMEOUT` | 5 | Seconds per endpoint test |
+| `CLOUDSITREP_FIPS` | auto | FIPS endpoints: `auto`, `on` or `off` |
+| `CLOUDSITREP_DUE_DAYS` | 30/90/180 | Due days for High, Medium and Low findings |
+
+Exit codes: 0 complete, 3 partial (preflight: some endpoints unreachable), 4 failed, 2 usage or credentials error, 5 integrity check failed, 130 cancelled from the menu.
+
+More detail: [README](../README.md), [CloudShell guide](../CLOUDSHELL.md), [portable / offline guide](PORTABLE.md), [CHANGELOG](../CHANGELOG.md).

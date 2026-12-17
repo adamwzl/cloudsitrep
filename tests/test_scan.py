@@ -1394,7 +1394,9 @@ def test_briefing_workbook_guide_and_back_links(tmp_path):
         row = int(a.hyperlink.location.split("!A")[1])
         assert a.value in [c.value for c in ops_ws[row]]
     # guide shows each sheet's size
-    assert listed["EC2 Instances"][1].value == "1 row" and listed["VPCs"][1].value == "empty"
+    assert listed["EC2 Instances"][1].value == "1 row"
+    assert "VPCs" not in listed                    # nothing found: no sheet, named on the Summary instead
+    assert "VPCs" in " ".join(str(r[0].value) for r in wb["Summary"].iter_rows() if r[0].value)
 
 
 def test_patch_compliance_matches_aws_states():

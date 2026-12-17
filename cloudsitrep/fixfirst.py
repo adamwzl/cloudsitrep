@@ -7,7 +7,11 @@ per instance. Every point in the score is spelled out in the Why column, so the 
 defended. Nothing here calls AWS.
 
 Only instances with something to patch (or that Patch Manager can't see) are ranked: exposure on its
-own is a Security finding, not a patching work order.
+own is a Security finding, not a patching work order. Resources that can't be patched any more because
+their version is past (or near) end of support - WorkSpaces, EMR, SageMaker notebooks, Amazon MQ, MSK, RDS,
+EKS and the rest of the End of Support register, everything except EC2 - are ranked too: end of support
+counts as something to fix. EC2 instances keep the patch-only score above (their OS end of support is
+listed on End of Support and in the Why column of the register, not scored twice).
 """
 from __future__ import annotations
 
@@ -23,11 +27,13 @@ POINTS = {
     "overdue": 15,        # a critical/security/KEV patch missing longer than the patch SLA
     "missing": 5,         # other patches missing or failed
     "unmanaged": 10,      # Patch Manager can't see it (no SSM agent) - its patch state is unknown
-    "public_ip": 15,      # has a public IP address
+    "public_ip": 15,      # has a public IP address (also: an MQ broker, RDS instance or SageMaker notebook open to the internet)
     "lb": 10,             # target of an internet-facing load balancer
     "open_admin": 20,     # security group allows the internet in on SSH/RDP/WinRM
     "open_any": 10,       # security group allows the internet in on another port
     "imdsv1": 5,          # instance metadata service v1 still allowed
+    "eos_past": 30,       # not an EC2 instance: past end of support - no more fixes (End of Support register)
+    "eos_soon": 10,       # not an EC2 instance: end of support within 180 days, or retirement announced
 }
 
 
@@ -47,7 +53,58 @@ def _n(v) -> int:
     return v if isinstance(v, int) else 0
 
 
+def _eos_rows(res: ScanResult) -> list[dict]:
+    """Non-EC2 resources past (or near) end of support, from the End of Support register."""
+    from .lifecycle import DEPRECATED, PAST, SOON, support_rows
+    R = res.rows
+    pub = {}     # (type, account, region, id) -> what makes it reachable from the internet
+    for kind, rk, idk, fld, ok, label in (
+            ("MQ Broker", "mq_brokers", "BrokerName", "PubliclyAccessible", True, "broker has public endpoints"),
+            ("RDS Instance", "rds_instances", "DBInstanceIdentifier", "PubliclyAccessible", True,
+             "database is publicly accessible"),
+            ("SageMaker Notebook", "sagemaker_notebooks", "NotebookName", "DirectInternetAccess", "Enabled",
+             "direct internet access enabled")):
+        for d in R.get(rk, []):
+            if d.get(fld) == ok:
+                pub[(kind, str(d.get("Account") or res.account), str(d.get("Region")), str(d.get(idk)))] = label
+    rows = []
+    for e in support_rows(res):
+        if e["ResourceType"] == "EC2 Instance" or e["Status"] not in (PAST, SOON, DEPRECATED):
+            continue
+        past = e["Status"] == PAST
+        score = POINTS["eos_past" if past else "eos_soon"]
+        left = e.get("DaysLeft")
+        head = f"{e['ResourceType']} {e['Version']}".strip()
+        if past:
+            why = [f"{head} is past end of support" + (f": {e['Note']}" if e.get("Note") else "")]
+        elif e["Status"] == SOON and left is not None:
+            why = [f"{head} end of support in {left} days" + (f": {e['Note']}" if e.get("Note") else "")]
+        else:
+            why = [f"{head} {e['Status'].lower()}" + (f": {e['Note']}" if e.get("Note") else "")]
+        exposure = []
+        label = pub.get((e["ResourceType"], str(e["Account"]), str(e["Region"]), str(e["Resource"])))
+        if label:
+            score += POINTS["public_ip"]
+            exposure.append(label)
+        rows.append({
+            "Rank": 0, "Score": score, "InstanceId": e["Resource"], "ResourceType": e["ResourceType"],
+            "Name": e["Name"], "Account": e["Account"], "Region": e["Region"], "OS": e["Version"],
+            "PatchStatus": e["Status"], "KnownExploitedCVEs": "", "CriticalSecurityMissing": "",
+            "OldestMissingDays": "", "Exposure": "; ".join(exposure) or "none found",
+            "Why": "; ".join(why + exposure),
+        })
+    return rows
+
+
 def fix_first_rows(res: ScanResult) -> list[dict]:
+    rows = _patch_rows(res) + _eos_rows(res)
+    rows.sort(key=lambda r: (-r["Score"], str(r["Name"]).lower(), str(r["InstanceId"])))
+    for n, r in enumerate(rows, 1):
+        r["Rank"] = n
+    return rows
+
+
+def _patch_rows(res: ScanResult) -> list[dict]:
     from .patching import PATCH_SLA_DAYS, status_rows
     R = res.rows
     if "patch_compliance" not in R:
@@ -124,7 +181,7 @@ def fix_first_rows(res: ScanResult) -> list[dict]:
             score += POINTS["imdsv1"]
             exposure.append("IMDSv1 allowed")
         rows.append({
-            "Rank": 0, "Score": score, "InstanceId": iid, "Name": st.get("Name", ""),
+            "Rank": 0, "Score": score, "InstanceId": iid, "ResourceType": "EC2 Instance", "Name": st.get("Name", ""),
             "Account": st.get("Account", ""), "Region": st.get("Region", ""), "OS": st.get("OS", ""),
             "PatchStatus": st["PatchStatus"], "KnownExploitedCVEs": ", ".join(kev),
             "CriticalSecurityMissing": crit or "", "OldestMissingDays": oldest or "",

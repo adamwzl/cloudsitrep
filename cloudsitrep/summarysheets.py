@@ -7,7 +7,7 @@ from pathlib import Path
 
 from .costsheets import money
 from .runner import ScanResult
-from .sections import NOT_RESOURCES, section_of
+from .sections import NOT_RESOURCES, empty_collectors, section_of
 from .xlsxutil import (DATA_HEADER_ROW, _cell, _neutralise_formulas, _rewrite_app_props, banner, caller_name,
                        internal_link, safe_filename)
 
@@ -537,8 +537,12 @@ def write_summary_sheet(ws, res: ScanResult, account_name: str, ops, kit):
         used_titles.add(title)
         sheet_for[col.key] = title
 
+    nothing = empty_collectors(res)
+    hidden = {c.key for c in nothing}
     table_header(("Resource type", "Section", "Count"))
     for (title, group, count), col in zip(_summary_rows(res), res.collectors):
+        if col.key in hidden:
+            continue
         ws.append((title, section_of(col.key), count))
         r = ws.max_row
         if count:
@@ -547,6 +551,16 @@ def write_summary_sheet(ws, res: ScanResult, account_name: str, ops, kit):
         else:
             for c in range(1, 4):
                 ws.cell(row=r, column=c).font = grey
+    if nothing:     # one short list instead of a tab each
+        import textwrap
+        names = ", ".join(c.title for c in nothing)
+        lines = textwrap.wrap(f"Nothing found ({len(nothing)}): {names}", 100)
+        ws.append(())
+        for i, line in enumerate(lines):
+            ws.append((line,))
+            ws.cell(row=ws.max_row, column=1).font = Font(bold=(i == 0), italic=True, color="666666")
+        ws.append(("No sheet is written for these (or for services not enabled in the scanned regions).",))
+        ws.cell(row=ws.max_row, column=1).font = Font(italic=True, color="999999")
     ws.append(())
 
     # Resources per region, busiest first; empty regions listed last in grey.

@@ -12,7 +12,7 @@ from .navigation import add_navigation, sheet_counts, write_workbook_guide
 from .patchsheets import (_colour_status, write_end_of_support, write_fix_first, write_missing_patches,
                           write_patch_coverage, write_patch_dashboard, write_ssm_not_managed)
 from .runner import ScanResult
-from .sections import _has_lifecycle
+from .sections import _has_lifecycle, empty_collectors
 from .summarysheets import (_save_workbook, base_name, os_summary, report_title, sitrep_summary,
                             software_summary, write_briefing, write_changes, write_errors_xlsx,
                             write_os_summary_sheet, write_software_summary_sheet, write_summary_sheet)
@@ -26,6 +26,28 @@ from .summarysheets import resumed_text  # noqa: F401
 from .xlsxutil import _csv_safe, banner, safe_filename  # noqa: F401
 
 FORMATS = ("xlsx", "html", "csv", "json")
+
+
+def _nothing_note(res: ScanResult, key: str) -> str:
+    codes = sorted({e.get("Code", "") for e in res.errors if e.get("Collector") == key and e.get("Severity") != "info"})
+    return f"(not read: {', '.join(codes)} - see the Scan Errors workbook)" if codes else "(no resources found)"
+
+
+def _drop_dead_links(wb) -> None:
+    """Hyperlinks to a sheet that isn't in the workbook (left out as empty) become plain text."""
+    import re
+    from openpyxl.styles import Font
+    names = set(wb.sheetnames)
+    for ws in wb.worksheets:
+        for row in ws.iter_rows():
+            for c in row:
+                h = c.hyperlink
+                if h is not None and h.location:
+                    m = re.match(r"'(.*)'!", h.location)
+                    if m and m.group(1) not in names:
+                        c.hyperlink = None
+                        f = c.font
+                        c.font = Font(name=f.name, size=f.sz, bold=f.b, italic=f.i)
 
 
 def write_xlsx(res: ScanResult, path: Path, account_name: str = "", ops=None, capture: dict | None = None) -> Path:
@@ -42,6 +64,8 @@ def write_xlsx(res: ScanResult, path: Path, account_name: str = "", ops=None, ca
     ws.title = "Summary"
     sheet_for, ops_link_row, ssm_link_row, patch_link_row, os_link_row, sw_link_row = write_summary_sheet(
         ws, res, account_name, ops, kit)
+    skipped = {c.key for c in empty_collectors(res)}     # nothing found: listed on the Summary, no sheet
+    sheet_for = {k: v for k, v in sheet_for.items() if k not in skipped}
 
     # Operations Checks (right after Summary): what needs doing, then the per-check status
     if ops is not None:
@@ -101,6 +125,8 @@ def write_xlsx(res: ScanResult, path: Path, account_name: str = "", ops=None, ca
 
     # One sheet per collector
     for col in res.collectors:
+        if col.key in skipped:
+            continue
         rows = res.rows.get(col.key, [])
         if col.key == "patch_compliance":
             from .patching import status_rows
@@ -109,7 +135,7 @@ def write_xlsx(res: ScanResult, path: Path, account_name: str = "", ops=None, ca
             from .ssm import managed_rows
             rows = managed_rows(res)
         sh = wb.create_sheet(sheet_for[col.key])
-        cols = _columns(rows) or ["Account", "Region", "(no resources found)"]
+        cols = _columns(rows) or ["Account", "Region", _nothing_note(res, col.key)]
         start_table(sh, cols)
         if col.key in GROUPED_SHEETS and rows:
             write_grouped_rows(sh, rows, cols, GROUPED_SHEETS[col.key])
@@ -163,10 +189,11 @@ def write_xlsx(res: ScanResult, path: Path, account_name: str = "", ops=None, ca
                 colour[n] = tab
     order += [ws for ws in wb.worksheets if ws not in order]
     wb._sheets = order   # noqa: SLF001 - openpyxl has no public reorder
+    _drop_dead_links(wb)
     for ws in wb.worksheets:
         ws.sheet_properties.tabColor = colour.get(ws.title, "A6A6A6")
     if "Briefing" in wb.sheetnames:
-        write_workbook_guide(wb, sheet_for, kit.Font, kit.head_font, kit.head_fill, kit.link_font, counts=sheet_counts(res, sheet_for))
+        write_workbook_guide(wb, sheet_for, kit.Font, kit.head_font, kit.head_fill, kit.link_font, counts=sheet_counts(res, sheet_for), skipped=len(skipped))
     add_navigation(wb, res, kit.link_font)
     wb.active = 0
     if capture is not None:            # the HTML report reads the finished workbook from memory

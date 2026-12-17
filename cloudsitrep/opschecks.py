@@ -673,22 +673,24 @@ NOT_COVERED = (
 
 
 FINDING_COLUMNS = ("Severity", "Category", "Check", "Resource type", "Resource", "Name", "Account", "Region",
-                   "Detail", "Suggested action", "Due", "Fix command", "Finding ID", "First seen")
+                   "Detail", "Suggested action", "Due", "Fix command", "Finding ID", "First seen", "Reference")
 
 
 def finding_rows(findings: list[OpsFinding]) -> list[dict]:
+    from .checkdocs import reference_for
     return [dict(zip(FINDING_COLUMNS, (f.severity, f.category, f.check, f.resource_type, f.resource, f.name,
                                        f.account, f.region, f.detail, f.action,
                                        (f.due + " (overdue)") if f.overdue else f.due, f.fix, f.finding_id,
-                                       f.first_seen))) for f in findings]
+                                       f.first_seen, reference_for(f.check)))) for f in findings]
 
 
 def check_rows(results: list[CheckResult]) -> list[dict]:
+    from .checkdocs import reference_for
     order = CATEGORY_ORDER
     out = []
     for c in sorted(results, key=lambda c: (order.index(c.category) if c.category in order else 9, c.check)):
         status = (f"Partly checked - {c.not_checked}" if c.not_checked else
                   "Nothing to check" if not c.checked else "OK" if not c.findings else "Action needed")
         out.append({"Category": c.category, "Check": c.check, "Checked": c.checked, "Findings": c.findings,
-                    "Status": status})
+                    "Status": status, "Reference": reference_for(c.check)})
     return out

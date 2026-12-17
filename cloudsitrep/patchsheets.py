@@ -202,14 +202,14 @@ def write_fix_first(wb, res: ScanResult, kit) -> None:
     from .fixfirst import POINTS, fix_first_rows
     ff = res.extras["fix_first"] = fix_first_rows(res)
     sh = wb.create_sheet("Fix First")
-    cols = ["Rank", "Score", "InstanceId", "Name", "Account", "Region", "OS", "PatchStatus",
+    cols = ["Rank", "Score", "InstanceId", "ResourceType", "Name", "Account", "Region", "OS", "PatchStatus",
             "KnownExploitedCVEs", "CriticalSecurityMissing", "OldestMissingDays", "Exposure", "Why"]
     start_table(sh, cols)
     for r in ff:
         sh.append([_cell(r[c]) for c in cols])
     from .fixfirst import unranked_note
     if not ff:
-        sh.append(("", "", "Nothing to rank" if unranked_note(res) else "Nothing to patch on running instances"))
+        sh.append(("", "", "Nothing to rank" if unranked_note(res) else "Nothing to patch on running instances, and nothing past end of support"))
     if unranked_note(res):
         sh.append(("", "", unranked_note(res)))
         sh.cell(row=sh.max_row, column=3).font = Font(bold=True, color="C00000")

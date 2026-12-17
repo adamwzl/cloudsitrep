@@ -27,3 +27,14 @@ AlmaLinux 8,2029-05-31,End of security support,https://wiki.almalinux.org/releas
 AlmaLinux 9,2032-05-31,End of security support,https://wiki.almalinux.org/release-notes/,2026-12-16
 AlmaLinux 10,2035-05-31,End of security support,https://wiki.almalinux.org/release-notes/,2026-12-16
 SLES 12,2024-10-31,End of general support (LTSS available until 2027-10-31),https://www.suse.com/lifecycle/,2026-12-16
+Rocky Linux 8,2029-05-31,End of security support,https://docs.rockylinux.org/releases/,2026-12-16
+Rocky Linux 9,2032-05-31,End of security support,https://docs.rockylinux.org/releases/,2026-12-16
+Rocky Linux 10,2035-05-31,End of security support,https://docs.rockylinux.org/releases/,2026-12-16
+SLES 15 SP4,2023-12-31,End of general support (LTSS available until 2026-12-31),https://www.suse.com/lifecycle/,2026-12-16
+SLES 15 SP5,2024-12-31,End of general support (LTSS available until 2027-12-31),https://www.suse.com/lifecycle/,2026-12-16
+SLES 15 SP6,2025-12-31,End of general support (LTSS available until 2028-12-31),https://www.suse.com/lifecycle/,2026-12-16
+SLES 15 SP7,2031-07-31,End of general support (LTSS available until 2034-07-31),https://www.suse.com/lifecycle/,2026-12-16
+Windows 11 22H2,2025-10-14,End of servicing (Enterprise and Education editions; Home and Pro end earlier),https://learn.microsoft.com/en-us/lifecycle/products/windows-11-enterprise-and-education,2026-12-16
+Windows 11 23H2,2026-11-10,End of servicing (Enterprise and Education editions; Home and Pro end earlier),https://learn.microsoft.com/en-us/lifecycle/products/windows-11-enterprise-and-education,2026-12-16
+Windows 11 24H2,2027-10-12,End of servicing (Enterprise and Education editions; Home and Pro end earlier),https://learn.microsoft.com/en-us/lifecycle/products/windows-11-enterprise-and-education,2026-12-16
+Windows 11 25H2,2028-10-10,End of servicing (Enterprise and Education editions; Home and Pro end earlier),https://learn.microsoft.com/en-us/lifecycle/products/windows-11-enterprise-and-education,2026-12-16
