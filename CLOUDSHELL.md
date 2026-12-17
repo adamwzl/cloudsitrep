@@ -68,7 +68,7 @@ Groups for `-s`: `core`, `ssm`, `patching`, `ops`, `iam`, `stack`. Formats for `
 When the run finishes it prints one path, for example:
 
 ```
- Download:   /home/cloudshell-user/cloudsitrep-output/<System name> - AWS Situation Report - Dec 2026.zip
+ Download:   /home/cloudshell-user/cloudsitrep-output/<System name> - AWS Situation Report - 17 Dec 2026.zip
 ```
 
 Go to **Actions -> Download file**, paste that path (it contains spaces; copy everything after "Download:"), and download it. That one zip holds everything:

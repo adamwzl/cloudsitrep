@@ -74,7 +74,7 @@ cloudsitrep policy > cloudsitrep-readonly.json   # least-privilege IAM policy fo
 
 `python -m cloudsitrep ...` works without installing.
 
-Each scan ends with a banner showing the **full path** of the download and, in CloudShell, how to get it (Actions -> Download file -> paste the path). It writes **one zip** to the output folder, `<name> - AWS Situation Report - <Mon YYYY>.zip`, containing `Report/` (the report workbook, plus CSV/JSON if asked for) and, only if something couldn't be read, `Scan Errors/`. Use `--no-zip` for the separate files.
+Each scan ends with a banner showing the **full path** of the download and, in CloudShell, how to get it (Actions -> Download file -> paste the path). It writes **one zip** to the output folder, `<name> - AWS Situation Report - <D Mon YYYY>.zip` (the day the scan started, UTC; a second run the same day adds ` (2)`), containing `Report/` (the report workbook, plus CSV/JSON if asked for) and, only if something couldn't be read, `Scan Errors/`. Use `--no-zip` for the separate files.
 
 | Option | Meaning |
 |---|---|

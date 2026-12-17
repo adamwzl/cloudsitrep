@@ -21,7 +21,7 @@ Contents:
 
 CloudSitrep reads one account, or a whole AWS Organization, and writes one report that answers three questions: is the fleet patched, what do I fix first, and what needs doing. It only reads. Every AWS call is a Describe, List or Get, and nothing in your account is changed.
 
-Each run produces one zip, `<Name> - AWS Situation Report - <Mon YYYY>.zip`, in `~/cloudsitrep-output` (Windows: `%USERPROFILE%\cloudsitrep-output`). Inside:
+Each run produces one zip, `<Name> - AWS Situation Report - <D Mon YYYY>.zip` (the day the scan started, UTC; a second run the same day adds ` (2)`), in `~/cloudsitrep-output` (Windows: `%USERPROFILE%\cloudsitrep-output`). Inside:
 
 | Item | What it is |
 |---|---|
@@ -186,7 +186,7 @@ unzip -o cloudsitrep-portable.zip && cd cloudsitrep
 Or upload the zip with **Actions > Upload file** instead of using `curl`. Pick **1. Full sitrep**, press Enter at each question, and confirm. When it finishes it prints a line like this:
 
 ```
- Download:   /home/cloudshell-user/cloudsitrep-output/<Name> - AWS Situation Report - Dec 2026.zip
+ Download:   /home/cloudshell-user/cloudsitrep-output/<Name> - AWS Situation Report - 17 Dec 2026.zip
 ```
 
 Go to **Actions > Download file**, paste the path (everything after "Download:"), and download it. Unzip it on your computer and open the `.html` or `.xlsx` file in `Report/`.

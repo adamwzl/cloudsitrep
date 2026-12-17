@@ -100,7 +100,7 @@ def build_parser() -> argparse.ArgumentParser:
                    help="append a JSON audit record of this run to this file")
     s.add_argument("--no-zip", dest="zip", action="store_false", default=True,
                    help="leave the reports as separate files instead of one zip "
-                        "(default: one '<name> - AWS Situation Report - <Mon YYYY>.zip')")
+                        "(default: one '<name> - AWS Situation Report - <D Mon YYYY>.zip')")
 
     sub.add_parser("list", help="list collectors and groups")
     pol = sub.add_parser("policy", help="print a least-privilege read-only IAM policy")
@@ -478,13 +478,13 @@ def _do_scan(profile, regions, services, formats, output, account_name="", worke
         # Write into a private staging folder, then package everything into one zip in `output`.
         import shutil
         import tempfile
-        from .output import base_name
         from .package import contents, package
+        from .summarysheets import zip_base_name
         output.mkdir(parents=True, exist_ok=True)
         stage = Path(tempfile.mkdtemp(prefix=".cloudsitrep-", dir=output))
         try:
             paths = write_all(result, stage, formats, account_name)
-            zpath = package(paths, output, base_name(result, account_name))
+            zpath = package(paths, output, zip_base_name(result, account_name))
             if audit_log:
                 from .audit import append_audit_record
                 append_audit_record(Path(audit_log), aws, result, paths + [zpath], account_name, contexts)

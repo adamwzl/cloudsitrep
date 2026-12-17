@@ -6,6 +6,10 @@ Builds delivered between 0.1.0 and 0.2.0 still reported version 0.1.0; they are 
 
 ## [Unreleased]
 
+### Changed
+
+- The download zip is named for the day the scan started (UTC), `<name> - AWS Situation Report - 17 Dec 2026.zip`, instead of the month, so runs on different days no longer pile up as ` (2)`, ` (3)`. A second run the same day still gets ` (2)`. The files inside keep the month in their names.
+
 ## [0.23.0] - 2026-12-17
 
 ### Added

@@ -55,6 +55,14 @@ def base_name(res: ScanResult, account_name: str = "") -> str:
     return safe_filename(report_title(res, account_name))
 
 
+def zip_base_name(res: ScanResult, account_name: str = "") -> str:
+    """The download's name carries the day the scan started (UTC), e.g. "PROD - AWS Situation Report - 17 Dec 2026",
+    so runs on different days don't pile up as (2), (3)... The files inside keep the month title."""
+    day = res.started.strftime("%d %b %Y").lstrip("0")
+    name = account_name.strip()
+    return safe_filename(f"{name} - AWS Situation Report - {day}" if name else f"AWS Situation Report - {day}")
+
+
 def _save_workbook(wb, res: ScanResult, path: Path, title: str, neutralise: bool = True) -> Path:
     """Save with the scan's caller as author and Excel-standard document properties."""
     path.parent.mkdir(parents=True, exist_ok=True)

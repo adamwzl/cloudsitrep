@@ -1,6 +1,6 @@
 """Package all of a scan's exports into ONE zip, with separate folders:
 
-    <name> - AWS Situation Report - <Mon YYYY>.zip
+    <name> - AWS Situation Report - <D Mon YYYY>.zip   (the day the scan started, UTC)
       Report/              the report workbook, CSV folder, JSON
       Scan Errors/         only when something could not be read
 """
@@ -20,7 +20,7 @@ def folder_for(name: str) -> str:
 
 
 def zip_name(inventory_base: str) -> str:
-    """'<name> - AWS Situation Report - Dec 2026' -> '<name> - AWS Situation Report - Dec 2026.zip'."""
+    """'<name> - AWS Situation Report - 17 Dec 2026' -> '<name> - AWS Situation Report - 17 Dec 2026.zip'."""
     return inventory_base + ".zip"
 
 

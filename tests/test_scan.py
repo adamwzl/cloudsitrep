@@ -191,7 +191,14 @@ def test_cli_scan_subset(tmp_path, capsys, monkeypatch):
         < names.index("IAM Users")
     colours = {n: wb[n].sheet_properties.tabColor.rgb[-6:] for n in names}
     assert colours["Patch Dashboard"] == colours["Patch Details"] != colours["EC2 Instances"]
-    # a second run the same month never overwrites the first
+    # the zip is named for the day the scan started (UTC); the report inside keeps the month
+    import datetime as _dt
+    day = _dt.datetime.now(_dt.timezone.utc)
+    assert zpath.name in (f"Example - AWS Situation Report - {d.day} {d:%b %Y}.zip"
+                          for d in (day, day - _dt.timedelta(days=1)))   # a run that crossed midnight UTC
+    import re as _re
+    assert _re.search(r"/Example - AWS Situation Report - [A-Z][a-z]{2} \d{4}\.xlsx$", xlsx[0])   # month, no day
+    # a second run the same day never overwrites the first
     main(["scan", "-r", REGION, "-s", "vpcs", "-n", "Example", "-o", str(tmp_path / "out"), "-q"])
     second = Path(capsys.readouterr().out.strip())
     assert second.name.endswith(" (2).zip") and zpath.exists()
