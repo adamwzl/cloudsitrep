@@ -14,3 +14,16 @@ Ubuntu 16.04,2021-04-30,End of standard support (Ubuntu Pro extends),https://ubu
 Ubuntu 18.04,2023-05-31,End of standard support (Ubuntu Pro extends),https://ubuntu.com/about/release-cycle,2026-12-14
 Ubuntu 20.04,2025-05-31,End of standard support (Ubuntu Pro extends),https://ubuntu.com/about/release-cycle,2026-12-14
 Ubuntu 22.04,2027-05-31,End of standard support,https://ubuntu.com/about/release-cycle,2026-12-14
+Windows 10,2025-10-14,End of support (all editions; ESU is paid and optional),https://learn.microsoft.com/en-us/lifecycle/products/windows-10-enterprise-and-education,2026-12-16
+Windows Server 2019,2029-01-09,End of extended support,https://learn.microsoft.com/en-us/lifecycle/products/windows-server-2019,2026-12-16
+Windows Server 2022,2031-10-14,End of extended support,https://learn.microsoft.com/en-us/lifecycle/products/windows-server-2022,2026-12-16
+Windows Server 2025,2034-11-14,End of extended support,https://learn.microsoft.com/en-us/lifecycle/products/windows-server-2025,2026-12-16
+RHEL 8,2029-05-31,End of maintenance (ELS add-on available until 2033-05-31),https://access.redhat.com/product-life-cycles/?product=Red%20Hat%20Enterprise%20Linux,2026-12-16
+RHEL 9,2032-05-31,End of maintenance (ELS add-on available until 2036-05-31),https://access.redhat.com/product-life-cycles/?product=Red%20Hat%20Enterprise%20Linux,2026-12-16
+RHEL 10,2035-05-31,End of maintenance (ELS add-on available until 2039-05-31),https://access.redhat.com/product-life-cycles/?product=Red%20Hat%20Enterprise%20Linux,2026-12-16
+Amazon Linux 2023,2029-06-30,End of support,https://docs.aws.amazon.com/linux/al2023/ug/release-cadence.html,2026-12-16
+Ubuntu 24.04,2029-05-31,End of standard support (Ubuntu Pro extends),https://ubuntu.com/about/release-cycle,2026-12-16
+AlmaLinux 8,2029-05-31,End of security support,https://wiki.almalinux.org/release-notes/,2026-12-16
+AlmaLinux 9,2032-05-31,End of security support,https://wiki.almalinux.org/release-notes/,2026-12-16
+AlmaLinux 10,2035-05-31,End of security support,https://wiki.almalinux.org/release-notes/,2026-12-16
+SLES 12,2024-10-31,End of general support (LTSS available until 2027-10-31),https://www.suse.com/lifecycle/,2026-12-16

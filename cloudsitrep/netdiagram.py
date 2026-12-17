@@ -76,7 +76,7 @@ LEGEND_TEXT = {
     "subnet_private_tgw": "Private subnet (via transit / virtual private gateway)",
     "subnet_isolated": "Isolated subnet (no default route)", "igw": "Internet gateway", "vgw": "Virtual private gateway",
     "tgw": "Transit gateway", "dx": "Direct Connect", "nat": "NAT gateway", "lb": "Load balancer",
-    "rds": "RDS database", "instance": "EC2 instance", "endpoint": "VPC endpoints",
+    "rds": "RDS database", "instance": "EC2 instance", "endpoint": "VPC, Client VPN and Resolver endpoints",
     "igw_link": "Internet", "tgw_link": "Transit gateway attachment", "vpn_link": "Site-to-Site VPN",
     "dx_link": "Direct Connect", "peering": "VPC peering",
 }
@@ -196,7 +196,7 @@ def classify_subnets(subnets, route_tables) -> dict:
 
 _SUBNET_ORDER = {"subnet_public": 0, "subnet_private_nat": 1, "subnet_private_tgw": 2, "subnet_isolated": 3}
 _USED = ("vpcs", "subnets", "route_tables", "internet_gateways", "vpc_peering", "ec2_instances", "load_balancers",
-         "rds_instances", "nat_gateways", "vpc_endpoints", "transit_gateways", "vpn_connections", "direct_connect")
+         "rds_instances", "nat_gateways", "vpc_endpoints", "transit_gateways", "vpn_connections", "direct_connect", "client_vpn_endpoints", "resolver_endpoints")
 
 MARGIN, LANE_W, NODE_H, NODE_GAP = 20, 150, 44, 20
 LEFT_PAD, AZ_W, ITEM_H, PORT = 70, 268, 20, 34
@@ -224,7 +224,7 @@ def diagrams_for(res) -> list:
     return res.extras["_netdiagrams"]
 
 
-def _dot(state, good=("running", "available", "active")) -> str:
+def _dot(state, good=("running", "available", "active", "operational")) -> str:
     s = (state or "").lower()
     if s in good:
         return STATE_DOT["good"]
@@ -271,6 +271,14 @@ def _scope(account, region, d) -> Diagram:
         cand = [s for s in r.get("_subnets") or [] if s in cls]
         pick = next((s for s in cand if sub_az.get(s) and sub_az[s] == r.get("_az")), cand[0] if cand else "")
         put(pick, 2, f"RDS {r.get('DBInstanceIdentifier')} ({r.get('Engine')})", "rds", r.get("Status"))
+    for c in d["client_vpn_endpoints"]:           # one small box in each subnet the endpoint is associated with
+        for sid in c.get("_subnets") or []:
+            put(sid, 1, f"Client VPN {_name(c, 'ClientVpnEndpointId')}", "endpoint", c.get("Status"),
+                f"{c.get('ClientCidr') or ''} {c.get('Authentication') or ''}".strip())
+    for r in d["resolver_endpoints"]:
+        for sid in r.get("_subnets") or []:
+            put(sid, 1, f"Resolver {str(r.get('Direction') or '').lower()} {_name(r, 'ResolverEndpointId')}", "endpoint",
+                r.get("Status"), f"{r.get('Direction') or ''} endpoint")
     ninst = 0
     for i in d["ec2_instances"]:
         if (i.get("State") or "") in ("terminated", "shutting-down"):

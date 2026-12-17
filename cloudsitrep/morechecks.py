@@ -471,6 +471,8 @@ def run_more(res, check, add, R, instances) -> None:
 
     _end_user_checks(res, check, add, R, now, acct_of)
     _data_service_checks(check, add, R, acct_of)
+    _security_service_checks(check, add, R, acct_of)
+    _network_extra_checks(check, add, R, acct_of)
 
 
 def _end_user_checks(res, check, add, R, now, acct_of) -> None:
@@ -646,6 +648,190 @@ def _data_service_checks(check, add, R, acct_of) -> None:
                 "Resize to dc2 or, better, RA3 (elastic or classic resize); exchange DC1 reserved nodes for DC2 "
                 "(accept-reserved-node-exchange).", acct=acct_of(c))
 
+
+def _count(row, key) -> str:
+    """'300+' for a capped count, else the number."""
+    return f"{row.get(key)}{'+' if row.get('FindingsCapped') and row.get(key) else ''}"
+
+
+def _security_service_checks(check, add, R, acct_of) -> None:
+    """Security Hub, IAM Access Analyzer, Macie, WAF and Network Firewall (collected in 0.18)."""
+    cr = check("Security Hub not enabled in region", "Monitoring", ("securityhub",))
+    cr2 = check("Security Hub enabled with no standards", "Monitoring", ("securityhub",))
+    cr3 = check("Security Hub critical or high findings open", "Security", ("securityhub",))
+    for h in R.get("securityhub", []):
+        reg = h.get("Region")
+        cr.checked += 1
+        if h.get("Enabled") is False:
+            add(cr, "Medium", "Region", reg, "", reg, "Security Hub is not enabled",
+                "Enable Security Hub (organization-wide from the delegated administrator) with the AWS Foundational "
+                "Security Best Practices standard.", acct=acct_of(h))
+            continue
+        if h.get("StandardsActive") == 0:
+            add(cr2, "Low", "Region", reg, "", reg, "Security Hub is on but no standard is enabled, so no controls run",
+                "Enable a standard (AWS Foundational Security Best Practices is the usual start).", acct=acct_of(h))
+        if isinstance(h.get("StandardsActive"), int):
+            cr2.checked += 1
+        crit, high = h.get("CriticalFindings"), h.get("HighFindings")
+        if isinstance(crit, int) and isinstance(high, int):
+            cr3.checked += 1
+            if crit or high:
+                add(cr3, "High", "Region", reg, "", reg,
+                    f"{_count(h, 'CriticalFindings')} critical and {_count(h, 'HighFindings')} high finding(s) active "
+                    "and not resolved or suppressed",
+                    "Work through them in Security Hub (Findings: Record state ACTIVE, Workflow NEW or NOTIFIED, "
+                    "Severity CRITICAL or HIGH); fix the resource or set the workflow status once handled.",
+                    acct=acct_of(h))
+
+    cr = check("No IAM Access Analyzer in region", "Security", ("access_analyzer",))
+    cr2 = check("IAM Access Analyzer has active external-access findings", "Security", ("access_analyzer",))
+    for a in R.get("access_analyzer", []):
+        reg = a.get("Region")
+        if a.get("Status") == "No analyzer":
+            cr.checked += 1
+            add(cr, "Low", "Region", reg, "", reg, "No active external-access (account or organization) analyzer",
+                "Create an external-access analyzer (free) so public and cross-account sharing of buckets, roles, keys and "
+                "queues is reported; an organization analyzer in the delegated administrator account also covers this "
+                "account.", acct=acct_of(a))
+        elif a.get("ExternalAccess"):
+            cr.checked += 1
+            if isinstance(a.get("ActiveFindings"), int):
+                cr2.checked += 1
+                if a["ActiveFindings"]:
+                    add(cr2, "High", "Analyzer", a.get("AnalyzerName"), a.get("AnalyzerName"), reg,
+                        f"{_count(a, 'ActiveFindings')} active external-access finding(s)"
+                        + (f" ({a['ActiveByResourceType']})" if a.get("ActiveByResourceType") else ""),
+                        "Review each finding (IAM > Access Analyzer): remove the unintended access, or archive it "
+                        "(or add an archive rule) when the sharing is intended.", acct=acct_of(a))
+
+    cr = check("Macie not enabled where S3 buckets exist", "Security", ("macie", "s3_buckets"))
+    cr2 = check("Macie high-severity findings open", "Security", ("macie",))
+    buckets = {(acct_of(b), b.get("BucketRegion")) for b in R.get("s3_buckets", [])}
+    for m in R.get("macie", []):
+        reg = m.get("Region")
+        if m.get("Status") in ("Not enabled", "PAUSED"):
+            if (acct_of(m), reg) not in buckets:
+                continue
+            cr.checked += 1
+            add(cr, "Low", "Region", reg, "", reg, f"Macie: {m.get('Status')}, and this region has S3 buckets",
+                "Turn on Macie (a 30-day free trial shows the cost) or accept the risk that sensitive data in S3 is "
+                "not being looked for.", acct=acct_of(m))
+        else:
+            cr.checked += 1
+        if isinstance(m.get("HighFindings"), int):
+            cr2.checked += 1
+            if m["HighFindings"]:
+                add(cr2, "High", "Region", reg, "", reg, f"{m['HighFindings']} high-severity Macie finding(s) not suppressed",
+                    "Review them in Macie (Findings, severity High): fix the bucket policy or ACL, or remove / "
+                    "protect the sensitive data.", acct=acct_of(m))
+
+    cr = check("Public-facing load balancer or API without a WAF web ACL", "Security",
+               ("load_balancers", "api_gateways", "waf_web_acls"))
+    protected, unread = {}, set()
+    for w in R.get("waf_web_acls", []):
+        key = (acct_of(w), w.get("Region"))
+        if w.get("Scope") != "REGIONAL":
+            continue
+        if not w.get("_resources_read"):
+            unread.add(key)
+        protected.setdefault(key, set()).update(w.get("_resources", []))
+    for lb in R.get("load_balancers", []):
+        key = (acct_of(lb), lb.get("Region"))
+        if lb.get("Type") != "application" or lb.get("Scheme") != "internet-facing" or key in unread:
+            continue
+        cr.checked += 1
+        if lb.get("_arn") not in protected.get(key, ()):
+            add(cr, "Medium", "Load Balancer", lb.get("Name"), lb.get("Name"), lb.get("Region"),
+                "Internet-facing ALB with no AWS WAF web ACL associated",
+                "Associate a web ACL (WAF & Shield > Web ACLs > Associated AWS resources) with the AWS managed core rule "
+                "set; skip it only when CloudFront with WAF is the only way in.", acct=key[0])
+    for g in R.get("api_gateways", []):
+        key = (acct_of(g), g.get("Region"))
+        if g.get("Type") != "REST" or "PRIVATE" in str(g.get("Endpoint")) or key in unread:
+            continue      # HTTP and WebSocket APIs can't have a web ACL; private APIs aren't on the internet
+        cr.checked += 1
+        if not any(f"/restapis/{g.get('ApiId')}/" in arn for arn in protected.get(key, ())):
+            add(cr, "Medium", "API Gateway", g.get("ApiId"), g.get("Name"), g.get("Region"),
+                f"{g.get('Endpoint') or 'REST'} API with no stage behind a WAF web ACL",
+                "Associate a web ACL with each stage (WAF & Shield > Web ACLs), or put CloudFront with WAF in front.",
+                acct=key[0])
+
+    cr = check("Network Firewall without delete protection", "Reliability & backup", ("network_firewalls",))
+    for f in R.get("network_firewalls", []):
+        if f.get("DeleteProtection") is None:
+            continue
+        cr.checked += 1
+        if f["DeleteProtection"] is False:
+            add(cr, "Low", "Network Firewall", f.get("FirewallName"), f.get("FirewallName"), f.get("Region"),
+                f"Delete protection is off (VPC {f.get('VpcId')})",
+                "aws network-firewall update-firewall-delete-protection --firewall-name NAME --delete-protection",
+                acct=acct_of(f))
+
+
+def _network_extra_checks(check, add, R, acct_of) -> None:
+    """Client VPN, Route 53 Resolver, Transfer Family and Global Accelerator (collected in 0.18)."""
+    cr = check("Client VPN endpoint without connection logging", "Monitoring", ("client_vpn_endpoints",))
+    for e in R.get("client_vpn_endpoints", []):
+        if e.get("Status") in ("deleting", "deleted"):
+            continue
+        cr.checked += 1
+        if e.get("ConnectionLogging") is False:
+            add(cr, "Medium", "Client VPN Endpoint", e.get("ClientVpnEndpointId"), e.get("Name") or e.get("Description"),
+                e.get("Region"), "Connection logging is off, so there is no record of who connected, from where and when",
+                "Create a CloudWatch Logs log group and turn on connection logging for the endpoint (Modify Client VPN "
+                "endpoint > connection logging).", acct=acct_of(e))
+
+    cr = check("Route 53 Resolver endpoint with fewer than 2 IP addresses", "Reliability & backup", ("resolver_endpoints",))
+    for e in R.get("resolver_endpoints", []):
+        if e.get("Status") in ("DELETING",):
+            continue
+        n = e.get("IpAddressCount")
+        if not isinstance(n, int):
+            continue
+        cr.checked += 1
+        if n < 2:
+            add(cr, "Medium", "Resolver Endpoint", e.get("ResolverEndpointId"), e.get("Name"), e.get("Region"),
+                f"{e.get('Direction')} endpoint has {n} IP address: one subnet or network interface failure stops "
+                "DNS forwarding",
+                "Add a second IP address in a subnet in another Availability Zone (Route 53 requires at least two "
+                "when an endpoint is created).", acct=acct_of(e))
+
+    cr = check("Transfer Family server using plaintext FTP", "Security", ("transfer_servers",))
+    cr2 = check("Transfer Family server with a public endpoint", "Security", ("transfer_servers",))
+    cr3 = check("Transfer Family server without logging", "Monitoring", ("transfer_servers",))
+    for t in R.get("transfer_servers", []):
+        sid, name, region = t.get("ServerId"), t.get("Name"), t.get("Region")
+        if not t.get("_known") or t.get("State") in ("OFFLINE", "STOPPING"):
+            continue
+        cr.checked += 1
+        cr2.checked += 1
+        cr3.checked += 1
+        if "FTP" in (t.get("_protocols") or []):
+            add(cr, "High", "Transfer Family Server", sid, name, region,
+                "FTP is enabled: credentials and files cross the network unencrypted",
+                "Move clients to SFTP or FTPS, then remove FTP from the server's protocols (Edit server > Protocols).",
+                acct=acct_of(t))
+        if t.get("EndpointType") == "PUBLIC":
+            add(cr2, "Low", "Transfer Family Server", sid, name, region,
+                "Server has a PUBLIC endpoint (reachable from the internet; no security group applies)",
+                "Informational: if clients are inside a VPC or on a known network, switch to a VPC endpoint, which "
+                "adds security groups and optionally keeps the server off the internet.", acct=acct_of(t))
+        if not t.get("Logging"):
+            add(cr3, "Low", "Transfer Family Server", sid, name, region,
+                "No logging role and no structured log destination: user activity is not written to CloudWatch Logs",
+                "Set a logging role or a structured log group (Edit server > Configure additional details).",
+                acct=acct_of(t))
+
+    cr = check("Global Accelerator flow logs disabled", "Monitoring", ("global_accelerators",))
+    for a in R.get("global_accelerators", []):
+        if a.get("FlowLogs") == "":
+            continue                                  # attributes not readable
+        cr.checked += 1
+        if a["FlowLogs"] is False:
+            add(cr, "Low", "Global Accelerator", a.get("Name"), a.get("Name"), "global",
+                f"Flow logs are off on {str(a.get('Type')).lower()} accelerator {a.get('Name')}",
+                "Turn on flow logs (Edit accelerator > flow logs) to an S3 bucket to see the client traffic it carries.",
+                acct=acct_of(a))
 
 def mark_replaced(findings, instances, account) -> None:
     """Patch findings on instances that an Auto Scaling group or Beanstalk environment replaces get

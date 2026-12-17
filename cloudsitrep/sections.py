@@ -23,15 +23,18 @@ SECTIONS = [
     ("Network", "00B0F0", ["Network Diagram"],
      ["vpcs", "subnets", "route_tables", "internet_gateways", "vpc_peering", "security_group_rules", "load_balancers", "nat_gateways", "vpc_endpoints",
       "transit_gateways", "vpn_connections", "direct_connect", "elastic_ips", "network_interfaces",
-      "route53_zones", "cloudfront_distributions", "api_gateways", "acm_certificates"]),
+      "route53_zones", "cloudfront_distributions", "api_gateways", "acm_certificates", "waf_web_acls",
+      "network_firewalls", "client_vpn_endpoints", "resolver_endpoints", "resolver_rules", "global_accelerators"]),
     ("Storage & backup", "548235", [],
-     ["ebs_volumes", "ebs_snapshots", "s3_buckets", "efs_filesystems", "fsx", "backup_plans", "backup_protected_resources"]),
+     ["ebs_volumes", "ebs_snapshots", "s3_buckets", "efs_filesystems", "fsx", "transfer_servers", "backup_plans",
+      "backup_protected_resources"]),
     ("Databases & messaging", "C55A11", [],
      ["rds_instances", "rds_clusters", "pending_maintenance", "dynamodb_tables", "elasticache_clusters",
       "opensearch_domains", "redshift_clusters", "mq_brokers", "msk_clusters", "sqs_queues", "sns_topics"]),
     ("Identity & secrets", "BF8F00", [],
      ["iam_users", "iam_roles", "iam_policies", "iam_account_settings", "ds", "secrets", "kms_keys"]),
-    ("Monitoring", "7F7F7F", [], ["account_monitoring", "cloudwatch_alarms", "log_groups", "service_quotas"]),
+    ("Monitoring", "7F7F7F", [], ["account_monitoring", "securityhub", "access_analyzer", "macie", "cloudwatch_alarms", "log_groups",
+      "service_quotas"]),
 ]
 
 
@@ -104,6 +107,22 @@ SHEET_NOTES = {
                            "direct internet access, root access, days since last change.",
     "redshift_clusters": "Redshift provisioned clusters: node type, version, maintenance track, encryption, public access, "
                          "automated snapshot retention.",
+    "securityhub": "Per region: is Security Hub on, its standards, and open critical / high findings (counted up to 300).",
+    "access_analyzer": "IAM Access Analyzer per region: analyzers, status and active findings; a row says when a region has "
+                       "no external-access analyzer.",
+    "macie": "Per region: is Macie on, how it publishes findings and its open (not suppressed) findings by severity.",
+    "waf_web_acls": "AWS WAF web ACLs (regional, and CloudFront from us-east-1): default action, rules, managed rule "
+                    "groups and what each one protects.",
+    "network_firewalls": "AWS Network Firewall: VPC, subnets, policy, status, endpoint sync and delete / change protection.",
+    "client_vpn_endpoints": "Client VPN endpoints: status, client CIDR, VPC and subnets, authentication, split tunnel, "
+                            "connection logging, server certificate.",
+    "resolver_endpoints": "Route 53 Resolver inbound and outbound endpoints: VPC, status, IP addresses and subnets.",
+    "resolver_rules": "Route 53 Resolver forwarding rules (not the built-in system rules): domain, target IPs, endpoint, "
+                      "sharing and the VPCs each is associated with.",
+    "transfer_servers": "Transfer Family servers: protocols, endpoint type and VPC, identity provider, security policy, "
+                        "logging and user count.",
+    "global_accelerators": "Global Accelerator accelerators (commercial partition): static IPs, flow logs, listeners and "
+                           "endpoint regions.",
     "image_age": "Patching at the source: age and deprecation of the AMI behind each Auto Scaling group and template.",
     "Patch Coverage": "Per instance: which schedule patches it, next scan and install, reboot - and gaps.",
     "Cost Dashboard": "Last month, this month so far, AWS's forecast, savings found, next month if all are done.",

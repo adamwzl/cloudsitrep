@@ -39,6 +39,12 @@ MOTO_GAPS = {
     "ListImagePipelineImages": {"imageSummaryList": []},
     "DescribeBrokerEngineTypes": {"BrokerEngineTypes": []}, "ListKafkaVersions": {"KafkaVersions": []},   # not in moto
     "GetAutoTerminationPolicy": {},
+    "GetEnabledStandards": {"StandardsSubscriptions": []}, "ListAnalyzers": {"analyzers": []},   # not in moto (nor the Macie calls below)
+    "GetFindingStatistics": {"countsByGroup": []}, "ListClassificationJobs": {"items": []},
+    "ListResourcesForWebACL": {"ResourceArns": []}, "ListFirewalls": {"Firewalls": []},
+    "ListDistributionsByWebACLId": {"DistributionList": {"Items": [], "Quantity": 0}},
+    "DescribeClientVpnEndpoints": {"ClientVpnEndpoints": []},                          # not in moto (nor Global Accelerator)
+    "ListAccelerators": {"Accelerators": []}, "ListCustomRoutingAccelerators": {"Accelerators": []},
     "DescribeFleets": {"Fleets": []}, "DescribeImageBuilders": {"ImageBuilders": []},   # ... and no appstream (its DescribeImages shares a name with EC2's: tests fake it)
 }
 
@@ -3330,7 +3336,7 @@ def test_menu_export_list_has_every_sheet_without_saved_data(monkeypatch, capsys
     monkeypatch.setattr("builtins.input", lambda *_: next(answers))
     assert main(["menu"]) == 0
     out = capsys.readouterr().out
-    shown = [ln.strip().split(". ", 1)[1] for ln in out.splitlines() if ln.strip()[:1].isdigit() and ". " in ln[:6]]
+    shown = [ln.strip().split(". ", 1)[1] for ln in out.splitlines() if ln.strip()[:1].isdigit() and ". " in ln[:8]]   # 100+ sheets: three-digit numbers
     for k in ex.all_view_keys():
         assert ex.view_title(k) in shown, k
     for title in ("OS Summary", "Software Summary", "Fix Commands", "S3 Buckets", "EBS Volumes"):
@@ -4303,3 +4309,470 @@ def test_data_service_collectors_registered_with_policy_actions_and_sheet_notes(
     for a in ("mq:DescribeBrokerEngineTypes", "kafka:ListKafkaVersions", "elasticmapreduce:GetAutoTerminationPolicy",
               "sagemaker:DescribeNotebookInstance", "redshift:DescribeClusters"):
         assert a in policy
+
+
+# ---- Security Hub, IAM Access Analyzer, Macie, WAF, Network Firewall -----------------------------
+
+def _clienterr(code, msg, op="Op"):
+    from botocore.exceptions import ClientError
+    return ClientError({"Error": {"Code": code, "Message": msg}}, op)
+
+
+@mock_aws
+def test_securityhub_collector_not_enabled_is_a_row_and_enabled_counts_findings(monkeypatch):
+    res = run_scan(AwsContext(), select(["securityhub"]), [REGION], quiet=True)
+    assert not res.errors, res.errors
+    assert [(r["Enabled"], r["CriticalFindings"]) for r in res.rows["securityhub"]] == [(False, "")]
+    boto3.client("securityhub", region_name=REGION).enable_security_hub(EnableDefaultStandards=False)
+    asked = []
+
+    def findings(params):
+        asked.append(params)
+        sev = params["Filters"]["SeverityLabel"][0]["Value"]
+        n = {"CRITICAL": 2, "HIGH": 100}[sev]
+        return {"Findings": [{}] * n, **({"NextToken": "more"} if sev == "HIGH" else {})}    # HIGH never ends: capped
+    monkeypatch.setitem(AWS_FAKES, "GetFindings", findings)
+    monkeypatch.setitem(AWS_FAKES, "GetEnabledStandards", {"StandardsSubscriptions": [
+        {"StandardsArn": "arn:aws:securityhub:us-east-1::standards/aws-foundational-security-best-practices/v/1.0.0",
+         "StandardsStatus": "READY"},
+        {"StandardsArn": "arn:aws:securityhub:::ruleset/cis-aws-foundations-benchmark/v/1.2.0", "StandardsStatus": "DELETING"}]})
+    res = run_scan(AwsContext(), select(["securityhub"]), [REGION], quiet=True)
+    assert not res.errors, res.errors
+    (h,) = res.rows["securityhub"]
+    assert h["Enabled"] is True and h["ControlFindingGenerator"] == "SECURITY_CONTROL"
+    assert h["Standards"] == ("aws-foundational-security-best-practices v1.0.0 (READY), "
+                              "cis-aws-foundations-benchmark v1.2.0 (DELETING)") and h["StandardsActive"] == 1
+    assert (h["CriticalFindings"], h["HighFindings"], h["FindingsCapped"]) == (2, 300, True)     # 3 pages of 100, then stop
+    assert len([p for p in asked if p["Filters"]["SeverityLabel"][0]["Value"] == "HIGH"]) == 3
+    f = asked[0]["Filters"]
+    assert f["RecordState"][0]["Value"] == "ACTIVE" and [x["Value"] for x in f["WorkflowStatus"]] == ["NEW", "NOTIFIED"]
+    assert f["AwsAccountId"][0]["Value"] == "123456789012" and f["Region"][0]["Value"] == REGION
+
+
+def test_securityhub_other_errors_are_not_called_not_enabled(monkeypatch):
+    @mock_aws
+    def go():
+        monkeypatch.setitem(AWS_FAKES, "DescribeHub", lambda p: (_ for _ in ()).throw(
+            _clienterr("InvalidAccessException", "The account does not have permission to perform this action")))
+        res = run_scan(AwsContext(), select(["securityhub"]), [REGION], quiet=True)
+        assert res.rows["securityhub"] == [] and [e["Severity"] for e in res.errors] == ["error"]
+    go()
+
+
+@mock_aws
+def test_access_analyzer_rows_none_row_and_active_finding_counts(monkeypatch):
+    res = run_scan(AwsContext(), select(["access_analyzer"]), [REGION], quiet=True)
+    assert [(r["AnalyzerName"], r["Status"]) for r in res.rows["access_analyzer"]] == [("(none)", "No analyzer")]
+    arn = "arn:aws:access-analyzer:us-east-1:123456789012:analyzer/ext"
+    monkeypatch.setitem(AWS_FAKES, "ListAnalyzers", {"analyzers": [
+        {"arn": arn, "name": "ext", "type": "ACCOUNT", "status": "ACTIVE", "createdAt": _ago(5)},
+        {"arn": arn + "2", "name": "unused", "type": "ACCOUNT_UNUSED_ACCESS", "status": "ACTIVE", "createdAt": _ago(5)}]})
+    seen = []
+
+    def findings(p):
+        seen.append(p)
+        types = ["AWS::S3::Bucket", "AWS::S3::Bucket", "AWS::IAM::Role"]
+        return {"findings": [{"resourceType": t, "status": "ACTIVE"} for t in types]}
+    monkeypatch.setitem(AWS_FAKES, "ListFindingsV2", findings)
+    res = run_scan(AwsContext(), select(["access_analyzer"]), [REGION], quiet=True)
+    assert not res.errors, res.errors
+    r = {x["AnalyzerName"]: x for x in res.rows["access_analyzer"]}
+    assert set(r) == {"ext", "unused"}                      # an external-access analyzer exists: no "none" row
+    assert r["ext"]["ActiveFindings"] == 3 and r["ext"]["ExternalAccess"] is True
+    assert r["ext"]["ActiveByResourceType"] == "IAM::Role: 1, S3::Bucket: 2" and r["unused"]["ExternalAccess"] is False
+    assert seen[0]["filter"] == {"status": {"eq": ["ACTIVE"]}}
+    # only an unused-access analyzer: the region still has no external-access one
+    monkeypatch.setitem(AWS_FAKES, "ListAnalyzers", {"analyzers": [r_ for r_ in AWS_FAKES["ListAnalyzers"]["analyzers"][1:]]})
+    res = run_scan(AwsContext(), select(["access_analyzer"]), [REGION], quiet=True)
+    assert sorted(x["AnalyzerName"] for x in res.rows["access_analyzer"]) == ["(none)", "unused"]
+
+
+@mock_aws
+def test_macie_not_enabled_enabled_and_paused(monkeypatch):
+    monkeypatch.setitem(AWS_FAKES, "GetMacieSession", lambda p: (_ for _ in ()).throw(
+        _clienterr("AccessDeniedException", "Macie is not enabled.", "GetMacieSession")))
+    res = run_scan(AwsContext(), select(["macie"]), [REGION], quiet=True)
+    assert not res.errors and [r["Status"] for r in res.rows["macie"]] == ["Not enabled"]
+    monkeypatch.setitem(AWS_FAKES, "GetMacieSession", {"status": "ENABLED", "findingPublishingFrequency": "SIX_HOURS",
+                                                       "createdAt": _ago(40)})
+    monkeypatch.setitem(AWS_FAKES, "GetFindingStatistics", {"countsByGroup": [
+        {"groupKey": "High", "count": 4}, {"groupKey": "Low", "count": 9}]})
+    monkeypatch.setitem(AWS_FAKES, "ListClassificationJobs", {"items": [{"jobId": "a", "createdAt": _ago(9)},
+                                                                       {"jobId": "b", "createdAt": _ago(2)}]})
+    res = run_scan(AwsContext(), select(["macie"]), [REGION], quiet=True)
+    (m,) = res.rows["macie"]
+    assert not res.errors and (m["Status"], m["HighFindings"], m["MediumFindings"], m["LowFindings"], m["ClassificationJobs"]) == (
+        "ENABLED", 4, 0, 9, 2)
+    assert m["FindingPublishingFrequency"] == "SIX_HOURS" and m["LastJobCreated"] is not None
+    monkeypatch.setitem(AWS_FAKES, "GetMacieSession", {"status": "PAUSED"})
+    monkeypatch.setitem(AWS_FAKES, "GetFindingStatistics", lambda p: pytest.fail("statistics read while paused"))
+    res = run_scan(AwsContext(), select(["macie"]), [REGION], quiet=True)
+    assert [(r["Status"], r["HighFindings"]) for r in res.rows["macie"]] == [("PAUSED", "")]
+
+
+@mock_aws
+def test_macie_is_skipped_where_the_sdk_has_no_endpoint(monkeypatch):
+    from cloudsitrep.session import AwsContext as Ctx
+    real = Ctx.service_regions
+    monkeypatch.setattr(Ctx, "service_regions", lambda self, svc: {"us-west-2"} if svc == "macie2" else real(self, svc))
+    monkeypatch.setitem(AWS_FAKES, "GetMacieSession", lambda p: pytest.fail("called in a region without Macie"))
+    res = run_scan(AwsContext(), select(["macie"]), [REGION], quiet=True)
+    assert res.rows["macie"] == [] and not res.errors
+
+
+@mock_aws
+def test_waf_collector_lists_regional_acls_and_what_they_protect(monkeypatch):
+    waf = boto3.client("wafv2", region_name=REGION)
+    vis = {"SampledRequestsEnabled": True, "CloudWatchMetricsEnabled": True, "MetricName": "m"}
+    rule = {"Name": "r", "Priority": 0, "OverrideAction": {"None": {}}, "VisibilityConfig": vis, "Statement": {
+        "ManagedRuleGroupStatement": {"VendorName": "AWS", "Name": "AWSManagedRulesCommonRuleSet"}}}
+    summary = waf.create_web_acl(Name="edge", Scope="REGIONAL", DefaultAction={"Block": {}}, VisibilityConfig=vis,
+                                 Rules=[rule])["Summary"]
+    waf.create_web_acl(Name="idle", Scope="REGIONAL", DefaultAction={"Allow": {}}, VisibilityConfig=vis)
+    alb = "arn:aws:elasticloadbalancing:us-east-1:123456789012:loadbalancer/app/web/1"
+
+    def protects(p):
+        if p["WebACLArn"] != summary["ARN"]:
+            return {"ResourceArns": []}
+        return {"ResourceArns": [alb] if p["ResourceType"] == "APPLICATION_LOAD_BALANCER" else []}
+    monkeypatch.setitem(AWS_FAKES, "ListResourcesForWebACL", protects)
+    cf = []
+    monkeypatch.setitem(AWS_FAKES, "ListDistributionsByWebACLId", lambda p: cf.append(p) or {"DistributionList": {
+        "Items": [{"Id": "E1"}], "Quantity": 1}})
+    res = run_scan(AwsContext(), select(["waf_web_acls"]), [REGION], quiet=True)
+    assert not res.errors, res.errors
+    reg = {x["Name"]: x for x in res.rows["waf_web_acls"] if x["Scope"] == "REGIONAL"}
+    assert reg["edge"]["DefaultAction"] == "Block" and reg["edge"]["Rules"] == 1
+    assert reg["edge"]["ManagedRuleGroups"] == "AWSManagedRulesCommonRuleSet" and reg["edge"]["ProtectedResources"] == "1 ALB"
+    assert reg["edge"]["_resources"] == [alb] and reg["edge"]["_resources_read"] is True
+    assert reg["idle"]["ProtectedResources"] == "(nothing associated)" and reg["idle"]["DefaultAction"] == "Allow"
+
+
+@mock_aws
+def test_waf_unreadable_association_marks_the_region_partial_and_unavailable_types_are_skipped(monkeypatch):
+    waf = boto3.client("wafv2", region_name=REGION)
+    waf.create_web_acl(Name="a", Scope="REGIONAL", DefaultAction={"Allow": {}}, VisibilityConfig={
+        "SampledRequestsEnabled": True, "CloudWatchMetricsEnabled": True, "MetricName": "m"})
+
+    def lister(p):
+        if p["ResourceType"] == "APPSYNC":
+            raise _clienterr("WAFInvalidParameterException", "not available here")     # skipped silently
+        if p["ResourceType"] == "API_GATEWAY":
+            raise _clienterr("AccessDeniedException", "no")
+        return {"ResourceArns": []}
+    monkeypatch.setitem(AWS_FAKES, "ListResourcesForWebACL", lister)
+    monkeypatch.setitem(AWS_FAKES, "ListDistributionsByWebACLId", {"DistributionList": {"Items": [], "Quantity": 0}})
+    res = run_scan(AwsContext(), select(["waf_web_acls"]), [REGION], quiet=True)
+    reg = [x for x in res.rows["waf_web_acls"] if x["Scope"] == "REGIONAL"][0]
+    assert reg["ProtectedResources"] == "<not readable>" and reg["_resources_read"] is False
+    assert [(e["Code"], e["Severity"]) for e in res.errors] == [("AccessDeniedException", "partial")]
+
+
+@mock_aws
+def test_network_firewall_collector_rows(monkeypatch):
+    arn = "arn:aws:network-firewall:us-east-1:123456789012:firewall/edge"
+    monkeypatch.setitem(AWS_FAKES, "ListFirewalls", {"Firewalls": [{"FirewallName": "edge", "FirewallArn": arn}]})
+    monkeypatch.setitem(AWS_FAKES, "DescribeFirewall", {"Firewall": {
+        "FirewallName": "edge", "FirewallArn": arn, "VpcId": "vpc-1", "DeleteProtection": False,
+        "FirewallPolicyChangeProtection": True, "SubnetChangeProtection": False,
+        "FirewallPolicyArn": "arn:aws:network-firewall:us-east-1:123456789012:firewall-policy/strict",
+        "SubnetMappings": [{"SubnetId": "subnet-1"}, {"SubnetId": "subnet-2"}], "FirewallId": "x"},
+        "FirewallStatus": {"Status": "READY", "ConfigurationSyncStateSummary": "IN_SYNC", "SyncStates": {
+            "us-east-1a": {"Attachment": {"SubnetId": "subnet-1", "Status": "READY"}},
+            "us-east-1b": {"Attachment": {"SubnetId": "subnet-2", "Status": "CREATING"}}}}})
+    res = run_scan(AwsContext(), select(["network_firewalls"]), [REGION], quiet=True)
+    assert not res.errors, res.errors
+    (f,) = res.rows["network_firewalls"]
+    assert (f["FirewallName"], f["Status"], f["ConfigSync"], f["Policy"], f["DeleteProtection"]) == (
+        "edge", "READY", "IN_SYNC", "strict", False)
+    assert f["Endpoints"] == "us-east-1a: READY, us-east-1b: CREATING" and f["Subnets"] == "subnet-1, subnet-2"
+    assert f["_vpc"] == "vpc-1" and f["_subnets"] == ["subnet-1", "subnet-2"]
+    monkeypatch.setitem(AWS_FAKES, "DescribeFirewall", lambda p: (_ for _ in ()).throw(_clienterr("AccessDeniedException", "no")))
+    res = run_scan(AwsContext(), select(["network_firewalls"]), [REGION], quiet=True)
+    assert [x["Status"] for x in res.rows["network_firewalls"]] == ["<not readable>"]
+    assert any(e["Severity"] == "partial" for e in res.errors)
+
+
+def test_security_collectors_registered_with_policy_actions_and_sheet_notes():
+    from cloudsitrep.sections import SHEET_NOTES, section_of
+    load_all()
+    want = {"securityhub": "Monitoring", "access_analyzer": "Monitoring", "macie": "Monitoring",
+            "waf_web_acls": "Network", "network_firewalls": "Network"}
+    policy = json.dumps(iam_policy(["all"]))
+    for key, section in want.items():
+        c = COLLECTORS[key]
+        assert (c.group, section_of(key)) == ("ops", section) and key in SHEET_NOTES, key
+        assert c.actions and all(a in policy for a in c.actions), key
+    for a in ("securityhub:GetFindings", "access-analyzer:ListFindings", "macie2:GetFindingStatistics",
+              "wafv2:ListResourcesForWebACL", "network-firewall:DescribeFirewall", "cloudfront:ListDistributionsByWebACLId"):
+        assert a in policy
+    assert all(a.split(":")[1].startswith(("Describe", "List", "Get")) for k in want for a in COLLECTORS[k].actions)
+
+
+def test_security_service_ops_checks_positive_and_negative():
+    alb = "arn:aws:elasticloadbalancing:us-east-1:123456789012:loadbalancer/app/%s/1"
+    res = _synthetic({
+        "securityhub": [
+            {"Region": "us-east-1", "Enabled": True, "StandardsActive": 1, "CriticalFindings": 2, "HighFindings": 300,
+             "FindingsCapped": True},
+            {"Region": "us-east-2", "Enabled": False, "StandardsActive": "", "CriticalFindings": "", "HighFindings": ""},
+            {"Region": "us-west-1", "Enabled": True, "StandardsActive": 0, "CriticalFindings": 0, "HighFindings": 0},
+            {"Region": "us-west-2", "Enabled": True, "StandardsActive": "", "CriticalFindings": "", "HighFindings": ""}],
+        "access_analyzer": [
+            {"Region": "us-east-1", "AnalyzerName": "ext", "Status": "ACTIVE", "ExternalAccess": True, "ActiveFindings": 3,
+             "ActiveByResourceType": "S3::Bucket: 3"},
+            {"Region": "us-east-1", "AnalyzerName": "unused", "Status": "ACTIVE", "ExternalAccess": False, "ActiveFindings": 40},
+            {"Region": "us-east-2", "AnalyzerName": "(none)", "Status": "No analyzer", "ExternalAccess": False},
+            {"Region": "us-west-1", "AnalyzerName": "clean", "Status": "ACTIVE", "ExternalAccess": True, "ActiveFindings": 0},
+            {"Region": "us-west-2", "AnalyzerName": "unread", "Status": "ACTIVE", "ExternalAccess": True, "ActiveFindings": ""}],
+        "macie": [
+            {"Region": "us-east-1", "Status": "ENABLED", "HighFindings": 4},
+            {"Region": "us-east-2", "Status": "Not enabled", "HighFindings": ""},
+            {"Region": "us-west-1", "Status": "Not enabled", "HighFindings": ""},      # no buckets here: not flagged
+            {"Region": "us-west-2", "Status": "PAUSED", "HighFindings": ""}],
+        "s3_buckets": [{"Bucket": "a", "BucketRegion": "us-east-2"}, {"Bucket": "b", "BucketRegion": "us-west-2"}],
+        "load_balancers": [
+            {"Name": "bare", "Type": "application", "Scheme": "internet-facing", "_arn": alb % "bare"},
+            {"Name": "covered", "Type": "application", "Scheme": "internet-facing", "_arn": alb % "covered"},
+            {"Name": "internal", "Type": "application", "Scheme": "internal", "_arn": alb % "internal"},
+            {"Name": "nlb", "Type": "network", "Scheme": "internet-facing", "_arn": alb % "nlb"},
+            {"Name": "elsewhere", "Type": "application", "Scheme": "internet-facing", "_arn": alb % "elsewhere",
+             "Region": "us-east-2"}],
+        "api_gateways": [
+            {"Name": "open", "ApiId": "a1", "Type": "REST", "Endpoint": "REGIONAL"},
+            {"Name": "guarded", "ApiId": "a2", "Type": "REST", "Endpoint": "EDGE"},
+            {"Name": "private", "ApiId": "a3", "Type": "REST", "Endpoint": "PRIVATE"},
+            {"Name": "http", "ApiId": "a4", "Type": "HTTP", "Endpoint": "https://a4.execute-api.us-east-1.amazonaws.com"}],
+        "waf_web_acls": [
+            {"Name": "acl", "Scope": "REGIONAL", "_resources_read": True, "_resources": [
+                alb % "covered", "arn:aws:apigateway:us-east-1::/restapis/a2/stages/prod"]},
+            {"Name": "cf", "Scope": "CLOUDFRONT", "_resources_read": True, "_resources": ["E1"]},
+            {"Name": "unread", "Scope": "REGIONAL", "Region": "us-east-2", "_resources_read": False, "_resources": []}],
+        "network_firewalls": [{"FirewallName": "open", "DeleteProtection": False, "VpcId": "vpc-1"},
+                              {"FirewallName": "safe", "DeleteProtection": True},
+                              {"FirewallName": "unread", "DeleteProtection": None}]})
+    found, by = _findings(res)
+    hits = lambda check: {f.resource: f for f in found if f.check == check}   # noqa: E731
+
+    off = hits("Security Hub not enabled in region")
+    assert set(off) == {"us-east-2"} and off["us-east-2"].severity == "Medium" and by["Security Hub not enabled in region"].checked == 4
+    assert set(hits("Security Hub enabled with no standards")) == {"us-west-1"}
+    assert hits("Security Hub enabled with no standards")["us-west-1"].severity == "Low"
+    sh = hits("Security Hub critical or high findings open")
+    assert set(sh) == {"us-east-1"} and sh["us-east-1"].severity == "High" and "2+ critical and 300+ high" in sh["us-east-1"].detail
+    assert by["Security Hub critical or high findings open"].checked == 2          # off and unread regions are not counted
+
+    none = hits("No IAM Access Analyzer in region")
+    assert set(none) == {"us-east-2"} and none["us-east-2"].severity == "Low"
+    ext = hits("IAM Access Analyzer has active external-access findings")
+    assert set(ext) == {"ext"} and ext["ext"].severity == "High" and "3 active external-access" in ext["ext"].detail
+    assert "S3::Bucket: 3" in ext["ext"].detail
+
+    mac = hits("Macie not enabled where S3 buckets exist")
+    assert set(mac) == {"us-east-2", "us-west-2"} and mac["us-east-2"].severity == "Low"
+    assert "PAUSED" in mac["us-west-2"].detail
+    mh = hits("Macie high-severity findings open")
+    assert set(mh) == {"us-east-1"} and mh["us-east-1"].severity == "High"
+
+    waf = hits("Public-facing load balancer or API without a WAF web ACL")
+    assert set(waf) == {"bare", "a1"} and all(f.severity == "Medium" for f in waf.values())   # a2 covered, a3 private, a4 HTTP API, us-east-2 unread
+    assert by["Public-facing load balancer or API without a WAF web ACL"].checked == 4
+    nf = hits("Network Firewall without delete protection")
+    assert set(nf) == {"open"} and nf["open"].severity == "Low" and "update-firewall-delete-protection --firewall-name open" in nf["open"].fix
+    assert by["Network Firewall without delete protection"].checked == 2
+    assert all(f.action for f in found if f.check in by and f.check.startswith(("Security Hub", "Macie", "No IAM", "IAM Access", "Public-facing")))
+
+
+# ---- Client VPN, Route 53 Resolver, Transfer Family, Global Accelerator -----------------------------
+
+def _fake_all(monkeypatch, **ops):
+    for op, resp in ops.items():
+        monkeypatch.setitem(AWS_FAKES, op, resp)
+
+
+@mock_aws
+def test_client_vpn_collector_rows(monkeypatch):
+    ep = {"ClientVpnEndpointId": "cvpn-endpoint-0a1", "Description": "staff", "Status": {"Code": "available"},
+          "ClientCidrBlock": "10.99.0.0/22", "VpcId": "vpc-1", "SecurityGroupIds": ["sg-1"], "SplitTunnel": True,
+          "TransportProtocol": "udp", "VpnPort": 443, "ServerCertificateArn": "arn:aws:acm:us-east-1:123456789012:certificate/x",
+          "AuthenticationOptions": [{"Type": "certificate-authentication"}, {"Type": "federated-authentication"}],
+          "ConnectionLogOptions": {"Enabled": False}, "DnsServers": ["10.0.0.2"], "SessionTimeoutHours": 12,
+          "SelfServicePortalUrl": "https://self-service.clientvpn.amazonaws.com/endpoints/cvpn-endpoint-0a1",
+          "Tags": [{"Key": "Name", "Value": "staff-vpn"}]}
+    gone = dict(ep, ClientVpnEndpointId="cvpn-endpoint-gone", Status={"Code": "deleted"})
+    _fake_all(monkeypatch, DescribeClientVpnEndpoints={"ClientVpnEndpoints": [gone, ep]},
+              DescribeClientVpnTargetNetworks={"ClientVpnTargetNetworks": [
+                  {"TargetNetworkId": "subnet-a", "Status": {"Code": "associated"}},
+                  {"TargetNetworkId": "subnet-old", "Status": {"Code": "disassociated"}}]})
+    res = run_scan(AwsContext(), select(["client_vpn_endpoints"]), [REGION], quiet=True)
+    assert not res.errors, res.errors
+    (r,) = res.rows["client_vpn_endpoints"]
+    assert (r["Name"], r["Status"], r["Transport"], r["Authentication"]) == ("staff-vpn", "available", "udp/443", "Certificate, SAML")
+    assert (r["ConnectionLogging"], r["SplitTunnel"], r["SelfServicePortal"]) == (False, True, True)
+    assert r["AssociatedSubnets"] == "subnet-a" and r["_subnets"] == ["subnet-a"] and r["_vpc"] == "vpc-1"
+    monkeypatch.setitem(AWS_FAKES, "DescribeClientVpnTargetNetworks",
+                        lambda p: (_ for _ in ()).throw(_clienterr("UnauthorizedOperation", "no")))
+    res = run_scan(AwsContext(), select(["client_vpn_endpoints"]), [REGION], quiet=True)
+    (r,) = res.rows["client_vpn_endpoints"]
+    assert r["AssociatedSubnets"] == "<not readable>" and r["_subnets"] == [] and [e["Severity"] for e in res.errors] == ["partial"]
+
+
+@mock_aws
+def test_resolver_collectors_rows(monkeypatch):
+    _fake_all(monkeypatch,
+              ListResolverEndpoints={"ResolverEndpoints": [
+                  {"Id": "rslvr-in-1", "Name": "from-onprem", "Direction": "INBOUND", "Status": "OPERATIONAL", "HostVPCId": "vpc-1",
+                   "IpAddressCount": 2, "SecurityGroupIds": ["sg-1"], "Arn": "arn:aws:route53resolver:us-east-1:1:resolver-endpoint/rslvr-in-1"},
+                  {"Id": "rslvr-out-1", "Direction": "OUTBOUND", "Status": "OPERATIONAL", "HostVPCId": "vpc-1", "IpAddressCount": 1}]},
+              ListResolverEndpointIpAddresses=lambda p: {"IpAddresses": [
+                  {"SubnetId": "subnet-a", "Ip": "10.0.1.5"}, {"SubnetId": "subnet-b", "Ip": "10.0.2.5"}][:2 if p["ResolverEndpointId"] == "rslvr-in-1" else 1]},
+              ListResolverRules={"ResolverRules": [
+                  {"Id": "rslvr-autodefined-rr-internet-resolver", "RuleType": "SYSTEM", "DomainName": "."},
+                  {"Id": "rslvr-rr-1", "Name": "corp", "DomainName": "corp.example.com.", "RuleType": "FORWARD", "Status": "COMPLETE",
+                   "ResolverEndpointId": "rslvr-out-1", "OwnerId": "123456789012", "ShareStatus": "NOT_SHARED",
+                   "TargetIps": [{"Ip": "10.9.9.9", "Port": 53}]}]},
+              ListResolverRuleAssociations={"ResolverRuleAssociations": [
+                  {"ResolverRuleId": "rslvr-rr-1", "VPCId": "vpc-2"}, {"ResolverRuleId": "rslvr-rr-1", "VPCId": "vpc-1"},
+                  {"ResolverRuleId": "rslvr-autodefined-rr-internet-resolver", "VPCId": "vpc-1"}]})
+    res = run_scan(AwsContext(), select(["resolver_endpoints", "resolver_rules"]), [REGION], quiet=True)
+    assert not res.errors, res.errors
+    inb, out = res.rows["resolver_endpoints"]
+    assert (inb["Direction"], inb["Subnets"], inb["IpAddresses"], inb["_vpc"]) == ("INBOUND", "subnet-a, subnet-b", "10.0.1.5, 10.0.2.5", "vpc-1")
+    assert out["_subnets"] == ["subnet-a"]
+    (rule,) = res.rows["resolver_rules"]                  # the SYSTEM rule is not listed
+    assert (rule["DomainName"], rule["TargetIps"], rule["AssociatedVpcCount"], rule["AssociatedVpcs"]) == (
+        "corp.example.com.", "10.9.9.9:53", 2, "vpc-1, vpc-2")
+    monkeypatch.setitem(AWS_FAKES, "ListResolverRuleAssociations", lambda p: (_ for _ in ()).throw(_clienterr("AccessDeniedException", "no")))
+    res = run_scan(AwsContext(), select(["resolver_rules"]), [REGION], quiet=True)
+    assert res.rows["resolver_rules"][0]["AssociatedVpcs"] == "<not readable>" and res.errors[0]["Severity"] == "partial"
+
+
+@mock_aws
+def test_transfer_collector_rows(monkeypatch):
+    srv = {"Arn": "arn:aws:transfer:us-east-1:123456789012:server/s-1", "ServerId": "s-1", "State": "ONLINE", "EndpointType": "VPC",
+           "Domain": "S3", "IdentityProviderType": "AWS_LAMBDA", "UserCount": 3}
+    _fake_all(monkeypatch, ListServers={"Servers": [srv, dict(srv, ServerId="s-2", Arn=srv["Arn"] + "2")]},
+              DescribeServer=lambda p: {"Server": dict(
+                  srv, ServerId=p["ServerId"], Protocols=["SFTP", "FTP"], SecurityPolicyName="TransferSecurityPolicy-2024-01",
+                  EndpointDetails={"VpcId": "vpc-1", "SubnetIds": ["subnet-a"], "SecurityGroupIds": ["sg-1"]},
+                  Tags=[{"Key": "Name", "Value": "files"}], LoggingRole="arn:aws:iam::123456789012:role/log")}
+              if p["ServerId"] == "s-1" else (_ for _ in ()).throw(_clienterr("AccessDeniedException", "no")))
+    res = run_scan(AwsContext(), select(["transfer_servers"]), [REGION], quiet=True)
+    a, b = res.rows["transfer_servers"]
+    assert (a["Name"], a["Protocols"], a["VpcId"], a["Logging"], a["UserCount"], a["_protocols"]) == (
+        "files", "SFTP, FTP", "vpc-1", True, 3, ["SFTP", "FTP"])
+    assert a["_subnets"] == ["subnet-a"] and a["SecurityPolicy"].endswith("2024-01")
+    assert (b["Protocols"], b["_known"], b["UserCount"]) == ("<not readable>", False, 3)    # listed fields only
+    assert [e["Severity"] for e in res.errors] == ["partial"]
+
+
+@mock_aws
+def test_global_accelerator_collector_rows_and_govcloud_skip(monkeypatch):
+    arn = "arn:aws:globalaccelerator::123456789012:accelerator/a1"
+    _fake_all(monkeypatch,
+              ListAccelerators={"Accelerators": [{"AcceleratorArn": arn, "Name": "web", "Status": "DEPLOYED", "Enabled": True,
+                                                  "IpAddressType": "IPV4", "DnsName": "a1.awsglobalaccelerator.com",
+                                                  "IpSets": [{"IpAddresses": ["192.0.2.1", "198.51.100.2"]}]}]},
+              DescribeAcceleratorAttributes={"AcceleratorAttributes": {"FlowLogsEnabled": False}},
+              ListListeners={"Listeners": [{"ListenerArn": arn + "/listener/l1", "Protocol": "TCP",
+                                            "PortRanges": [{"FromPort": 80, "ToPort": 80}, {"FromPort": 8000, "ToPort": 8100}]}]},
+              ListEndpointGroups={"EndpointGroups": [{"EndpointGroupRegion": "eu-west-1"}, {"EndpointGroupRegion": "us-east-1"}]})
+    res = run_scan(AwsContext(), select(["global_accelerators"]), [REGION], quiet=True)
+    assert not res.errors, res.errors
+    (r,) = res.rows["global_accelerators"]
+    assert r["Region"] == "global" and COLLECTORS["global_accelerators"].is_global
+    assert (r["StaticIps"], r["FlowLogs"], r["Listeners"], r["Ports"], r["EndpointRegions"]) == (
+        "192.0.2.1, 198.51.100.2", False, 1, "TCP 80,8000-8100", "eu-west-1, us-east-1")
+    from cloudsitrep.collectors.netextras import global_accelerators
+    gov = _CostCtx("aws-us-gov")
+    assert global_accelerators(gov) == [] and all(p["Severity"] == "info" for p in gov.problems) and not gov.clients
+
+
+def test_global_accelerator_client_is_pinned_to_us_west_2():
+    from cloudsitrep.collectors import netextras
+    seen = []
+
+    class Ctx(_CostCtx):
+        def client(self, service, region=None):
+            seen.append((service, region))
+            return boto3.client(service, region_name=region or REGION)
+    with mock_aws():
+        netextras.global_accelerators(Ctx())
+    assert seen and set(seen) == {("globalaccelerator", "us-west-2")}
+
+
+def test_network_extra_collectors_registered_with_policy_actions_and_sheet_notes():
+    from cloudsitrep.sections import SHEET_NOTES, section_of
+    load_all()
+    want = {"client_vpn_endpoints": "Network", "resolver_endpoints": "Network", "resolver_rules": "Network",
+            "global_accelerators": "Network", "transfer_servers": "Storage & backup"}
+    policy = json.dumps(iam_policy(["all"]))
+    for key, section in want.items():
+        c = COLLECTORS[key]
+        assert (c.group, section_of(key)) == ("ops", section) and key in SHEET_NOTES, key
+        assert c.actions and all(a in policy for a in c.actions), key
+        assert all(a.split(":")[1].startswith(("Describe", "List", "Get")) for a in c.actions)
+    assert [k for k, c in COLLECTORS.items() if c.is_global and k in want] == ["global_accelerators"]
+    assert "globalaccelerator:DescribeAcceleratorAttributes" in policy and "transfer:DescribeServer" in policy
+
+
+def test_network_extra_ops_checks_positive_and_negative():
+    res = _synthetic({
+        "client_vpn_endpoints": [
+            {"ClientVpnEndpointId": "cvpn-1", "Name": "staff", "Status": "available", "ConnectionLogging": False},
+            {"ClientVpnEndpointId": "cvpn-2", "Status": "available", "ConnectionLogging": True},
+            {"ClientVpnEndpointId": "cvpn-3", "Status": "deleting", "ConnectionLogging": False}],
+        "resolver_endpoints": [
+            {"ResolverEndpointId": "rslvr-1", "Direction": "INBOUND", "Status": "OPERATIONAL", "IpAddressCount": 1},
+            {"ResolverEndpointId": "rslvr-2", "Direction": "OUTBOUND", "Status": "OPERATIONAL", "IpAddressCount": 2},
+            {"ResolverEndpointId": "rslvr-3", "Direction": "OUTBOUND", "Status": "DELETING", "IpAddressCount": 1}],
+        "transfer_servers": [
+            {"ServerId": "s-ftp", "_known": True, "State": "ONLINE", "_protocols": ["SFTP", "FTP"], "EndpointType": "VPC", "Logging": True},
+            {"ServerId": "s-pub", "_known": True, "State": "ONLINE", "_protocols": ["SFTP"], "EndpointType": "PUBLIC", "Logging": False},
+            {"ServerId": "s-ok", "_known": True, "State": "ONLINE", "_protocols": ["SFTP"], "EndpointType": "VPC", "Logging": True},
+            {"ServerId": "s-off", "_known": True, "State": "OFFLINE", "_protocols": ["FTP"], "EndpointType": "PUBLIC", "Logging": False},
+            {"ServerId": "s-unread", "_known": False, "State": "ONLINE", "_protocols": [], "EndpointType": "PUBLIC", "Logging": False}],
+        "global_accelerators": [
+            {"Name": "nolog", "Type": "Standard", "FlowLogs": False, "Region": "global"},
+            {"Name": "log", "Type": "Standard", "FlowLogs": True, "Region": "global"},
+            {"Name": "unread", "Type": "Standard", "FlowLogs": "", "Region": "global"}]})
+    found, by = _findings(res)
+    hits = lambda check: {f.resource: f for f in found if f.check == check}   # noqa: E731
+
+    cv = hits("Client VPN endpoint without connection logging")
+    assert set(cv) == {"cvpn-1"} and cv["cvpn-1"].severity == "Medium" and "modify-client-vpn-endpoint" in cv["cvpn-1"].fix
+    assert by["Client VPN endpoint without connection logging"].checked == 2
+    rs = hits("Route 53 Resolver endpoint with fewer than 2 IP addresses")
+    assert set(rs) == {"rslvr-1"} and rs["rslvr-1"].severity == "Medium" and by["Route 53 Resolver endpoint with fewer than 2 IP addresses"].checked == 2
+    ftp = hits("Transfer Family server using plaintext FTP")
+    assert set(ftp) == {"s-ftp"} and ftp["s-ftp"].severity == "High"
+    pub = hits("Transfer Family server with a public endpoint")
+    assert set(pub) == {"s-pub"} and pub["s-pub"].severity == "Low"
+    log = hits("Transfer Family server without logging")
+    assert set(log) == {"s-pub"} and log["s-pub"].severity == "Low"
+    assert by["Transfer Family server using plaintext FTP"].checked == 3          # offline and unreadable servers are not judged
+    ga = hits("Global Accelerator flow logs disabled")
+    assert set(ga) == {"nolog"} and ga["nolog"].severity == "Low" and by["Global Accelerator flow logs disabled"].checked == 2
+    assert all(f.action for f in found)
+
+
+@mock_aws
+def test_client_vpn_and_resolver_endpoints_are_drawn_in_their_subnets(monkeypatch):
+    from cloudsitrep.netdiagram import Box, build, to_svg
+    ids = _network_seed()
+    _fake_all(monkeypatch,
+              DescribeClientVpnEndpoints={"ClientVpnEndpoints": [{
+                  "ClientVpnEndpointId": "cvpn-endpoint-1", "Status": {"Code": "available"}, "VpcId": ids["vpc"], "ClientCidrBlock": "10.99.0.0/22"}]},
+              DescribeClientVpnTargetNetworks={"ClientVpnTargetNetworks": [
+                  {"TargetNetworkId": ids["priv"], "Status": {"Code": "associated"}}]},
+              ListResolverEndpoints={"ResolverEndpoints": [{
+                  "Id": "rslvr-in-1", "Direction": "INBOUND", "Status": "OPERATIONAL", "HostVPCId": ids["vpc"], "IpAddressCount": 1}]},
+              ListResolverEndpointIpAddresses={"IpAddresses": [{"SubnetId": ids["pub"], "Ip": "10.20.1.9"}]})
+    res = run_scan(AwsContext(), select(["vpcs", "subnets", "route_tables", "internet_gateways", "vpc_peering", "nat_gateways",
+                                         "ec2_instances", "client_vpn_endpoints", "resolver_endpoints"]), [REGION], quiet=True)
+    assert not [e for e in res.errors if e["Severity"] == "error"], res.errors
+    (d,) = build(res)
+    labels = [b.label for b in d.shapes if isinstance(b, Box) and b.kind == "endpoint"]
+    assert "Client VPN cvpn-endpoint-1" in labels and "Resolver inbound rslvr-in-1" in labels
+    svg = to_svg(d)
+    assert "Client VPN cvpn-endpoint-1" in svg and "sitrep" not in svg.lower()

@@ -146,6 +146,13 @@ def command_for(check: str, rtype: str, ids: list[str], region: str, name: str =
         return "\n".join(f"aws ec2 create-flow-logs --resource-type VPC --resource-ids {_q(i)} --traffic-type ALL "
                           f"--log-destination-type s3 --log-destination arn:<PARTITION>:s3:::<FLOW-LOG-BUCKET> "
                           f"--region {_q(region)}" for i in ids)
+    if check == "Network Firewall without delete protection":
+        return "\n".join(f"aws network-firewall update-firewall-delete-protection --firewall-name {_q(i)} "
+                          f"--delete-protection --region {_q(region)}" for i in ids)
+    if check == "Client VPN endpoint without connection logging":
+        return "\n".join(f"aws ec2 modify-client-vpn-endpoint --client-vpn-endpoint-id {_q(i)} "
+                          f"--connection-log-options Enabled=true,CloudwatchLogGroup=<LOG-GROUP> --region {_q(region)}"
+                          for i in ids)
     if check == "ECR repository without scan on push":
         return (f"aws ecr put-image-scanning-configuration --repository-name {_q(one)} "
                 f"--image-scanning-configuration scanOnPush=true --region {_q(region)}")
