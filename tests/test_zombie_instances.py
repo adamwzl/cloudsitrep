@@ -72,7 +72,12 @@ def test_exempt_tag_case_insensitive_and_young_skipped():
 def test_price_from_bundled_table_or_blank():
     gov = z.judge(_inst(itype="m5.large"), _series(), NOW, "us-gov-west-1")
     assert isinstance(gov["EstMonthlyCost"], float) and gov["EstMonthlyCost"] > 0
-    assert z.judge(_inst(itype="m5.large"), _series(), NOW, REGION)["EstMonthlyCost"] == ""    # not in the tables
+    from cloudsitrep.cost import commercial_prices
+    com = z.judge(_inst(itype="m5.large"), _series(), NOW, "us-east-1")
+    hourly = commercial_prices()["regions"]["us-east-1"]["m5.large"][0]
+    assert com["EstMonthlyCost"] == round(hourly * z.HOURS_PER_MONTH, 2) > 0         # commercial table
+    assert z.judge(_inst(itype="zz9.huge"), _series(), NOW, "us-east-1")["EstMonthlyCost"] == ""  # unknown type
+    assert z.judge(_inst(itype="m5.large"), _series(), NOW, "xx-nowhere-1")["EstMonthlyCost"] == ""  # unknown region
 
 
 def test_window_aligned_to_utc_midnight():

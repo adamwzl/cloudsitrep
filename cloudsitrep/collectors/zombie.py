@@ -70,11 +70,16 @@ def fetch_batch(cw, batch: list[str], start: datetime, end: datetime) -> dict:
 
 
 def hourly_price(region: str, itype: str, platform: str) -> float | None:
-    """On-demand hourly list price from the bundled tables (GovCloud and previous-generation types), or None."""
-    from ..cost import _OS, govcloud_prices, instance_prices
+    """On-demand hourly list price from the bundled tables (commercial Regions, GovCloud, previous-generation
+    types), or None."""
+    from ..cost import _OS, commercial_prices, govcloud_prices, instance_prices
     os_ = _OS.get(platform)
     if not os_:
         return None
+    com = commercial_prices()
+    row = (com["regions"].get(region) or {}).get(itype)
+    if row and row[com["os"].index(os_[0])] is not None:
+        return row[com["os"].index(os_[0])]
     for table in ((govcloud_prices()["regions"].get(region) or {}).get("instances", {}),
                   instance_prices()["regions"].get(region) or {}):
         p = (table.get(itype) or {}).get(os_[0])

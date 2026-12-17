@@ -17,6 +17,7 @@ Nothing here calls AWS.
 from __future__ import annotations
 
 import json
+from functools import lru_cache
 from pathlib import Path
 
 from .runner import ScanResult
@@ -26,6 +27,7 @@ HOURS_PER_MONTH = 730
 DATA = Path(__file__).parent / "data" / "prices.json"
 INSTANCE_DATA = Path(__file__).parent / "data" / "instance_prices.json"
 GOV_DATA = Path(__file__).parent / "data" / "govcloud_prices.json"
+COMMERCIAL_DATA = Path(__file__).parent / "data" / "commercial_prices.json"
 
 ACTION = {  # Cost Optimization Hub action -> plain action
     "Rightsize": "Right-size", "Stop": "Stop", "Delete": "Delete", "ScaleIn": "Scale in",
@@ -45,6 +47,13 @@ def instance_prices() -> dict:
 
 def govcloud_prices() -> dict:
     return json.loads(GOV_DATA.read_text(encoding="utf-8"))
+
+
+@lru_cache(maxsize=1)
+def commercial_prices() -> dict:
+    """On-demand hourly prices for commercial Regions: {"os": [...], "regions": {region: {type: [per os]}}}.
+    About 1 MB, so it is read once per run. Callers must not change it."""
+    return json.loads(COMMERCIAL_DATA.read_text(encoding="utf-8"))
 
 
 def _n(v) -> float:
