@@ -31,7 +31,18 @@ FORMATS = ("xlsx", "html", "csv", "json")
 
 def _nothing_note(res: ScanResult, key: str) -> str:
     codes = sorted({e.get("Code", "") for e in res.errors if e.get("Collector") == key and e.get("Severity") != "info"})
-    return f"(not read: {', '.join(codes)} - see the Scan Errors workbook)" if codes else "(no resources found)"
+    if codes:
+        return f"(not read: {', '.join(codes)} - see the Scan Errors workbook)"
+    if key == "zombie_instances":
+        from datetime import timezone
+        from .collectors.zombie import ZOMBIE_DAYS, aged_running
+        if "ec2_instances" not in res.rows:
+            return "(no zombie instances found)"
+        now = res.started if res.started.tzinfo else res.started.replace(tzinfo=timezone.utc)
+        n = aged_running(res.rows["ec2_instances"], now)
+        return (f"(no zombie instances: {n} instance(s) running {ZOMBIE_DAYS}+ days were checked and all showed use)"
+                if n else f"(no zombie instances: no instance has been running {ZOMBIE_DAYS}+ days)")
+    return "(no resources found)"
 
 
 def _drop_dead_links(wb) -> None:

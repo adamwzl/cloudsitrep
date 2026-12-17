@@ -231,3 +231,25 @@ def test_summary_briefing_figure_and_sheet_have_no_tool_name(tmp_path):
         for r in ws.iter_rows():
             for c in r:
                 assert "sitrep" not in str(c.value).lower(), (ws.title, c.coordinate)
+
+
+def test_sheet_always_shown_with_none_found_line(tmp_path):
+    """No zombies is the answer, so the sheet stays (as Patching and Lifecycle do) and says how many were checked."""
+    from cloudsitrep.output import write_all
+    from cloudsitrep.sections import empty_collectors
+    for ec2, want in (([_ec2("i-1", 90), _ec2("i-2", 40), _ec2("i-3", 5)],
+                       "(no zombie instances: 2 instance(s) running 30+ days were checked and all showed use)"),
+                      ([_ec2("i-3", 5)], "(no zombie instances: no instance has been running 30+ days)")):
+        res = _res({"zombie_instances": [], "ec2_instances": ec2})
+        assert "zombie_instances" not in {c.key for c in empty_collectors(res)}
+        out = tmp_path / str(len(ec2))
+        wb = load_workbook(next(p for p in write_all(res, out, ["xlsx"], "Prod") if p.suffix == ".xlsx"))
+        values = [c.value for r in wb["Zombie Instances"].iter_rows() for c in r]
+        assert want in values
+
+
+def test_sheet_absent_when_cost_group_not_scanned(tmp_path):
+    from cloudsitrep.output import write_all
+    res = _res({"ec2_instances": [_ec2("i-1", 90)]}, keys=("ec2_instances",))
+    wb = load_workbook(next(p for p in write_all(res, tmp_path, ["xlsx"], "Prod") if p.suffix == ".xlsx"))
+    assert "Zombie Instances" not in wb.sheetnames

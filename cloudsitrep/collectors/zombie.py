@@ -36,6 +36,13 @@ _QUERIES = {"c": ("CPUUtilization", "Maximum"), "i": ("NetworkIn", "Sum"), "o": 
             "r": ("EBSReadOps", "Sum"), "w": ("EBSWriteOps", "Sum")}
 
 
+def aged_running(instances: list[dict], now: datetime) -> int:
+    """How many EC2 Instances rows are running and were launched ZOMBIE_DAYS or more ago: what the check judges."""
+    from ..morechecks import _when
+    cutoff = now - timedelta(days=ZOMBIE_DAYS)
+    return sum(1 for i in instances if i.get("State") == "running" and (_when(i.get("LaunchTime")) or now) <= cutoff)
+
+
 def window(now: datetime | None = None) -> tuple[datetime, datetime]:
     """(start, end): the last ZOMBIE_DAYS full UTC days, aligned to 00:00 UTC so daily buckets are whole days."""
     now = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)

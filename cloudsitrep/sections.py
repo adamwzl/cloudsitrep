@@ -206,6 +206,8 @@ NOT_RESOURCES = ("software_inventory", "patch_compliance", "patch_details", "ssm
 # Sections whose sheets stay even when empty: patching comes first, and "no missing patches" or "nothing past
 # end of support" is itself the answer a reader is looking for
 ALWAYS_SECTIONS = ("Systems Manager", "Patching", "Lifecycle")
+# single sheets that stay too, for the same reason: "no zombie instances" is the answer, not a missing sheet
+ALWAYS_KEYS = ("zombie_instances",)
 
 
 def keep_empty_sheets() -> bool:
@@ -220,4 +222,5 @@ def empty_collectors(res) -> list:
         return []
     problem = {e.get("Collector") for e in res.errors if e.get("Severity") != "info"}
     return [c for c in res.collectors
-            if section_of(c.key) not in ALWAYS_SECTIONS and not res.rows.get(c.key) and c.key not in problem]
+            if section_of(c.key) not in ALWAYS_SECTIONS and c.key not in ALWAYS_KEYS and not res.rows.get(c.key)
+            and c.key not in problem]

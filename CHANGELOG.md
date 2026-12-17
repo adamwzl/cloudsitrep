@@ -8,6 +8,7 @@ Builds delivered between 0.1.0 and 0.2.0 still reported version 0.1.0; they are 
 
 ### Changed
 
+- The *Zombie Instances* sheet is always shown when the Cost group is scanned, like the Patching and Lifecycle sheets. With no zombies it says how many instances running 30+ days were checked and all showed use, instead of the sheet being left out.
 - The download zip is named for the day the scan started (UTC), `<name> - AWS Situation Report - 17 Dec 2026.zip`, instead of the month, so runs on different days no longer pile up as ` (2)`, ` (3)`. A second run the same day still gets ` (2)`. The files inside keep the month in their names.
 
 ## [0.23.0] - 2026-12-17

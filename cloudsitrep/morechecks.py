@@ -7,7 +7,7 @@ Same rules as opschecks.py: nothing here calls AWS; a check only judges data tha
 from __future__ import annotations
 
 import ipaddress
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, timezone
 
 
 PENDING_MAINT_DAYS = 30      # RDS pending maintenance applied automatically within this many days
@@ -478,12 +478,11 @@ def run_more(res, check, add, R, instances) -> None:
 
 def _zombie_check(check, add, R, now, acct_of) -> None:
     """Running 30+ days with CPU and network that never rose above idle levels (collected by zombie_instances)."""
-    from .collectors.zombie import ZOMBIE_DAYS
+    from .collectors.zombie import ZOMBIE_DAYS, aged_running
     cr = check(f"EC2 instance idle for {ZOMBIE_DAYS}+ days (zombie)", "Cost", ("zombie_instances",))
     rows = R.get("zombie_instances", [])
     # "checked" = running instances old enough to be judged (the collector lists only those that need attention)
-    aged = sum(1 for i in R.get("ec2_instances", []) if i.get("State") == "running"
-               and (_when(i.get("LaunchTime")) or now) <= now - timedelta(days=ZOMBIE_DAYS))
+    aged = aged_running(R.get("ec2_instances", []), now)
     zombies = [z for z in rows if z.get("Verdict") == "Zombie"]
     cr.checked = max(aged, len(rows))
     for z in zombies:
