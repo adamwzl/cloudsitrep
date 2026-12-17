@@ -6,6 +6,8 @@ Builds delivered between 0.1.0 and 0.2.0 still reported version 0.1.0; they are 
 
 ## [Unreleased]
 
+## [0.19.0] - 2026-12-16
+
 ### Added
 
 - **End of Support on the front page**: the Briefing and the HTML dashboard count resources past end of support and resources whose support ends within the register's 180-day window (key figures with the change since the last run, linked to the End of Support sheet), and the bottom line says "N resource(s) past end of support" after the patching figures. Only when the End of Support sources were scanned; a previous run without these figures simply shows no "last run" value.
