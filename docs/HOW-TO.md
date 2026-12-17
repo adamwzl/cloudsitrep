@@ -250,11 +250,13 @@ Reports carry a handling banner: CUI in GovCloud, FOR INTERNAL USE ONLY in comme
 
 ## 6. Read the report, top down
 
-Work from the top of the report and stop when you have what you need. Every figure on the Briefing links to the sheet behind it, and every sheet's top row links back.
+Work from the top of the report and stop when you have what you need. Every figure on the Briefing links to the sheet behind it, and every sheet's top row links back. Read the Briefing first, then the Summary if a figure or status is unclear.
 
 ### 1. Briefing
 
-One printable page: the bottom line, key figures against the last sitrep (patch compliance, instances missing fixes for exploited CVEs, resources past end of support), the top 10 actions, and what changed. If the scan role is missing read-only permissions, a red line says how many and names the first few (see [section 9](#9-after-an-upgrade-update-the-role)).
+One printable page. At the top: the scope, then the **verdict** (*Needs action*, *Watch* or *On track*) with a few plain sentences, patching first. Below it, the top instances to fix first, then the key figures in themed panels (patching, end of support, findings, cost, scan). Each figure shows the last run and the change, a status (*Act*, *Watch* or *OK*) and one sentence on what it means. Then the top 10 actions, each with a due date and whether a fix command or guide exists, and what changed since the last run. If the scan role is missing read-only permissions, a red line says how many and names the first few (see [section 9](#9-after-an-upgrade-update-the-role)).
+
+The **Summary** explains the report: what was scanned, how complete it is, what is there, and how to read it. It lists the rules behind *Act*, *Watch* and *OK*, defines the terms (in patch scope, managed, compliant, overdue, end of support) and ends with a guide to every sheet.
 
 ### 2. Fix First
 

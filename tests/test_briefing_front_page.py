@@ -50,15 +50,17 @@ def test_eos_counts_in_summary_briefing_and_bottom_line(tmp_path):
     assert (s["eos_past"], s["eos_soon"]) == (1, 1)
     wb = load_workbook(_write(res, tmp_path)[0])
     text = _text(wb)
-    assert "1 resource(s) past end of support" in text
+    assert "1 resource(s) are past end of support and 1 more reach it within 180 days" in text
     brief = {r[0]: r for r in wb["Briefing"].iter_rows(values_only=True) if r and r[0]}
     assert brief["Resources past end of support"][1] == 1
     assert brief["Resources whose support ends within 180 days"][1] == 1
     row = next(r for r in wb["Briefing"].iter_rows() if r[0].value == "Resources past end of support")
     assert row[0].hyperlink.location == "'End of Support'!A1"
-    # patching leads the bottom line, then end of support
-    bl = next(v for v in text.split("\n") if v.startswith("0 High") or "High finding(s)" in v)
-    assert bl.index("resource(s) past end of support") < bl.index("High finding(s)")
+    # the verdict sentences put end of support before the High findings
+    assert text.index("past end of support and") < text.index("High finding")
+    assert next(r for r in wb["Briefing"].iter_rows() if r[0].value == "Resources past end of support")[4].value == "Act"
+    assert next(r for r in wb["Briefing"].iter_rows()
+                if r[0].value == "Resources whose support ends within 180 days")[4].value == "Watch"
 
 
 def test_no_eos_keys_without_lifecycle_sources_or_rows(tmp_path):
@@ -67,11 +69,11 @@ def test_no_eos_keys_without_lifecycle_sources_or_rows(tmp_path):
     res = _res({"vpcs": []}, ["vpcs"])
     assert "eos_past" not in sitrep_summary(res, run_ops_checks(res))
     wb = load_workbook(_write(res, tmp_path)[0])
-    assert "resource(s) past end of support" not in _text(wb)
+    assert "past end of support" not in _text(wb)
     empty = _res({"ec2_instances": []}, ["ec2_instances"])
     s = sitrep_summary(empty, run_ops_checks(empty))
     assert (s["eos_past"], s["eos_soon"]) == (0, 0)
-    assert "resource(s) past end of support" not in _text(load_workbook(_write(empty, tmp_path, "b")[0]))
+    assert "resource(s) are past end of support" not in _text(load_workbook(_write(empty, tmp_path, "b")[0]))
 
 
 def test_previous_run_without_the_new_keys_does_not_break(tmp_path):

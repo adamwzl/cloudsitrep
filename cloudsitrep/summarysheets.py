@@ -5,7 +5,6 @@ import re
 from datetime import timezone
 from pathlib import Path
 
-from .costsheets import money
 from .runner import ScanResult
 from .sections import NOT_RESOURCES, empty_collectors, section_of
 from .xlsxutil import (DATA_HEADER_ROW, _cell, _neutralise_formulas, _rewrite_app_props, banner, caller_name,
@@ -220,192 +219,6 @@ def sitrep_summary(res: ScanResult, ops) -> dict:
     return out
 
 
-BRIEFING_ROWS = (
-    ("status", "Scan status"), ("accounts", "Accounts"), ("in_scope", "Instances in patch scope"),
-    ("compliance_pct", "Patch compliance (% of scanned)"), ("critical", "Critical patches missing"),
-    ("kev_instances", "Instances missing known-exploited fixes (CISA KEV)"),
-    ("overdue_instances", "Instances with overdue patches"),
-    ("unscheduled_gap", "Instances missing patches that no schedule installs"),
-    ("not_managed", "Instances not managed by SSM"),
-    ("eos_past", "Resources past end of support"), ("eos_soon", "Resources whose support ends within 180 days"),
-    ("cost_last_month", "AWS cost last month"), ("cost_forecast_next", "AWS forecast for next month"),
-    ("cost_gov_estimate", "Estimated monthly run rate, EC2 + EBS (on-demand list price; not the bill)"),
-    ("cost_savings", "Savings found (per month)"), ("cost_next_if_done", "Next month if every recommendation is done"),
-    ("high", "High findings"), ("medium", "Medium findings"), ("low", "Low findings"))
-
-
-def write_briefing(sh, res: ScanResult, ops, account_name, Font, head_font, head_fill, link_font) -> None:
-    """One printable page: bottom line, key figures against the last run, top actions."""
-    from openpyxl.styles import Alignment
-    from .kev import as_of as kev_as_of
-    from .marking import handling_note
-    from .opschecks import CATEGORY_ORDER
-    findings, _ = ops
-    now = res.extras.get("summary") or sitrep_summary(res, ops)
-    chg = res.extras.get("changes")
-    prev = (chg or {}).get("summary_prev") or {}
-    wrap = Alignment(wrap_text=True, vertical="top")
-    left = Alignment(horizontal="left", vertical="top")
-    banner(sh, res)
-    sh.append((f"{report_title(res, account_name)} - Briefing",))
-    sh.cell(row=sh.max_row, column=1).font = Font(bold=True, size=14)
-    sh.append((f"Generated {res.started.astimezone(timezone.utc).strftime('%d %b %Y %H:%M')} UTC - partition "
-               f"{res.partition}, {len(res.regions)} region(s), FIPS endpoints {'on' if res.fips else 'off'}",))
-    sh.cell(row=sh.max_row, column=1).font = Font(italic=True, color="666666")
-    sh.append(())
-
-    # Bottom line up front
-    parts = []
-    if now.get("compliance_pct") is not None:
-        parts.append(f"Patching {now['compliance_pct']}% compliant")
-    if now.get("kev_instances"):
-        parts.append(f"{now['kev_instances']} instance(s) missing fixes for actively exploited CVEs")
-    if now.get("not_managed"):
-        parts.append(f"{now['not_managed']} instance(s) invisible to Patch Manager")
-    if now.get("eos_past"):
-        parts.append(f"{now['eos_past']} resource(s) past end of support")
-    parts.append(f"{now['high']} High finding(s)")
-    if now["status"] != "Complete":
-        parts.append(f"scan {now['status'].upper()} - see Scan Errors")
-    sh.append(("BOTTOM LINE",))
-    sh.cell(row=sh.max_row, column=1).font = Font(bold=True)
-    sh.append(("; ".join(parts) + ".",))
-    sh.cell(row=sh.max_row, column=1).font = Font(bold=True, size=12, color="C00000" if now["high"] else "375623")
-    sh.cell(row=sh.max_row, column=1).alignment = wrap
-    sh.merge_cells(start_row=sh.max_row, start_column=1, end_row=sh.max_row, end_column=4)
-    sh.row_dimensions[sh.max_row].height = 34
-    from .permissions import missing_summary
-    miss = missing_summary(res)
-    if miss:
-        sh.append((miss,))
-        sh.cell(row=sh.max_row, column=1).font = Font(bold=True, color="C00000")
-        sh.cell(row=sh.max_row, column=1).alignment = wrap
-        sh.merge_cells(start_row=sh.max_row, start_column=1, end_row=sh.max_row, end_column=4)
-        sh.row_dimensions[sh.max_row].height = 62
-    sh.append(())
-
-    def header(*cols):
-        sh.append(cols)
-        for c in range(1, len(cols) + 1):
-            cell = sh.cell(row=sh.max_row, column=c)
-            cell.font, cell.fill = head_font, head_fill
-
-    # Fix these first: the instances to patch first, and why (exploited CVEs x exposure x age)
-    ff = res.extras.get("fix_first")
-    if ff is None:
-        from .fixfirst import fix_first_rows
-        ff = fix_first_rows(res)
-    from .fixfirst import unranked_note
-    if not ff and unranked_note(res):
-        sh.append(("FIX FIRST: " + unranked_note(res),))
-        sh.cell(row=sh.max_row, column=1).font = Font(bold=True, color="C00000")
-        sh.append(())
-    if ff:
-        header(f"Fix these {min(5, len(ff))} first", "Score", "Account", "Why")
-        for r in ff[:5]:
-            sh.append((f"{r['Rank']}. {r['Name'] or r['InstanceId']} ({r['InstanceId']})", r["Score"],
-                       r["Account"], r["Why"]))
-            a = sh.cell(row=sh.max_row, column=1)
-            if "Fix First" in sh.parent.sheetnames:
-                internal_link(a, "Fix First", r["Rank"] + DATA_HEADER_ROW)
-                a.font = link_font
-            for c in (1, 2, 3):
-                sh.cell(row=sh.max_row, column=c).alignment = left
-            sh.cell(row=sh.max_row, column=4).alignment = wrap
-        if unranked_note(res):
-            sh.append(("Also: " + unranked_note(res),))
-            sh.cell(row=sh.max_row, column=1).font = Font(italic=True, color="C00000")
-        sh.append(("", f"All {len(ff)} ranked ->" if len(ff) > 5 else "Ranking ->"))
-        if "Fix First" in sh.parent.sheetnames:
-            internal_link(sh.cell(row=sh.max_row, column=2), "Fix First")
-            sh.cell(row=sh.max_row, column=2).font = link_font
-        sh.append(())
-
-    have_prev = bool(prev)
-    header("Key figure", "Now", "Last run" if have_prev else "", "Change" if have_prev else "")
-    for key, label in BRIEFING_ROWS:
-        if key not in now:
-            continue
-        v, p = now.get(key), prev.get(key)
-        delta = ""
-        if have_prev and isinstance(v, (int, float)) and isinstance(p, (int, float)) and v != p:
-            delta = f"{v - p:+}"
-        fmt = (lambda x: f"{x}%") if key == "compliance_pct" else (lambda x: money(x)) if key.startswith("cost_") \
-            else (lambda x: x)
-        shown = "n/a" if v is None else fmt(v)
-        before = "" if not have_prev or p is None else fmt(p)
-        if key.startswith("cost_") and delta:
-            delta = f"{'+' if v - p > 0 else '-'}{money(abs(round(v - p, 2)))}"
-        sh.append((label, shown, before, delta))
-        for c in (2, 3, 4):
-            sh.cell(row=sh.max_row, column=c).alignment = left
-    trend = [t for t in res.extras.get("trend") or [] if t.get("compliance_pct") is not None]
-    if trend:
-        line = " -> ".join(f"{t['taken'][5:10]} {t['compliance_pct']}%" for t in trend)
-        sh.append(("Patch compliance trend", f"{line} -> now {now.get('compliance_pct')}%"))
-    sh.append(())
-
-    # Top actions: High findings grouped by check (patching first), topped up with Medium
-    header("Top actions", "Resources", "Severity", "Suggested action")
-    groups: dict = {}
-    for f in findings:
-        g = groups.setdefault((f.severity, f.category, f.check), {"n": 0, "action": f.action})
-        g["n"] += 1
-    sev = {"High": 0, "Medium": 1, "Low": 2}
-    ranked = sorted(groups.items(), key=lambda kv: (sev.get(kv[0][0], 9), CATEGORY_ORDER.index(kv[0][1])
-                                                     if kv[0][1] in CATEGORY_ORDER else 9, -kv[1]["n"]))
-    shown = [kv for kv in ranked if kv[0][0] in ("High", "Medium")][:10]
-    for (severity, _, check_name), g in shown:
-        sh.append((check_name, g["n"], severity, g["action"]))
-        for c in (1, 2, 3):
-            sh.cell(row=sh.max_row, column=c).alignment = left
-        sh.cell(row=sh.max_row, column=4).alignment = wrap
-    if not shown:
-        sh.append(("No High or Medium findings.",))
-    sh.append(("", "All findings ->"))
-    internal_link(sh.cell(row=sh.max_row, column=2), "Operations Checks")
-    sh.cell(row=sh.max_row, column=2).font = link_font
-    sh.append(())
-
-    # Changes since the last run
-    sh.append(("Since the last run",))
-    sh.cell(row=sh.max_row, column=1).font = Font(bold=True)
-    if chg is None:
-        sh.append(("History is off for this run (--no-history).",))
-    elif chg["first_run"]:
-        sh.append(("First report for these accounts: changes and patch aging start from the next run.",))
-    else:
-        new_high = sum(f.severity == "High" for f in chg["new"])
-        sh.append((f"Previous run {chg['previous_taken'][:10]}: {len(chg['new'])} new findings ({new_high} High), "
-                   f"{len(chg['resolved'])} resolved, {len(chg['status'])} instance(s) changed patch status"
-                   + (f"; {len(chg['not_rechecked'])} not re-checked (data unreadable this run)"
-                      if chg.get("not_rechecked") else "") + ".",))
-        sh.append(("", "Details ->"))
-        internal_link(sh.cell(row=sh.max_row, column=2), "Changes")
-        sh.cell(row=sh.max_row, column=2).font = link_font
-    sh.append(())
-    if res.rows.get("ec2_instances"):
-        # for scanners that report only an IP address: one line, so the sheet is found from the front page
-        from .history import ip_history_rows
-        if ip_history_rows(res):
-            sh.append(("Which instance had an IP address?", "IP lookup ->"))
-            internal_link(sh.cell(row=sh.max_row, column=2), "IP Address History")
-            sh.cell(row=sh.max_row, column=2).font = link_font
-            sh.append(())
-    note = handling_note(res.marking)
-    sh.append((f"Known-exploited CVE data: CISA KEV {kev_as_of()}." + (f" {note}" if note else ""),))
-    sh.cell(row=sh.max_row, column=1).font = Font(italic=True, color="666666", size=9)
-    sh.column_dimensions["A"].width = 52
-    sh.column_dimensions["B"].width = 14
-    sh.column_dimensions["C"].width = 14
-    sh.column_dimensions["D"].width = 70
-    sh.sheet_view.showGridLines = False
-    sh.page_setup.orientation = "portrait"
-    sh.page_setup.fitToWidth = 1
-    sh.page_setup.fitToHeight = 1
-    sh.sheet_properties.pageSetUpPr.fitToPage = True
-
-
 def write_changes(sh, res: ScanResult, Font, head_font, head_fill) -> None:
     chg = res.extras["changes"]
     banner(sh, res)
@@ -452,15 +265,51 @@ def write_changes(sh, res: ScanResult, Font, head_font, head_fill) -> None:
         sh.column_dimensions[letter].width = width
 
 
+def _terms() -> list[tuple[str, str]]:
+    """Plain definitions of the words the report uses, taken from what the code actually counts."""
+    from .kev import as_of as kev_as_of
+    from .lifecycle import SOON_DAYS
+    from .patching import PATCH_SLA_DAYS
+    from .tickets import due_days
+    d = due_days()
+    return [
+        ("In patch scope", "Running EC2 instances, plus servers outside EC2 that Systems Manager manages. Stopped "
+                           "and terminated instances are not counted."),
+        ("Managed by SSM", "Registered with Systems Manager (agent installed, instance profile allowing it). Patch "
+                           "Manager can only scan and patch managed instances."),
+        ("Compliant", "Patch Manager's latest scan found no missing, failed or rejected patch. Compliance % is compliant "
+                      "instances divided by instances with a scan result; never-scanned, not-managed and unreadable "
+                      "instances are left out of the percentage. An instance waiting only for a reboot counts as "
+                      "non-compliant, as in AWS."),
+        ("Known-exploited (KEV)", f"A CVE on CISA's Known Exploited Vulnerabilities catalog ({kev_as_of()}): "
+                                  "attackers are using it now. A missing patch that fixes one is flagged and ranked first."),
+        ("Overdue", f"A patch that has been missing or failed for more than {PATCH_SLA_DAYS} days, counted from when this "
+                    "report first saw it missing."),
+        ("End of support", "The vendor no longer provides fixes. 'Past' has already ended; the planning window is "
+                           f"{SOON_DAYS} days. Extended support is paid support after standard support ends: it is listed "
+                           "on the End of Support sheet but is not 'past'."),
+        ("High / Medium / Low", f"The severity of a finding. High: fix first, due in {d['High']} days by default. "
+                                f"Medium: plan it, due in {d['Medium']} days. Low: housekeeping, due in {d['Low']} days. "
+                                "Days count from when the finding was first seen."),
+        ("n/a", "The figure could not be worked out, usually because the data could not be read. The Briefing says why."),
+    ]
+
+
 def write_summary_sheet(ws, res: ScanResult, account_name: str, ops, kit):
-    """The Summary sheet: run details, link rows to the other report sheets, the resource-type table
-    and the per-region table. Returns (sheet_for, ops_link_row, ssm_link_row, patch_link_row,
-    os_link_row, sw_link_row): the collector -> sheet title map, and the rows whose column B is
-    turned into a link once the sheet it points at exists."""
-    from openpyxl.styles import Alignment
+    """The Summary sheet: what was scanned, how complete it is, what is there, and how to read the workbook
+    (status rules and terms; the sheet guide is added at the end once every sheet exists). Returns
+    (sheet_for, ops_link_row, ssm_link_row, patch_link_row, os_link_row, sw_link_row): the collector -> sheet
+    title map, and the rows whose column B is turned into a link once the sheet it points at exists."""
+    import math
+    from openpyxl.styles import Alignment, PatternFill
+    from .briefing import account_text, partition_words, compliance_na_clause
+    from .sections import SECTIONS
+    from .statusrules import STATUS_STYLE, rule_lines
     Font, head_font, head_fill, link_font = kit.Font, kit.head_font, kit.head_fill, kit.link_font
-    left = Alignment(horizontal="left")
+    left = Alignment(horizontal="left", vertical="top")
+    wrap = Alignment(wrap_text=True, vertical="top")
     grey = Font(color="999999")
+    full, tail = 142, 108          # characters per line across A:D, and across B:D
 
     def ts(dt):
         return dt.astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M:%S") if dt else ""
@@ -471,73 +320,120 @@ def write_summary_sheet(ws, res: ScanResult, account_name: str, ops, kit):
             cell = ws.cell(row=ws.max_row, column=c)
             cell.font, cell.fill = head_font, head_fill
 
+    def para(text, font, c1=1, chars=full, label=""):
+        """Wrapped text across c1..D; with a label in column A the text starts in B."""
+        ws.append((label, text) if c1 == 2 else (text,))
+        r = ws.max_row
+        cell = ws.cell(row=r, column=c1)
+        cell.font, cell.alignment = font, wrap
+        ws.merge_cells(start_row=r, start_column=c1, end_row=r, end_column=4)
+        n = max(1, math.ceil(len(str(text)) / chars))
+        if n > 1:
+            ws.row_dimensions[r].height = 15 * n + 2
+        return r
+
+    def kv(label, value):
+        r = para(value, Font(), 2, tail, label=label)
+        ws.cell(row=r, column=1).font = Font(bold=True)
+        ws.cell(row=r, column=1).alignment = Alignment(vertical="top")
+        if isinstance(value, (int, float)):
+            ws.cell(row=r, column=2).alignment = left
+        return r
+
+    def explain(text):
+        para(text, Font(italic=True, color="666666", size=10), 2, tail)
+
+    def heading(text, tells):
+        ws.append(())
+        ws.append((text,))
+        ws.cell(row=ws.max_row, column=1).font = Font(bold=True, size=13, color="1F3B57")
+        para("What this tells you: " + tells, Font(italic=True, color="666666"))
+
     # Installed packages are attributes of instances, not resources: keep them out of the totals
     total = sum(len(v) for k, v in res.rows.items() if k not in NOT_RESOURCES)
     banner(ws, res)
     ws.append((report_title(res, account_name),))
     ws.cell(row=ws.max_row, column=1).font = Font(bold=True, size=14)
-    ws.append(())
-    meta = [
-        ("Account", res.account + (f" ({account_name})" if account_name else "")),
-        ("Partition", res.partition),
-        ("Regions scanned", f"{len(res.regions)} (breakdown below)"),
-        ("Scope", f"Authorization boundary file {res.boundary}" if res.boundary
-         else "Regions chosen at scan time (no boundary file)"),
-        ("API endpoints", "FIPS" if res.fips else "Standard (non-FIPS)"),
-        ("Date (UTC)", ts(res.started)),
-    ]
+
+    # 1. What was scanned
+    heading("What was scanned", "which accounts, regions and settings this report covers, so you know what is and "
+                                "is not in it.")
+    accounts = list(res.accounts or [res.account])
+    if len(accounts) == 1:
+        kv("Account", res.account + (f" ({account_name})" if account_name else ""))
+    else:
+        kv("Accounts", account_text(res, account_name) if len(accounts) <= 5
+           else f"{len(accounts)} accounts (each listed under 'By account' below)")
+    kv("Regions", ", ".join(res.regions) if res.regions else "none")
+    if any(c.is_global for c in res.collectors):
+        explain("Global services (for example IAM, Route 53 and CloudFront) are read once and listed under region "
+                "'global'.")
+    kv("Scope", f"Authorization boundary file {res.boundary}" if res.boundary
+       else "Regions chosen at scan time (no boundary file)")
+    kv("Partition", partition_words(res.partition))
+    kv("API endpoints", "FIPS" if res.fips else "Standard (non-FIPS)")
+    kv("Marking", res.marking or "none")
+    kv("Started (UTC)", ts(res.started))
+    if res.finished:
+        secs = max(0, int((res.finished - res.started).total_seconds()))
+        kv("Finished (UTC)", f"{ts(res.finished)} (took {secs // 60} min {secs % 60} s)" if secs >= 60
+           else f"{ts(res.finished)} (took {secs} s)")
     if resumed_text(res):
-        meta.append(("Resumed data", resumed_text(res)))
-    meta += [
-        ("Total resources", total),
-        ("Scan status", _status_text(res)),
-    ]
-    for label, value in meta:
-        ws.append((label, value))
-        ws.cell(row=ws.max_row, column=1).font = Font(bold=True)
-        ws.cell(row=ws.max_row, column=2).alignment = left
+        kv("Resumed data", resumed_text(res))
+
+    # 2. How complete it is
+    heading("How complete it is", "whether you can trust the figures: what could not be read, and which checks ran.")
+    kv("Scan status", _status_text(res))
+    explain("Complete: every read succeeded. Partial: some data could not be read, so figures from those areas are "
+            "missing, not zero. Failed: nothing could be read.")
+    real = sum(e["Severity"] in ("error", "partial") for e in res.errors)
+    info = sum(e["Severity"] == "info" for e in res.errors)
+    if res.errors:
+        kv("Reads that failed", f"{real} failed" + (f"; {info} not enabled or not available in the region" if info else "")
+           + ". All are listed in the separate Scan Errors workbook, written next to this report.")
+    from .permissions import missing_summary
+    if missing_summary(res):
+        kv("Missing permissions", missing_summary(res))
     os_link_row = sw_link_row = ops_link_row = None
     if ops is not None:
         findings, results = ops
         n_high = sum(f.severity == "High" for f in findings)
         partly = sum(bool(c.not_checked) for c in results)
-        ws.append(("Operations checks", f"{len(findings)} findings ({n_high} high) from {len(results)} checks"
-                   + (f", {partly} partly checked" if partly else "") + " ->"))
-        ws.cell(row=ws.max_row, column=1).font = Font(bold=True)
-        ops_link_row = ws.max_row
+        ops_link_row = kv("Operations checks", f"{len(findings)} findings ({n_high} high) from {len(results)} checks"
+                          + (f", {partly} partly checked" if partly else "") + " ->")
+        explain("A check marked 'partly checked' ran on only some of its data (a permission or region could not be "
+                "read), so it cannot show a clean result for the rest.")
     ssm_link_row = None
     if "ssm_managed_nodes" in res.rows:
         from .ssm import coverage
         c = coverage(res)
-        ws.append(("Systems Manager", f"{c['managed']} managed ({c['offline']} offline); {c['not_managed']} EC2 "
-                   f"instances not managed ({c['running_not_managed']} running)"
-                   + (f"; {c['unknown']} unknown" if c["unknown"] else "") + " ->"))
-        ws.cell(row=ws.max_row, column=1).font = Font(bold=True)
-        ssm_link_row = ws.max_row
+        ssm_link_row = kv("Systems Manager", f"{c['managed']} managed ({c['offline']} offline); {c['not_managed']} EC2 "
+                          f"instances not managed ({c['running_not_managed']} running)"
+                          + (f"; {c['unknown']} unknown" if c["unknown"] else "") + " ->")
+        explain("Managed: registered with Systems Manager. Offline: registered but not checking in. Not managed: no "
+                "agent registered, so Patch Manager cannot see it. Unknown: the Systems Manager data could not be "
+                "read, so the answer is not known.")
     patch_link_row = None
     if "patch_compliance" in res.rows:
         from .patching import dashboard as _dash
         d = _dash(res)
+        now = {"compliance_pct": d["compliance_pct"], "in_scope": d["in_scope"]}
         pct = "n/a" if d["compliance_pct"] is None else f"{d['compliance_pct']}%"
-        ws.append(("Patching", f"{pct} of scanned instances compliant; {d['critical']} critical missing; "
-                   f"{dict(d['status'])['Not managed (no SSM agent)']} not managed ->"))
-        ws.cell(row=ws.max_row, column=1).font = Font(bold=True)
-        patch_link_row = ws.max_row
+        patch_link_row = kv("Patching", f"{pct} of scanned instances compliant; {d['critical']} critical missing; "
+                            f"{dict(d['status'])['Not managed (no SSM agent)']} not managed ->")
+        clause, _ = compliance_na_clause(res, now)
+        explain("Compliance is measured on instances Patch Manager has scanned." +
+                (f" It is n/a because {clause}." if clause else ""))
     if res.rows.get("ec2_instances"):
-        ws.append(("Operating systems", "OS Summary ->"))
-        ws.cell(row=ws.max_row, column=1).font = Font(bold=True)
-        os_link_row = ws.max_row
+        os_link_row = kv("Operating systems", "OS Summary ->")
     if "software_inventory" in res.rows:
         running = [r for r in res.rows.get("ec2_instances", []) if r.get("State") == "running"]
         with_sw = {r["InstanceId"] for r in res.rows["software_inventory"]}
         covered = sum(r["InstanceId"] in with_sw for r in running)
-        ws.append(("Installed software", f"{covered} of {len(running)} running instances inventoried"))
-        ws.cell(row=ws.max_row, column=1).font = Font(bold=True)
-        ws.cell(row=ws.max_row, column=2).alignment = left
+        kv("Installed software", f"{covered} of {len(running)} running instances inventoried")
+        explain("Software is read through Systems Manager, so instances it cannot reach are missing from the inventory.")
         if res.rows["software_inventory"]:
-            ws.append(("", "Software Summary ->"))
-            sw_link_row = ws.max_row
-    ws.append(())
+            sw_link_row = kv("", "Software Summary ->")
 
     used_titles = {"Summary", "Operations Checks", "Patch Dashboard", "Missing Patches", "OS Summary",
                    "Software Summary", "SSM Not Managed", "Briefing", "Changes"}
@@ -551,52 +447,90 @@ def write_summary_sheet(ws, res: ScanResult, account_name: str, ops, kit):
         used_titles.add(title)
         sheet_for[col.key] = title
 
+    # 3. What is there
+    heading("What is there", "how many resources were found, of which types and where.")
+    kv("Total resources", total)
     nothing = empty_collectors(res)
     hidden = {c.key for c in nothing}
-    table_header(("Resource type", "Section", "Count"))
-    for (title, group, count), col in zip(_summary_rows(res), res.collectors):
-        if col.key in hidden:
-            continue
-        ws.append((title, section_of(col.key), count))
-        r = ws.max_row
-        if count:
-            internal_link(ws.cell(row=r, column=1), sheet_for[col.key])
-            ws.cell(row=r, column=1).font = link_font
-        else:
-            for c in range(1, 4):
-                ws.cell(row=r, column=c).font = grey
-    if nothing:     # one short list instead of a tab each
-        import textwrap
-        names = ", ".join(c.title for c in nothing)
-        lines = textwrap.wrap(f"Nothing found ({len(nothing)}): {names}", 100)
-        ws.append(())
-        for i, line in enumerate(lines):
-            ws.append((line,))
-            ws.cell(row=ws.max_row, column=1).font = Font(bold=(i == 0), italic=True, color="666666")
-        ws.append(("No sheet is written for these (or for services not enabled in the scanned regions).",))
-        ws.cell(row=ws.max_row, column=1).font = Font(italic=True, color="999999")
+    order = {name: n for n, (name, _, _, _) in enumerate(SECTIONS)}
+    rows = [(section_of(col.key), title, count, col) for (title, _, count), col in zip(_summary_rows(res), res.collectors)
+            if col.key not in hidden and col.key not in NOT_RESOURCES and count]
     ws.append(())
+    table_header(("Section", "Resource type", "Count"))
+    last = None
+    for section, title, count, col in sorted(rows, key=lambda t: order.get(t[0], 99)):
+        ws.append((section if section != last else "", title, count))
+        last = section
+        r = ws.max_row
+        internal_link(ws.cell(row=r, column=2), sheet_for[col.key])
+        ws.cell(row=r, column=2).font = link_font
+        ws.cell(row=r, column=3).alignment = left
+    if not rows:
+        ws.append(("No resources found.",))
+    explain("Counts are resources only. Rows about instances (patch status, Systems Manager nodes, installed "
+            "software) and about billing are not resources and are not counted; see their own sheets.")
 
-    # Resources per region, busiest first; empty regions listed last in grey.
+    # Resources per region and per account, busiest first; empty ones listed last in grey.
     per_region = {r: 0 for r in res.regions}
-    for key, rows in res.rows.items():
+    per_account = {a: 0 for a in accounts}
+    for key, rws in res.rows.items():
         if key in NOT_RESOURCES:
             continue
-        for row in rows:
+        for row in rws:
             reg = row.get("Region", "")
             per_region[reg] = per_region.get(reg, 0) + 1
-    table_header(("Region", "Resources"))
-    for reg, cnt in sorted(per_region.items(), key=lambda kv: (kv[1] == 0, -kv[1], kv[0])):
-        ws.append((reg, cnt))
-        ws.cell(row=ws.max_row, column=2).alignment = left
-        if cnt == 0:
-            for c in range(1, 3):
-                ws.cell(row=ws.max_row, column=c).font = grey
+            if row.get("Account"):
+                per_account[row["Account"]] = per_account.get(row["Account"], 0) + 1
 
-    ws.column_dimensions["A"].width = 34
-    ws.column_dimensions["B"].width = 24
-    ws.column_dimensions["C"].width = 11
+    def count_table(title, counts):
+        ws.append(())
+        table_header((title, "Resources"))
+        for k, cnt in sorted(counts.items(), key=lambda kv: (kv[1] == 0, -kv[1], kv[0])):
+            ws.append((k, cnt))
+            ws.cell(row=ws.max_row, column=2).alignment = left
+            if cnt == 0:
+                for c in range(1, 3):
+                    ws.cell(row=ws.max_row, column=c).font = grey
+
+    count_table("By region", per_region)
+    if len(accounts) > 1:
+        count_table("By account", per_account)
+    if nothing:     # one short list instead of a tab each
+        ws.append(())
+        para(f"Nothing found ({len(nothing)}): {', '.join(c.title for c in nothing)}", Font(bold=True, color="666666"))
+        para("No sheet is written for these (or for services not enabled in the scanned regions). A scan setting "
+             "keeps a sheet for every type; see the README.", Font(italic=True, color="999999"))
+
+    # 4. How to read this workbook
+    heading("How to read this workbook", "where to start, what the statuses on the Briefing mean, and what the "
+                                         "terms in the report mean.")
+    para("Start with the Briefing (one page). This Summary explains the report. The other sheets follow, grouped by "
+         "section (tab colour); the guide below lists them. Every sheet has '< Briefing', '< Previous' and 'Next >' "
+         "links on its first row.", Font())
+    ws.append(())
+    ws.append(("Status rules",))
+    ws.cell(row=ws.max_row, column=1).font = Font(bold=True, size=12)
+    explain("Every figure on the Briefing gets a status from these fixed rules; the verdict at the top is the worst "
+            "one. Low findings, instances in scope, accounts and cost figures carry no status.")
+    for status, text in rule_lines():
+        r = para(text, Font(), 2, tail, label=status)
+        colour, fill = STATUS_STYLE[status]
+        ws.cell(row=r, column=1).font = Font(bold=True, color=colour)
+        ws.cell(row=r, column=1).fill = PatternFill("solid", fgColor=fill)
+        ws.cell(row=r, column=1).alignment = Alignment(vertical="top")
+    ws.append(())
+    ws.append(("Terms",))
+    ws.cell(row=ws.max_row, column=1).font = Font(bold=True, size=12)
+    for term, meaning in _terms():
+        kv(term, meaning)
+
+    for letter, width in zip("ABCD", (30, 38, 12, 62)):
+        ws.column_dimensions[letter].width = width
     ws.sheet_view.showGridLines = False
+    ws.page_setup.orientation = "portrait"
+    ws.page_setup.fitToWidth = 1
+    ws.page_setup.fitToHeight = 0
+    ws.sheet_properties.pageSetUpPr.fitToPage = True
     return sheet_for, ops_link_row, ssm_link_row, patch_link_row, os_link_row, sw_link_row
 
 

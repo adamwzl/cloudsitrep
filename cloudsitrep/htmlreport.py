@@ -776,6 +776,7 @@ function render(){
     thead.appendChild(tr); table.appendChild(thead);
   }
   var tb = el("tbody");
+  var mc = 0; if (!s.data) s.rows.forEach(function(rw){ if (rw.length > mc) mc = rw.length; });
   var shown = rows;
   if (s.grouped && !state.q && state.sort < 0) shown = rows.filter(function(r){ return !s.lvl[r] || state.open[groupOf(s, r)]; });
   var start = s.data ? state.page * PAGE : 0, end = s.data ? Math.min(shown.length, start + PAGE) : shown.length;
@@ -789,6 +790,7 @@ function render(){
     if (s.num[r] === state.hitRow) tr2.classList.add("hit");
     var w = s.data ? Math.max(s.header.length, row.length) : row.length;
     for (var c = 0; c < w; c++) tr2.appendChild(cellNode(row[c], s));
+    if (!s.data && w === 1 && mc > 1) tr2.firstChild.colSpan = mc;   // a one-line note spans the sheet, as merged in Excel
     tb.appendChild(tr2);
   }
   table.appendChild(tb); wrap.appendChild(table); box.appendChild(wrap);

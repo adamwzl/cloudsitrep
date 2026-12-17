@@ -1,4 +1,4 @@
-"""The workbook guide on the Briefing and the navigation links (previous/next bar, key figures, instance IDs, print titles)."""
+"""The sheet guide on the Summary and the navigation links (previous/next bar, key figures, instance IDs, print titles)."""
 from __future__ import annotations
 
 from .runner import ScanResult
@@ -22,21 +22,16 @@ def workbook_guide(wb, sheet_for: dict) -> list[tuple[str, str, str, list[tuple[
 
 def write_workbook_guide(wb, sheet_for: dict, Font, head_font, head_fill, link_font, collapsed: bool = True,
                          counts: dict | None = None, skipped: int = 0) -> None:
-    """Workbook guide at the foot of the Briefing: a colour legend for the tab sections, each
+    """Sheet guide at the foot of the Summary: a colour legend for the tab sections, each
     section a collapsible group (+/-) listing its sheets as links with a one-line description."""
     from openpyxl.styles import Alignment, PatternFill
-    from openpyxl.worksheet.pagebreak import Break
-    sh = wb["Briefing"]
+    sh = wb["Summary"]
     sh.append(())
-    sh.row_breaks.append(Break(id=sh.max_row))   # the guide prints on its own page
-    sh.append(("WORKBOOK GUIDE",))
+    sh.append(("Sheets and sections",))
     sh.cell(row=sh.max_row, column=1).font = Font(bold=True, size=12)
     sh.append(("Tab colours mark the section. Click + beside a section to list its sheets; click a sheet name to "
-               "open it. Every sheet has '< Briefing', '< Previous' and 'Next >' links on its first row.",))
-    sh.cell(row=sh.max_row, column=1).font = Font(italic=True, color="666666")
-    sh.cell(row=sh.max_row, column=1).alignment = Alignment(wrap_text=True, vertical="top")
-    sh.merge_cells(start_row=sh.max_row, start_column=1, end_row=sh.max_row, end_column=4)
-    sh.row_dimensions[sh.max_row].height = 30
+               "open it.",))
+    sh.cell(row=sh.max_row, column=1).font = Font(italic=True, color="666666", size=10)
     sh.append(("Section (tab colour)", "Size", "", "What it covers"))
     for c in range(1, 5):
         cell = sh.cell(row=sh.max_row, column=c)
@@ -71,11 +66,9 @@ def write_workbook_guide(wb, sheet_for: dict, Font, head_font, head_fill, link_f
             if collapsed:
                 sh.row_dimensions[hr].collapsed = True
     if skipped:
-        sh.append((f"{skipped} resource type(s) had nothing to report and have no sheet; the Summary lists them. "
-                   "A scan setting (see the README) keeps a sheet for every type.",))
+        sh.append((f"{skipped} resource type(s) had nothing to report and have no sheet; 'Nothing found' above names "
+                   "them. A scan setting (see the README) keeps a sheet for every type.",))
         sh.cell(row=sh.max_row, column=1).font = Font(italic=True, color="666666")
-    # the Briefing is now more than one page: fit to width only
-    sh.page_setup.fitToHeight = 0
 
 
 def sheet_counts(res: ScanResult, sheet_for: dict) -> dict:
@@ -121,6 +114,7 @@ FIGURE_SHEETS = {
     "Instances not managed by SSM": ["SSM Not Managed", "Patch Compliance"],
     "Instances missing patches that no schedule installs": ["Patch Coverage"],
     "AWS cost last month": ["Cost Dashboard"], "AWS forecast for next month": ["Cost Dashboard"],
+    "Estimated monthly run rate, EC2 + EBS": ["Cost Dashboard"],
     "Savings found (per month)": ["Savings Recommendations"],
     "Next month if every recommendation is done": ["Cost Dashboard"],
     "High findings": ["Operations Checks"], "Medium findings": ["Operations Checks"],
@@ -206,8 +200,6 @@ def add_navigation(wb, res: ScanResult, link_font) -> None:
                 elif a.value in check_row:
                     _link(a, "Operations Checks", check_row[a.value], link_font)
                 continue
-            if a.value == "WORKBOOK GUIDE":
-                break
             target = next((t for t in FIGURE_SHEETS.get(a.value, []) if t in names), None)
             if target and a.hyperlink is None:
                 _link(a, target, 1, link_font)

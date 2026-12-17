@@ -13,6 +13,7 @@ Builds delivered between 0.1.0 and 0.2.0 still reported version 0.1.0; they are 
 
 ### Changed
 
+- **Briefing and Summary redesigned.** The Briefing is one page for managers and auditors: scope, a coloured verdict (*Needs action* / *Watch* / *On track*) with a few plain sentences, then the key figures in themed panels (patching, end of support, findings, cost, scan), each with the last run, the change, a status (*Act* / *Watch* / *OK*, from fixed rules) and a one-sentence explanation, and top actions with due date and fix. Patch compliance that cannot be stated now says why. The workbook guide moved from the Briefing to the Summary, which now reads *What was scanned*, *How complete it is*, *What is there* and *How to read this workbook* (status rules, terms, sheet guide); resource types with nothing in them are left out of its table.
 - The `... - Fix Commands.txt` header no longer names the tool, like the rest of the report.
 
 ## [0.22.0] - 2026-12-17

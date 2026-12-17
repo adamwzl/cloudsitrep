@@ -345,8 +345,8 @@ def test_errors_go_to_separate_workbook(tmp_path):
     assert "Errors" not in wb.sheetnames
     cells = [str(c.value) for row in wb["Summary"].iter_rows() for c in row if c.value is not None]
     # no error list in the inventory - only the one-line scan status pointing to the separate workbook
-    mentions = [v for v in cells if "error" in v.lower()]
-    assert mentions == ["Partial - some data could not be read (see the Scan Errors workbook)"]
+    assert "Partial - some data could not be read (see the Scan Errors workbook)" in cells
+    assert any(v.endswith("All are listed in the separate Scan Errors workbook, written next to this report.") for v in cells)
     assert "AccessDenied" not in " ".join(cells)
     assert not any("rror" in f.name for f in csvdir.iterdir())
     assert "errors" not in json.loads(js.read_text())
@@ -609,7 +609,7 @@ def test_software_and_patch_outputs(tmp_path):
     summary_text = " ".join(str(c.value) for r in inv["Summary"].iter_rows() for c in r if c.value)
     assert "2 of 4 running instances inventoried" in summary_text
     assert "50% of scanned instances compliant; 2 critical missing; 1 not managed" in summary_text
-    meta = {r[0].value: r[1].value for r in inv["Summary"].iter_rows(max_row=12) if r[0].value}
+    meta = {r[0].value: r[1].value for r in inv["Summary"].iter_rows() if r[0].value}
     assert meta["Total resources"] == 4  # instances only - packages and patch rows are not resources
 
     # Patch Compliance lists EVERY instance, worst first, including the one without an SSM agent
@@ -1351,8 +1351,11 @@ def test_briefing_workbook_guide_and_back_links(tmp_path):
     wb = load_workbook(write_all(res, tmp_path, ["xlsx"], "T")[0])
     br = wb["Briefing"]
     rows = list(br.iter_rows())
-    start = next(i for i, r in enumerate(rows) if r[0].value == "WORKBOOK GUIDE")
-    guide = rows[start + 3:]
+    assert not any(r[0].value in ("WORKBOOK GUIDE", "Sheets and sections") for r in rows)   # the guide lives on the Summary
+    sm = wb["Summary"]
+    srows = list(sm.iter_rows())
+    start = next(i for i, r in enumerate(srows) if r[0].value == "Sheets and sections")
+    guide = srows[start + 3:]
     colours = {name: tab for name, tab, _, _ in SECTIONS}
     sections = [r for r in guide if r[0].value in colours]
     assert [r[0].value for r in sections][:3] == ["Overview", "Patching", "Lifecycle"]
@@ -1362,12 +1365,13 @@ def test_briefing_workbook_guide_and_back_links(tmp_path):
     # every sheet is listed once, linked, described, and grouped under its section (collapsed)
     listed = {r[0].value: r for r in guide if r[0].hyperlink is not None}
     assert set(listed) == set(wb.sheetnames)
+    assert br.max_row < 80 and br.page_setup.fitToHeight == 1 and br.page_setup.fitToWidth == 1
     ec2_row = listed["EC2 Instances"]
     assert ec2_row[0].hyperlink.location == "'EC2 Instances'!A1"
     assert "EC2 instance" in ec2_row[3].value
-    dims = br.row_dimensions[ec2_row[0].row]
+    dims = sm.row_dimensions[ec2_row[0].row]
     assert dims.outlineLevel == 1 and dims.hidden
-    assert br.sheet_properties.outlinePr.summaryBelow is False
+    assert sm.sheet_properties.outlinePr.summaryBelow is False
     # every other sheet links back to the Briefing from its banner row
     for name in wb.sheetnames:
         if name != "Briefing":
@@ -1383,7 +1387,7 @@ def test_briefing_workbook_guide_and_back_links(tmp_path):
                 assert nav["Next >"] == f"'{wb.sheetnames[i + 1]}'!A1"
     assert "Compute: sheet 2 of 2" in [c.value for c in wb["EC2 Instances"][1]]   # OS Summary, EC2 Instances
     # key figures on the Briefing open the sheet behind them
-    figs = {r[0].value: r[0].hyperlink.location for r in rows[:start] if r[0].hyperlink is not None}
+    figs = {r[0].value: r[0].hyperlink.location for r in rows if r[0].hyperlink is not None}
     assert figs["High findings"] == "'Operations Checks'!A1"
     assert figs["Scan status"] == "'Summary'!A1"
     # top actions open their first finding on Operations Checks
@@ -1683,7 +1687,7 @@ def test_fix_first_ranks_exploited_and_exposed(tmp_path):
     head = next(i for i, r in enumerate(br) if str(r[0].value).startswith("Fix these"))
     first = br[head + 1][0]
     assert first.value.startswith("1. i-exposed-kev") and first.hyperlink.location == "'Fix First'!A3"
-    assert head < next(i for i, r in enumerate(br) if r[0].value == "Key figure")   # the Briefing opens with it
+    assert head < next(i for i, r in enumerate(br) if r[0].value == "Patching")   # the Briefing opens with it
 
 
 @mock_aws

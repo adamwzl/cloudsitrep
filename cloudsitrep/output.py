@@ -8,13 +8,14 @@ from pathlib import Path
 from .costsheets import write_cost_dashboard, write_savings_sheets
 from .datafiles import split_inventory, write_csv, write_json  # noqa: F401
 from .fixsheets import write_fix_commands, write_operations_checks
+from .briefing import write_briefing
 from .navigation import add_navigation, sheet_counts, write_workbook_guide
 from .patchsheets import (_colour_status, write_end_of_support, write_fix_first, write_missing_patches,
                           write_patch_coverage, write_patch_dashboard, write_ssm_not_managed)
 from .runner import ScanResult
 from .sections import _has_lifecycle, empty_collectors
 from .summarysheets import (_save_workbook, base_name, os_summary, report_title, sitrep_summary,
-                            software_summary, write_briefing, write_changes, write_errors_xlsx,
+                            software_summary, write_changes, write_errors_xlsx,
                             write_os_summary_sheet, write_software_summary_sheet, write_summary_sheet)
 from .xlsxutil import (GROUPED_SHEETS, SheetKit, _cell, _colour_column, _columns, _unique, internal_link,
                        link_blocks, owner_only, write_grouped_rows)

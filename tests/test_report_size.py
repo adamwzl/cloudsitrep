@@ -48,7 +48,7 @@ def test_empty_collector_skipped_and_listed(tmp_path):
     assert len(wb.sheetnames) < 40          # patching, SSM and lifecycle sheets always stay
     text = _text(wb["Summary"])
     assert re.search(r"Nothing found \(\d+\):", text) and "WorkSpaces" in text
-    assert "keep" in _text(wb["Briefing"]).lower() or "nothing found" in _text(wb["Briefing"]).lower()
+    assert "keeps a sheet for every type" in _text(wb["Summary"])
     for name in ("Patch Dashboard", "Briefing", "Summary"):
         assert name in wb.sheetnames or name == "Patch Dashboard"
 
@@ -57,7 +57,8 @@ def test_failed_collector_keeps_sheet(tmp_path):
     wb = load_workbook(_write(_res([_err("fsx"), _err("workspaces", "partial", "Throttling")]), tmp_path)[".xlsx"])
     assert "FSx File Systems" in wb.sheetnames and "WorkSpaces" in wb.sheetnames
     assert "AccessDenied" in _text(wb["FSx File Systems"])
-    assert "FSx File Systems" not in _text(wb["Summary"]).split("Nothing found")[-1]
+    listed = _text(wb["Summary"]).split("Nothing found")[1].split("How to read this workbook")[0]
+    assert "FSx File Systems" not in listed
 
 
 def test_no_links_to_missing_sheets_and_nav_chain(tmp_path):

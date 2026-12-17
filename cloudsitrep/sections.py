@@ -40,7 +40,7 @@ SECTIONS = [
 
 
 SECTION_NOTES = {
-    "Overview": "Start here: the bottom line, key figures, what needs doing and what changed.",
+    "Overview": "Start here: the verdict, the key figures with a status, what needs doing and what changed.",
     "Systems Manager": "Which servers SSM manages and which it doesn't (and why). Patch Manager only sees managed servers.",
     "Patching": "Patch Manager status: who is compliant, what is missing, how patching is set up, whether it "
                 "ran, pending database maintenance, and how old the images are.",
@@ -56,11 +56,11 @@ SECTION_NOTES = {
     "Monitoring": "Is anyone watching: CloudWatch alarms, log groups and service quota headroom.",
     "Other": "Sheets that don't belong to a section above.",
 }
-# One line per sheet for the Briefing's workbook guide (collector key, or report sheet name)
+# One line per sheet for the Summary's sheet guide (collector key, or report sheet name)
 SHEET_NOTES = {
     "Network Diagram": "Picture of the VPCs, subnets (public / private by route table) and what runs in them, per region.",
-    "Briefing": "One-page report: bottom line, key figures against the last run, top actions, this guide.",
-    "Summary": "Run details and resource counts per service, region and account.",
+    "Briefing": "One page: verdict, key figures by theme with a status against the last run, top actions.",
+    "Summary": "What was scanned, how complete it is, what is there, and how to read the report (status rules, terms, this guide).",
     "Fix First": "Instances to fix first, ranked: exploited CVEs x internet exposure x patch age, with why.",
     "Fix Commands": "Ready-to-run AWS CLI fixes per check, batched per account and region (never run automatically).",
     "Operations Checks": "Every finding: severity, resource, suggested action, due date, fix command and finding ID.",
