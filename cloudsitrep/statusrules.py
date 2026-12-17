@@ -38,9 +38,10 @@ ACT_RULES = (
 WATCH_RULES = (
     ("medium", "Any Medium finding.", lambda n: _pos(n.get("medium"))),
     ("eos_soon", "Any resource whose support ends within {soon} days.", lambda n: _pos(n.get("eos_soon"))),
-    ("zombies", "Any zombie instance: red, idle every day for {zombie_red} days, or yellow, low use on {zombie_low} or more of "
-     "the last {zombie} days (a cost, not a risk).",
-     lambda n: _pos(n.get("zombies"))),
+    ("zombies", "Any red zombie instance, idle every day for {zombie_red} days (a cost, not a risk). Yellow ones, low use "
+     "on {zombie_low} or more of the last {zombie} days, are listed but don't change the status: a quiet weekend "
+     "is enough to meet that rule.",
+     lambda n: _pos(n.get("zombies_red"))),
     ("compliance_pct", "Patch compliance below 100%.",
      lambda n: isinstance(n.get("compliance_pct"), (int, float)) and n["compliance_pct"] < 100),
 )

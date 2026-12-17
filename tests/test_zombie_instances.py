@@ -273,11 +273,20 @@ def test_reference_link():
 
 
 def test_status_rule_watch_not_act():
-    clean = {"status": "Complete", "zombies": 0}
+    clean = {"status": "Complete", "zombies": 0, "zombies_red": 0}
     assert sr.figure_status("zombies", clean) == "OK"
-    assert sr.figure_status("zombies", {**clean, "zombies": 2}) == "Watch"
-    assert sr.overall_status({**clean, "zombies": 2}) == "Watch"
-    assert any(s == "Watch" and "red, idle every day for 30 days, or yellow, low use on 4 or more of the last 14 days" in t for s, t in sr.rule_lines())
+    assert sr.figure_status("zombies", {**clean, "zombies": 2, "zombies_red": 1}) == "Watch"
+    assert sr.overall_status({**clean, "zombies": 2, "zombies_red": 1}) == "Watch"
+    assert any(s == "Watch" and "Any red zombie instance, idle every day for 30 days" in t
+               and "low use on 4 or more of the last 14 days" in t and "don't change the status" in t
+               for s, t in sr.rule_lines())
+
+
+def test_yellow_zombies_alone_leave_the_verdict_on_track():
+    """Yellow (Trusted Advisor 4 of 14 days) is met by any instance quiet on two weekends: no status."""
+    yellow_only = {"status": "Complete", "zombies": 5, "zombies_red": 0}
+    assert sr.figure_status("zombies", yellow_only) == "OK"
+    assert sr.overall_status(yellow_only) == "On track"
 
 
 def test_summary_briefing_figure_and_sheet_have_no_tool_name(tmp_path):
@@ -330,3 +339,16 @@ def test_sheet_absent_when_cost_group_not_scanned(tmp_path):
     res = _res({"ec2_instances": [_ec2("i-1", 90)]}, keys=("ec2_instances",))
     wb = load_workbook(next(p for p in write_all(res, tmp_path, ["xlsx"], "Prod") if p.suffix == ".xlsx"))
     assert "Zombie Instances" not in wb.sheetnames
+
+
+def test_report_shows_the_version_that_made_it(tmp_path):
+    from cloudsitrep import __version__
+    from cloudsitrep.output import write_all
+    res = _res({"zombie_instances": [_zrow("i-1")], "ec2_instances": [_ec2("i-1", 90)]})
+    wb = load_workbook(next(p for p in write_all(res, tmp_path, ["xlsx"], "Prod") if p.suffix == ".xlsx"))
+    brief = [str(c.value) for row in wb["Briefing"].iter_rows() for c in row if c.value is not None]
+    assert any(t.endswith(f"|  Version {__version__}") for t in brief)
+    summary = [tuple(c.value for c in row if c.value is not None) for row in wb["Summary"].iter_rows()]
+    assert ("Report version", __version__) in summary
+    assert {p.name: p.value for p in wb.custom_doc_props.props}["Report version"] == __version__
+    assert not any("sitrep" in t.lower() for t in brief)

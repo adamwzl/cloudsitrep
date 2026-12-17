@@ -94,6 +94,11 @@ def resumed_text(res: ScanResult) -> str:
             f"{r['oldest'].astimezone(timezone.utc).strftime('%Y-%m-%d %H:%M:%S')} UTC")
 
 
+def _version() -> str:
+    from . import __version__
+    return __version__
+
+
 def _provenance(wb, res: ScanResult) -> None:
     """Custom document properties an assessor can check (File > Info > Properties > Custom)."""
     from openpyxl.packaging.custom import StringProperty
@@ -101,7 +106,8 @@ def _provenance(wb, res: ScanResult) -> None:
     values = {"Scan status": scan_status(res),
               "Scanned by": res.arn,
               "Scan started (UTC)": res.started.strftime("%Y-%m-%d %H:%M:%S"),
-              "Marking": res.marking or "(none)"}
+              "Marking": res.marking or "(none)",
+              "Report version": _version()}
     if resumed_text(res):
         values["Resumed tasks"] = resumed_text(res)
     existing = {p.name for p in wb.custom_doc_props.props}
@@ -397,6 +403,7 @@ def write_summary_sheet(ws, res: ScanResult, account_name: str, ops, kit):
            else f"{ts(res.finished)} (took {secs} s)")
     if resumed_text(res):
         kv("Resumed data", resumed_text(res))
+    kv("Report version", _version())
 
     # 2. How complete it is
     heading("How complete it is", "whether you can trust the figures: what could not be read, and which checks ran.")

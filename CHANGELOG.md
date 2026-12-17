@@ -9,6 +9,11 @@ Builds delivered between 0.1.0 and 0.2.0 still reported version 0.1.0; they are 
 ### Changed
 
 - **The Fix Script is now two scripts, split by risk.** `... - Fix Script - Low Risk.sh` holds changes that don't interrupt anyone or delete anything: protection, logging and scanning. `... - Fix Script - Review First.sh` holds changes that can interrupt users, change running workloads or delete data: patch installs (they reboot when needed), reboots, stopping zombie instances, requiring IMDSv2, instance refreshes, Beanstalk platform updates, turning on RDS backups, gp2 to gp3, log retention, and deleting network interfaces and security groups. A fix that isn't on the low-risk list always goes to Review First. The Review First script shows each check's *Impact*, *Before you run* and *Undo* (from the AWS documentation), needs `--change TEXT` (a change ticket or approval reference, logged) with `--apply`, makes you type the account ID, takes only the full word `yes` per check with no "run all the rest", and re-checks each network interface (still `available`) and security group (no network interface uses it) just before deleting it. The Fix Commands sheet and `.txt` gain *Risk* and *Impact*, and so does the *fix_commands* source in Export / drill-down. The old `... - Fix Script.sh` name is gone.
+- **Yellow zombies no longer change the Briefing verdict.** Only red zombie instances (idle every day for 30 days) give the Cost figure, and the verdict, a *Watch*. Yellow ones are still listed, counted and a Low Operations Check, but the Trusted Advisor rule (4 of 14 days) is met by any instance that is quiet on two weekends, so on its own it kept a fully patched account from ever being *On track*.
+
+### Added
+
+- **The report says which version made it**: on the Briefing's header line (*Version X.Y.Z*), as *Report version* on the Summary, and as a custom document property, so reports from different runs can be compared.
 
 ## [0.26.0] - 2026-12-17
 
