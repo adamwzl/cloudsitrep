@@ -6,6 +6,8 @@ Builds delivered between 0.1.0 and 0.2.0 still reported version 0.1.0; they are 
 
 ## [Unreleased]
 
+## [0.23.1] - 2026-12-17
+
 ### Changed
 
 - The *Zombie Instances* sheet is always shown when the Cost group is scanned, like the Patching and Lifecycle sheets. With no zombies it says how many instances running 30+ days were checked and all showed use, instead of the sheet being left out.
