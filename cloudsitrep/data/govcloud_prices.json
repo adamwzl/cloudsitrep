@@ -1,6 +1,6 @@
 {
-"_about":"On-demand hourly list prices (USD per instance-hour) and EBS prices (USD per GB-month) for AWS GovCloud (US), used ONLY for the labelled monthly run-rate ESTIMATE in GovCloud reports, where Cost Explorer is not offered. Source: AWS Price List bulk API, EC2 offer file, retrieved 2026-12-16. Shared tenancy, no pre-installed software; Windows includes its licence. Reserved Instances, Savings Plans, discounts, data transfer and support change the real bill. Rebuild with tools/govcloud_prices.py.",
-"as_of":"2026-12-16",
+"_about":"On-demand hourly list prices (USD per instance-hour) and EBS prices (USD per GB-month) for AWS GovCloud (US), used ONLY for the labelled monthly run-rate ESTIMATE in GovCloud reports, where Cost Explorer is not offered. Source: AWS Price List bulk API, EC2 offer file, retrieved 2026-12-17. Shared tenancy, no pre-installed software; Windows includes its licence. Reserved Instances, Savings Plans, discounts, data transfer and support change the real bill. Rebuild with tools/govcloud_prices.py.",
+"as_of":"2026-12-17",
 "source":"AWS Price List bulk API (EC2 offer file)",
 "regions":{
 "us-gov-west-1":{

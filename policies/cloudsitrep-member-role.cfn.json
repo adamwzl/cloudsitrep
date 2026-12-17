@@ -168,6 +168,7 @@
                     "rds:DescribeDBMajorEngineVersions",
                     "rds:DescribePendingMaintenanceActions",
                     "rds:DescribeReservedDBInstances",
+                    "redshift:DescribeClusterSubnetGroups",
                     "redshift:DescribeClusters",
                     "resource-groups:ListGroupResources",
                     "route53:GetHostedZone",

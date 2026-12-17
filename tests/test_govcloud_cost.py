@@ -1,4 +1,5 @@
 """GovCloud monthly run-rate ESTIMATE (no Cost Explorer there), from the bundled govcloud_prices.json."""
+import re
 from datetime import datetime, timezone
 
 from cloudsitrep.cost import HOURS_PER_MONTH, govcloud_estimate, govcloud_estimate_text, govcloud_prices
@@ -20,7 +21,7 @@ def _inst(itype="m5.large", platform="Linux/UNIX", region=W, state="running", **
 
 def test_table_loads_with_both_regions_and_sane_values():
     T = govcloud_prices()
-    assert T["as_of"] == "2026-12-16" and "Price List" in T["source"]
+    assert re.fullmatch(r"\d{4}-\d{2}-\d{2}", T["as_of"]) and "Price List" in T["source"]
     for region in (W, E):
         r = T["regions"][region]
         assert 0.05 < r["instances"]["m5.large"]["linux"] < 0.5

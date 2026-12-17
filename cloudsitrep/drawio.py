@@ -23,6 +23,10 @@ AWS4_NAMES = frozenset({
     "group_vpc2", "group_security_group", "group_availability_zone",
     "ec2", "internet_gateway", "nat_gateway", "vpn_gateway", "transit_gateway", "direct_connect",
     "elastic_load_balancing", "rds", "peering", "internet_alt2", "corporate_data_center", "endpoints",
+    # service tiles for the boxes inside subnets (resIcon names, checked in Sidebar-AWS4.js on 2026-12-17;
+    # AppStream has no tile of its own, so its category icon is used)
+    "mq", "managed_streaming_for_kafka", "emr", "sagemaker", "desktop_and_app_streaming", "directory_service",
+    "fsx", "network_firewall", "transfer_family", "redshift", "workspaces", "client_vpn", "route_53",
 })
 
 _A = "mxgraph.aws4."
@@ -55,8 +59,10 @@ def _style(**kv) -> str:
     return "".join(f"{k}={v};" for k, v in kv.items())
 
 
-def _icon_style(kind: str) -> str:
+def _icon_style(kind: str, icon: str = "") -> str:
     name, colour, stencil = ICONS[kind]
+    if icon in AWS4_NAMES:          # a specific service tile in the kind's colour
+        name, stencil = icon, False
     if stencil:
         return (f"sketch=0;outlineConnect=0;fillColor={colour};strokeColor=none;dashed=0;html=0;aspect=fixed;"
                 f"pointerEvents=1;shape={_A}{name};")
@@ -117,7 +123,7 @@ def _box(p: _Page, b: Box) -> None:
         value = "\n".join(_cut(t, b.w - pad - 6, 10 if small else 12) for t in (b.label, b.sublabel) if t)
     valign = "verticalAlign=middle;" if not b.sublabel and b.h <= 44 else "verticalAlign=top;"
     p.vertex(b.x, b.y, b.w, b.h, base + f"align=left;{valign}spacingLeft={pad:g};", value, b.tip)
-    p.vertex(ix, b.y + (b.h - size) / 2, size, size, _icon_style(b.kind))
+    p.vertex(ix, b.y + (b.h - size) / 2, size, size, _icon_style(b.kind, b.icon))
     if b.dot:
         p.vertex(b.x + 8, b.y + b.h / 2 - 4, 8, 8, f"ellipse;whiteSpace=wrap;html=0;fillColor={b.dot};strokeColor=none;")
 

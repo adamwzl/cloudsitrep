@@ -98,6 +98,7 @@ class Box:
     align: str = "left"    # "left" | "center"
     bold: bool = False
     tip: str = ""          # full text for a hover tooltip / draw.io tooltip
+    icon: str = ""         # draw.io AWS service icon for this box (overrides the kind's icon), e.g. "mq"
 
 
 @dataclass
@@ -200,7 +201,7 @@ _SUBNET_ORDER = {"subnet_public": 0, "subnet_private_nat": 1, "subnet_private_tg
 _USED = ("vpcs", "subnets", "route_tables", "internet_gateways", "vpc_peering", "ec2_instances", "load_balancers",
          "rds_instances", "nat_gateways", "vpc_endpoints", "transit_gateways", "vpn_connections", "direct_connect", "client_vpn_endpoints", "resolver_endpoints",
          "mq_brokers", "msk_clusters", "emr_clusters", "sagemaker_notebooks", "workspaces", "appstream", "ds", "fsx",
-         "network_firewalls", "transfer_servers")
+         "network_firewalls", "transfer_servers", "redshift_clusters")
 
 MARGIN, LANE_W, NODE_H, NODE_GAP = 20, 150, 44, 20
 LEFT_PAD, AZ_W, ITEM_H, PORT = 70, 268, 20, 34
@@ -263,9 +264,9 @@ def _scope(account, region, d) -> Diagram:
     # what sits in each subnet: NAT gateways, load balancers, databases, instances (in that order)
     items = {}
 
-    def put(subnet, order, label, kind, state="", tip=""):
+    def put(subnet, order, label, kind, state="", tip="", icon=""):
         if subnet in cls:
-            items.setdefault(subnet, []).append((order, label.lower(), label, kind, state or "", tip or ""))
+            items.setdefault(subnet, []).append((order, label.lower(), label, kind, state or "", tip or "", icon))
 
     for n in d["nat_gateways"]:
         put(n.get("SubnetId"), 0, "NAT " + _name(n, "NatGatewayId"), "nat", n.get("State"), n.get("PublicIp") or "")
@@ -281,27 +282,33 @@ def _scope(account, region, d) -> Diagram:
     for c in d["client_vpn_endpoints"]:           # one small box in each subnet the endpoint is associated with
         for sid in c.get("_subnets") or []:
             put(sid, 1, f"Client VPN {_name(c, 'ClientVpnEndpointId')}", "endpoint", c.get("Status"),
-                f"{c.get('ClientCidr') or ''} {c.get('Authentication') or ''}".strip())
+                f"{c.get('ClientCidr') or ''} {c.get('Authentication') or ''}".strip(), "client_vpn")
     for r in d["resolver_endpoints"]:
         for sid in r.get("_subnets") or []:
             put(sid, 1, f"Resolver {str(r.get('Direction') or '').lower()} {_name(r, 'ResolverEndpointId')}", "endpoint",
-                r.get("Status"), f"{r.get('Direction') or ''} endpoint")
+                r.get("Status"), f"{r.get('Direction') or ''} endpoint", "route_53")
     # other services that live in subnets (order 2 = beside RDS); a multi-subnet service goes in each of its subnets
-    for key, order, prefix, id_key, state_key in (
-            ("mq_brokers", 2, "MQ", "BrokerName", "State"), ("msk_clusters", 2, "MSK", "ClusterName", "State"),
-            ("emr_clusters", 2, "EMR", "Name", "State"), ("sagemaker_notebooks", 2, "SageMaker", "NotebookName", "State"),
-            ("appstream", 2, "AppStream", "Name", "State"), ("ds", 2, "Directory", "DirectoryId", "Stage"),
-            ("fsx", 2, "FSx", "FileSystemId", "Lifecycle"), ("network_firewalls", 1, "Network Firewall", "FirewallName", "Status"),
-            ("transfer_servers", 2, "Transfer", "ServerId", "State")):
+    # (row key, order, label prefix, id field, state field, draw.io AWS icon)
+    for key, order, prefix, id_key, state_key, icon in (
+            ("mq_brokers", 2, "MQ", "BrokerName", "State", "mq"),
+            ("msk_clusters", 2, "MSK", "ClusterName", "State", "managed_streaming_for_kafka"),
+            ("emr_clusters", 2, "EMR", "Name", "State", "emr"),
+            ("sagemaker_notebooks", 2, "SageMaker", "NotebookName", "State", "sagemaker"),
+            ("appstream", 2, "AppStream", "Name", "State", "desktop_and_app_streaming"),
+            ("ds", 2, "Directory", "DirectoryId", "Stage", "directory_service"),
+            ("fsx", 2, "FSx", "FileSystemId", "Lifecycle", "fsx"),
+            ("network_firewalls", 1, "Network Firewall", "FirewallName", "Status", "network_firewall"),
+            ("transfer_servers", 2, "Transfer", "ServerId", "State", "transfer_family"),
+            ("redshift_clusters", 2, "Redshift", "ClusterIdentifier", "State", "redshift")):
         for r in d[key]:
             nm = _name(r, id_key) if key in ("fsx", "transfer_servers", "ds") and r.get("Name") else (r.get(id_key) or "")
             subs = list(r.get("_subnets") or [])
-            if key in ("mq_brokers", "emr_clusters", "sagemaker_notebooks"):
+            if key in ("mq_brokers", "emr_clusters", "sagemaker_notebooks", "redshift_clusters"):
                 subs = subs[:1]      # one instance (or standby pair) is drawn once, in its first subnet
             st = str(r.get(state_key) or "")
             st = "available" if st.lower() in _OK_STATES else st
             for sid in subs:
-                put(sid, order, f"{prefix} {nm}".strip(), "service", st, key.replace("_", " "))
+                put(sid, order, f"{prefix} {nm}".strip(), "service", st, key.replace("_", " "), icon)
     ws = {}   # WorkSpaces: hundreds per subnet are possible, so one box per subnet with a count
     for w in d["workspaces"]:
         for sid in w.get("_subnets") or []:
@@ -310,7 +317,7 @@ def _scope(account, region, d) -> Diagram:
         calm = all((w.get("State") or "") in ("AVAILABLE", "STOPPED", "STOPPING") for w in lst)
         names = [str(w.get("UserName") or w.get("WorkspaceId") or "") for w in lst[:5]]
         put(sid, 2, f"WorkSpaces x{len(lst)}", "service", "available" if calm else "warn",
-            ", ".join(names) + (f" and {len(lst) - 5} more" if len(lst) > 5 else ""))
+            ", ".join(names) + (f" and {len(lst) - 5} more" if len(lst) > 5 else ""), "workspaces")
     ninst = 0
     for i in d["ec2_instances"]:
         if (i.get("State") or "") in ("terminated", "shutting-down"):
@@ -470,9 +477,9 @@ def _scope(account, region, d) -> Diagram:
                                   fit(f"{s.get('CidrBlock') or ''}  {label}", sw - 16), bold=True,
                                   tip=clean(f"{s['SubnetId']} {s.get('CidrBlock') or ''} {label} default route: "
                                             f"{target or 'none'}")))
-                for m, (_o, _k, lab, ik, st, tip) in enumerate(shown):
+                for m, (_o, _k, lab, ik, st, tip, icon) in enumerate(shown):
                     shapes.append(Box(sx + 6, sy + 36 + m * (ITEM_H + 3), sw - 12, ITEM_H, ik, fit(lab, sw - 12 - 22),
-                                      dot=_dot(st), tip=clean(f"{lab} {st} {tip}")))
+                                      dot=_dot(st), tip=clean(f"{lab} {st} {tip}"), icon=icon))
                 if more:
                     shapes.append(Box(sx + 6, sy + 36 + len(shown) * (ITEM_H + 3), sw - 12, ITEM_H, "more",
                                       f"+{more} more"))

@@ -211,10 +211,20 @@ def sagemaker_notebooks(ctx):
 
 # ---- Redshift -----------------------------------------------------------------------------------
 
-@collector("redshift_clusters", "Redshift Clusters", "ops", "redshift", actions=["redshift:DescribeClusters"])
+@collector("redshift_clusters", "Redshift Clusters", "ops", "redshift",
+           actions=["redshift:DescribeClusters", "redshift:DescribeClusterSubnetGroups"])
 def redshift_clusters(ctx):
     rows = []
-    for c in paginate(ctx.client("redshift"), "describe_clusters", "Clusters"):
+    client = ctx.client("redshift")
+    clusters = list(paginate(client, "describe_clusters", "Clusters"))
+    groups = {}     # subnet group name -> subnet ids, for the network diagram; only read when there are clusters
+    if any(c.get("ClusterSubnetGroupName") for c in clusters):
+        for g in ctx.try_call("cluster subnet groups",
+                              lambda: list(paginate(client, "describe_cluster_subnet_groups", "ClusterSubnetGroups")),
+                              default=[]):
+            groups[g.get("ClusterSubnetGroupName")] = [s["SubnetIdentifier"] for s in g.get("Subnets", [])
+                                                       if s.get("SubnetIdentifier")]
+    for c in clusters:
         pend = {k: v for k, v in (c.get("PendingModifiedValues") or {}).items() if v not in (None, "") and k != "MasterUserPassword"}
         rows.append({
             "ClusterIdentifier": c["ClusterIdentifier"],
@@ -236,6 +246,7 @@ def redshift_clusters(ctx):
             "Tags": tags_str(c.get("Tags")),
             "_vpc": c.get("VpcId", ""),
             "_subnet_group": c.get("ClusterSubnetGroupName", ""),
+            "_subnets": groups.get(c.get("ClusterSubnetGroupName"), []),
             "_security_groups": [g.get("VpcSecurityGroupId") for g in c.get("VpcSecurityGroups", [])],
         })
     return sorted(rows, key=lambda r: r["ClusterIdentifier"])

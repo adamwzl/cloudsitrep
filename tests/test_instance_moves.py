@@ -25,7 +25,7 @@ def test_m4_large_linux_moves_to_m5():
     (r,) = _moves(_res(ec2_instances=[_inst()]))
     assert r["MonthlySavings"] == round((0.126 - 0.121) * 730, 2)
     assert r["Effort"] == "Medium" and r["ResourceType"] == "EC2 Instance"
-    assert "Vantage" in r["Basis"] and "2026-12-16" in r["Basis"]
+    assert "Vantage" in r["Basis"] and instance_prices()["as_of"] in r["Basis"]
     assert "modify-instance-attribute" in r["Fix"] and "m5.large" in r["Fix"]
     assert not r["DeleteCandidate"]
 

@@ -9,6 +9,7 @@ prices, and writes the small table the report uses. Downloaded data is parsed as
 from __future__ import annotations
 
 import argparse
+from datetime import date
 import json
 import shutil
 import sys
@@ -68,7 +69,7 @@ def extract(offer: dict) -> dict:
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("workdir", type=Path)
-    ap.add_argument("--as-of", default="2026-12-16")
+    ap.add_argument("--as-of", default=date.today().isoformat())
     ns = ap.parse_args()
     ns.workdir.mkdir(parents=True, exist_ok=True)
     index = fetch(INDEX)
