@@ -32,6 +32,8 @@ ACT_RULES = (
      lambda n: _pos(n.get("unscheduled_gap"))),
     ("compliance_pct", "Patch compliance cannot be stated (no patch scan data) while instances are in patch scope.",
      lambda n: "compliance_pct" in n and n["compliance_pct"] is None and _pos(n.get("in_scope"))),
+    ("disks_critical", "Any EC2 disk {disk_crit}% or more full (a server stops working when its disk fills).",
+     lambda n: _pos(n.get("disks_critical"))),
     ("status", "The scan is not Complete (some data could not be read).",
      lambda n: n.get("status", "Complete") != "Complete"),
 )
@@ -42,12 +44,14 @@ WATCH_RULES = (
      "on {zombie_low} or more of the last {zombie} days, are listed but don't change the status: a quiet weekend "
      "is enough to meet that rule.",
      lambda n: _pos(n.get("zombies_red"))),
+    ("disks_warning", "Any EC2 disk {disk_warn}% or more full.", lambda n: _pos(n.get("disks_warning"))),
     ("compliance_pct", "Patch compliance below 100%.",
      lambda n: isinstance(n.get("compliance_pct"), (int, float)) and n["compliance_pct"] < 100),
 )
 # keys that get a status at all; the rest (low findings, instances in scope, accounts, every cost figure) are context
 STATUS_KEYS = ("high", "medium", "compliance_pct", "critical", "kev_instances", "overdue_instances",
-               "unscheduled_gap", "not_managed", "eos_past", "eos_soon", "zombies", "status")
+               "unscheduled_gap", "not_managed", "eos_past", "eos_soon", "zombies", "disks_critical",
+               "disks_warning", "status")
 
 
 def figure_status(key: str, now: dict) -> str:
@@ -72,8 +76,9 @@ def rule_lines() -> list[tuple[str, str]]:
     from .lifecycle import SOON_DAYS
     from .patching import PATCH_SLA_DAYS
     from .collectors.zombie import RED_DAYS, ZOMBIE_DAYS, ZOMBIE_LOW_DAYS
+    from .collectors.diskspace import CRIT_PCT, WARN_PCT
     fill = {"sla": PATCH_SLA_DAYS, "soon": SOON_DAYS, "zombie": ZOMBIE_DAYS, "zombie_low": ZOMBIE_LOW_DAYS,
-            "zombie_red": RED_DAYS}
+            "zombie_red": RED_DAYS, "disk_crit": CRIT_PCT, "disk_warn": WARN_PCT}
     out = [(ACT, text.format(**fill)) for _, text, _ in ACT_RULES]
     out += [(WATCH, text.format(**fill)) for _, text, _ in WATCH_RULES]
     out.append((OK, "None of the above."))

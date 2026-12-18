@@ -1,6 +1,6 @@
 # CloudSitrep how-to
 
-A step-by-step guide for the admin who runs the scan and acts on the report. It covers version 0.31.1 and later. Details live in the [README](../README.md), the [CloudShell guide](../CLOUDSHELL.md) and the [portable / offline guide](PORTABLE.md).
+A step-by-step guide for the admin who runs the scan and acts on the report. It covers version 0.31.2 and later. Details live in the [README](../README.md), the [CloudShell guide](../CLOUDSHELL.md) and the [portable / offline guide](PORTABLE.md).
 
 Contents:
 
@@ -71,10 +71,10 @@ For a signature check, also download `cloudsitrep-portable.zip.sigstore.json` fr
 python3 -m pip install sigstore
 python3 -m sigstore verify github cloudsitrep-portable.zip \
   --bundle cloudsitrep-portable.zip.sigstore.json \
-  --cert-identity https://github.com/adamwzl/cloudsitrep/.github/workflows/release.yml@refs/tags/v0.31.1
+  --cert-identity https://github.com/adamwzl/cloudsitrep/.github/workflows/release.yml@refs/tags/v0.31.2
 ```
 
-Replace `v0.31.1` with the release you downloaded. This pins the signature to the release workflow and that tag, not just to the repository.
+Replace `v0.31.2` with the release you downloaded. This pins the signature to the release workflow and that tag, not just to the repository.
 
 Every run also checks each bundled file against its manifest and refuses to start if anything changed (exit code 5).
 
@@ -107,11 +107,11 @@ Where you check depends on how you got CloudSitrep:
 
 | You have | Run | Prints |
 |---|---|---|
-| The release zip | `./run.sh --version` | `cloudsitrep 0.31.1` |
-| `~/cloudsitrep` built by `./tools/from-git.sh` | `./run.sh --version` | `cloudsitrep 0.31.1+git.abc1234`: the last release, plus the commit it was built from |
-| A pip install (Option C) | `cloudsitrep --version` | `cloudsitrep 0.31.1` |
-| The git checkout, after `git pull` | `python3 -c "import cloudsitrep; print(cloudsitrep.__version__)"` | `0.31.1` |
-| The git checkout, against release tags | `git describe --tags` | `v0.31.1`, or `v0.31.1-2-gabc1234` when you are 2 commits past it. If it names an older release, run `git fetch --tags` first |
+| The release zip | `./run.sh --version` | `cloudsitrep 0.31.2` |
+| `~/cloudsitrep` built by `./tools/from-git.sh` | `./run.sh --version` | `cloudsitrep 0.31.2+git.abc1234`: the last release, plus the commit it was built from |
+| A pip install (Option C) | `cloudsitrep --version` | `cloudsitrep 0.31.2` |
+| The git checkout, after `git pull` | `python3 -c "import cloudsitrep; print(cloudsitrep.__version__)"` | `0.31.2` |
+| The git checkout, against release tags | `git describe --tags` | `v0.31.2`, or `v0.31.2-2-gabc1234` when you are 2 commits past it. If it names an older release, run `git fetch --tags` first |
 
 `./run.sh` works only in a built bundle (the release zip, or `~/cloudsitrep` after `./tools/from-git.sh`). In the source checkout itself it stops with `integrity: SHA256SUMS manifest is missing - refusing to run`: the checkout has no integrity manifest and no bundled packages, so the launcher won't start there. That is expected; run it from `~/cloudsitrep` instead.
 
@@ -289,7 +289,7 @@ Work from the top of the report and stop when you have what you need. Every figu
 
 ### 1. Briefing
 
-One printable page. At the top: the scope (including the version that made the report, also on the Summary), then the **verdict** (*Needs action*, *Watch* or *On track*) with a few plain sentences, patching first. Below it, the top instances to fix first, then the key figures in themed panels (patching, end of support, findings, cost, scan). Each figure shows the last run and the change, a status (*Act*, *Watch* or *OK*) and one sentence on what it means. Then the top 10 actions, each with a due date and whether a fix command or guide exists, and what changed since the last run. If the scan role is missing read-only permissions, a red line says how many and names the first few (see [section 9](#9-after-an-upgrade-update-the-role)).
+One printable page. At the top: the scope (including the version that made the report, also on the Summary), then the **verdict** (*Needs action*, *Watch* or *On track*) with a few plain sentences, patching first. Below it, the top instances to fix first, then the key figures in themed panels (patching, end of support, disk space, findings, cost, scan). An EC2 disk 90% or more full is *Act*; one 80% or more full is *Watch*. Each figure shows the last run and the change, a status (*Act*, *Watch* or *OK*) and one sentence on what it means. Then the top 10 actions, each with a due date and whether a fix command or guide exists, and what changed since the last run. If the scan role is missing read-only permissions, a red line says how many and names the first few (see [section 9](#9-after-an-upgrade-update-the-role)).
 
 The **Summary** explains the report: what was scanned, how complete it is, what is there, and how to read it. It lists the rules behind *Act*, *Watch* and *OK*, defines the terms (in patch scope, managed, compliant, overdue, end of support) and ends with a guide to every sheet.
 

@@ -317,3 +317,62 @@ def test_ec2_disks_column_marks_estimates():
     cols = d._ec2_disk_cols([{"Status": "OK", "Disk": "/", "UsedPct": 75.0, "FreeGiB": 10.0,
                               "GiBSource": "Estimate (EBS volume vol-r size, 40 GiB)"}], True)
     assert cols["Disks"] == "/ 75.0% used (~10.0 GiB free (estimate))"
+
+
+# ---- the Briefing, Summary and HTML report show the disk figures
+
+
+def _brief_res():
+    import datetime as dt
+    from cloudsitrep.registry import select
+    from cloudsitrep.runner import ScanResult
+    acct, region = "123456789012", "us-east-1"
+
+    def inst(iid):
+        return {"Account": acct, "Region": region, "InstanceId": iid, "Name": iid, "State": "running",
+                "InstanceType": "t3.small"}
+
+    def disk(iid, status, used, path="/"):
+        return {"Account": acct, "Region": region, "InstanceId": iid, "Status": status, "Name": iid,
+                "Platform": "Linux/UNIX", "Disk": path, "Device": "", "FileSystem": "xfs", "UsedPct": used,
+                "FreePct": "" if used == "" else round(100 - used, 1), "FreeGiB": "", "TotalGiB": "",
+                "GiBSource": "", "LastReported": "", "Why": f"{used}% used."}
+    started = dt.datetime(2026, 12, 18, tzinfo=dt.timezone.utc)
+    rows = {"ec2_instances": [inst("i-1"), inst("i-2"), inst("i-3")],
+            "disk_space": [disk("i-1", "Critical", 95.0), disk("i-1", "Warning", 85.0, "/data"),
+                           disk("i-2", "OK", 40.0), disk("i-3", "No agent data", "", "")]}
+    return ScanResult(acct, "aws", f"arn:aws:iam::{acct}:user/jdoe", [region], started=started, finished=started,
+                      rows=rows, collectors=select(["ec2_instances", "disk_space"]))
+
+
+def test_disk_figures_and_status_rules():
+    from cloudsitrep.opschecks import run_ops_checks
+    from cloudsitrep.statusrules import ACT, WATCH, figure_status, overall_status, rule_lines
+    from cloudsitrep.summarysheets import sitrep_summary
+    res = _brief_res()
+    s = sitrep_summary(res, run_ops_checks(res))
+    assert (s["disks_critical"], s["disks_warning"], s["disk_instances_critical"]) == (1, 1, 1)
+    assert (s["disk_instances_measured"], s["disk_instances_unread"]) == (2, 1)
+    assert figure_status("disks_critical", s) == ACT and figure_status("disks_warning", s) == WATCH
+    assert overall_status(s) == "Needs action"
+    assert figure_status("disks_critical", {"disks_critical": 0}) == "OK"
+    rules = " ".join(t for _, t in rule_lines())
+    assert "Any EC2 disk 90% or more full" in rules and "Any EC2 disk 80% or more full." in rules
+
+
+def test_disk_panel_on_briefing_summary_and_html(tmp_path):
+    from openpyxl import load_workbook
+    from cloudsitrep.output import write_all
+    paths = write_all(_brief_res(), tmp_path / "out", ["xlsx", "html"], "T")
+    wb = load_workbook(next(p for p in paths if str(p).endswith(".xlsx")))
+    brief = {r[0]: r for r in wb["Briefing"].iter_rows(values_only=True) if r and r[0]}
+    assert brief["Disk space"][0] == "Disk space"
+    assert brief["EC2 disks 90% or more full"][1] == 1 and brief["EC2 disks 90% or more full"][4] == "Act"
+    assert brief["EC2 disks 80% to 90% full"][1] == 1 and brief["EC2 disks 80% to 90% full"][4] == "Watch"
+    assert "1 have no disk data" in brief["EC2 disks 90% or more full"][5]
+    text = "\n".join(str(c.value) for r in wb["Briefing"].iter_rows() for c in r if c.value)
+    assert "1 EC2 disk(s) on 1 instance(s) are 90% or more full" in text
+    summary = {r[0]: r for r in wb["Summary"].iter_rows(values_only=True) if r and r[0]}
+    assert summary["Disk space"][1].startswith("1 disk(s) 90% or more full on 1 instance(s); 1 disk(s) 80%")
+    html = next(p for p in paths if str(p).endswith(".html")).read_text(encoding="utf-8")
+    assert "EC2 disks 90%+ full" in html and "1 EC2 disk(s) 90% or more full" in html

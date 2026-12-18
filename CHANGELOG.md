@@ -4,6 +4,12 @@ All notable changes to CloudSitrep (named CloudCensus before 0.6.0). Dates are U
 
 Builds delivered between 0.1.0 and 0.2.0 still reported version 0.1.0; they are grouped here as 0.1.1.
 
+## [0.31.2] - 2026-12-18
+
+### Added
+
+- **Disk space on the Briefing, Summary and HTML report.** The Briefing has a new **Disk space** panel: *EC2 disks 90% or more full* (status *Act*, so the verdict becomes *Needs action*) and *EC2 disks 80% to 90% full* (*Watch*), each saying how many instances they are on and how many running instances have no disk data (no CloudWatch agent), so a clean result isn't mistaken for full coverage. Disks 90% or more full also get a sentence in the verdict. The Summary has a **Disk space** line and lists the two new status rules; the HTML report has a tile and a bottom-line mention.
+
 ## [0.31.1] - 2026-12-18
 
 ### Added

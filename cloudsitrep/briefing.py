@@ -26,6 +26,7 @@ BRIEFING_ROWS = (
     ("not_managed", "Instances not managed by SSM"),
     ("ttp_median", "Median days to patch (last 90 days)"),
     ("eos_past", "Resources past end of support"), ("eos_soon", "Resources whose support ends within 180 days"),
+    ("disks_critical", "EC2 disks 90% or more full"), ("disks_warning", "EC2 disks 80% to 90% full"),
     ("cost_last_month", "AWS cost last month"), ("cost_forecast_next", "AWS forecast for next month"),
     ("cost_gov_estimate", "Estimated monthly run rate, EC2 + EBS"),
     ("cost_savings", "Savings found (per month)"), ("zombies", "Zombie instances"), ("cost_next_if_done", "Next month if every recommendation is done"),
@@ -37,6 +38,7 @@ PANELS = (
     ("Patching", ("in_scope", "compliance_pct", "critical", "kev_instances", "overdue_instances", "unscheduled_gap",
                   "not_managed", "ttp_median"), ("Patch Dashboard", "Patch Compliance", "SSM Not Managed")),
     ("End of support", ("eos_past", "eos_soon"), ("End of Support",)),
+    ("Disk space", ("disks_critical", "disks_warning"), ("Disk Space", "EC2 Instances")),
     ("Security and findings", ("high", "medium", "low"), ("Operations Checks",)),
     ("Cost", ("cost_last_month", "cost_forecast_next", "cost_gov_estimate", "cost_savings", "zombies", "cost_next_if_done"),
      ("Cost Dashboard", "Savings Recommendations")),
@@ -94,6 +96,13 @@ def cost_na_reason(res: ScanResult) -> str:
     return "no cost data was returned in this run"
 
 
+def _disk_coverage(now: dict) -> str:
+    """How many running instances the disk figures cover (instances without the CloudWatch agent are not checked)."""
+    m, u = now.get("disk_instances_measured", 0), now.get("disk_instances_unread", 0)
+    return (f"{m} running instance(s) measured" + (f"; {u} have no disk data (no CloudWatch agent sending disk "
+                                                    "metrics), so they are not checked." if u else "."))
+
+
 def _meaning(key: str, now: dict, res: ScanResult) -> str:
     from .lifecycle import SOON_DAYS
     from .patching import PATCH_SLA_DAYS
@@ -131,6 +140,9 @@ def _meaning(key: str, now: dict, res: ScanResult) -> str:
                        + (f" (${now['zombie_red_cost']:,.0f} of it red)." if now.get("zombie_red_cost") else ".")
                        if now.get("zombie_cost") else ""),
         "cost_next_if_done": "Next month's cost if every recommendation is carried out.",
+        "disks_critical": (f"On {now.get('disk_instances_critical', 0)} instance(s). A server stops working when its "
+                           "disk fills: free space or grow the volume now. ") + _disk_coverage(now),
+        "disks_warning": f"On {now.get('disk_instances_warning', 0)} instance(s). Plan to free space or grow the volume.",
     }
     text = fixed.get(key, "")
     if key == "compliance_pct":
@@ -176,6 +188,9 @@ def verdict_sentences(res: ScanResult, now: dict, findings) -> list[str]:
         cand.append((4, text + ".", False))
     elif now.get("eos_soon"):
         cand.append((4, f"{now['eos_soon']} resource(s) reach end of support within {SOON_DAYS} days.", False))
+    if now.get("disks_critical"):
+        cand.append((4, f"{now['disks_critical']} EC2 disk(s) on {now.get('disk_instances_critical', 0)} instance(s) "
+                        "are 90% or more full: free space or grow the volume before they fill.", True))
     high = now.get("high", 0)
     if high:
         counts: dict = {}

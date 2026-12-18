@@ -243,6 +243,8 @@ def dashboard_html(res: ScanResult, ops, sheet_names: set[str]) -> str:
              tile("Scan status", "status", link="Summary")]
     if "eos_past" in now:
         tiles.insert(5, tile("Past end of support", "eos_past", link="End of Support"))
+    if "disks_critical" in now:
+        tiles.insert(-2, tile("EC2 disks 90%+ full", "disks_critical", link="Disk Space"))
     if any(k in now for k in ("cost_last_month", "cost_savings")):
         from .output import money
 
@@ -275,6 +277,8 @@ def dashboard_html(res: ScanResult, ops, sheet_names: set[str]) -> str:
         bl.append(f"{now['not_managed']} instance(s) invisible to Patch Manager")
     if now.get("eos_past"):
         bl.append(f"{now['eos_past']} resource(s) past end of support")
+    if now.get("disks_critical"):
+        bl.append(f"{now['disks_critical']} EC2 disk(s) 90% or more full")
     bl.append(f"{now.get('high', 0)} High finding(s)")
     if now.get("status") != "Complete":
         bl.append(f"scan {str(now.get('status', '')).upper()} - some data unread")

@@ -198,6 +198,23 @@ def software_summary(res: ScanResult) -> list[dict]:
     return out
 
 
+def disk_summary(res: ScanResult) -> dict:
+    """Disk Space figures: disks Critical and Warning, the instances they are on, and running instances whose disks
+    were not read (no agent data, not checked, or no recent data)."""
+    rows = res.rows.get("disk_space", [])
+    crit = [r for r in rows if r.get("Status") == "Critical"]
+    warn = [r for r in rows if r.get("Status") == "Warning"]
+
+    def inst(rs):
+        return len({(str(r.get("Account", "")), r.get("InstanceId")) for r in rs})
+    measured = {(str(r.get("Account", "")), r.get("InstanceId")) for r in rows
+                if r.get("Status") in ("Critical", "Warning", "OK")}
+    unread = {(str(r.get("Account", "")), r.get("InstanceId")) for r in rows} - measured
+    return {"disks_critical": len(crit), "disks_warning": len(warn), "disk_instances_critical": inst(crit),
+            "disk_instances_warning": inst(warn), "disk_instances_measured": len(measured),
+            "disk_instances_unread": len(unread)}
+
+
 def sitrep_summary(res: ScanResult, ops) -> dict:
     """The handful of numbers the briefing compares from run to run."""
     from .runner import scan_status
@@ -232,6 +249,8 @@ def sitrep_summary(res: ScanResult, ops) -> dict:
         out["zombies_red"] = len(red)
         out["zombie_red_cost"] = round(sum(z["EstMonthlyCost"] for z in red
                                            if isinstance(z.get("EstMonthlyCost"), (int, float))), 2)
+    if "disk_space" in res.rows:
+        out.update(disk_summary(res))
     if any(k in res.rows for k in ("cost_by_service", "cost_optimization_hub", "compute_optimizer")):
         from .cost import cost_summary
         c = cost_summary(res)
@@ -461,6 +480,15 @@ def write_summary_sheet(ws, res: ScanResult, account_name: str, ops, kit):
         explain("Software is read through Systems Manager, so instances it cannot reach are missing from the inventory.")
         if res.rows["software_inventory"]:
             sw_link_row = kv("", "Software Summary ->")
+    if "disk_space" in res.rows:
+        from .collectors.diskspace import CRIT_PCT, WARN_PCT
+        ds = disk_summary(res)
+        kv("Disk space", f"{ds['disks_critical']} disk(s) {CRIT_PCT}% or more full on {ds['disk_instances_critical']} "
+           f"instance(s); {ds['disks_warning']} disk(s) {WARN_PCT}% or more full on {ds['disk_instances_warning']}; "
+           f"{ds['disk_instances_measured']} running instance(s) measured, {ds['disk_instances_unread']} without "
+           "disk data")
+        explain("From the CloudWatch agent's disk metrics (see the Disk Space sheet and the DiskStatus column on EC2 "
+                "Instances). Instances without disk data have no agent sending disk metrics, so they are not checked.")
 
     used_titles = {"Summary", "Operations Checks", "Patch Dashboard", "Missing Patches", "OS Summary",
                    "Software Summary", "SSM Not Managed", "Briefing", "Changes"}
