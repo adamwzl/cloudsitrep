@@ -164,6 +164,12 @@ def build_parser() -> argparse.ArgumentParser:
     up.add_argument("--check", action="store_true",
                     help="only report; change nothing. Exit codes: 0 up to date, 10 update available, "
                          "4 could not check")
+    dg = sub.add_parser("diagnostics", help="what went wrong in the last scan (error codes and API names, no "
+                                            "account data), to share when reporting a problem")
+    dg.add_argument("-o", "--output", type=Path, default=default_output(),
+                    help="output root the scan wrote to (its saved scan data is read)")
+    dg.add_argument("--from", dest="source", default=None, metavar="FILE",
+                    help="a saved scan data file (default: the newest)")
     sub.add_parser("menu", help="interactive menu (same as no arguments)")
     return p
 
@@ -607,6 +613,9 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_update(args.check)
     if args.command == "export":
         return cmd_export(args)
+    if args.command == "diagnostics":
+        from .diagnostics import cmd_diagnostics
+        return cmd_diagnostics(args.output, args.source)
     if args.command == "preflight":
         from .preflight import run_preflight
         return run_preflight(args.profile, args.regions, args.services, fips_setting(args.fips))

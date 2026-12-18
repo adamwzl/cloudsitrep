@@ -422,7 +422,7 @@ If an organization policy (SCP) blocks a region, every call there is denied. Clo
 
 ### Scan Errors
 
-Open the Scan Errors workbook. Each row has a service, region, error code and message.
+Open the Scan Errors workbook. Each row has a service, region, error code and message. To report a problem you can't fix, send the output of `./run.sh diagnostics` instead of the report: it lists each failed call's error code, API and region, and leaves out account IDs, ARNs, resource names and AWS error messages.
 
 | Symptom | Cause and fix |
 |---|---|
@@ -451,6 +451,7 @@ Commands (`./run.sh <command>`, or `run.cmd` on Windows):
 | `list` | Show the groups and resource types |
 | `policy` | Print the least-privilege IAM policy (`--hub`, `--member-role-template`, `--role-name`) |
 | `verify` | Check the bundle's integrity and print its digest |
+| `diagnostics` | What went wrong in the last scan: error codes and API names only, no account data. Safe to send when reporting a problem (read it first) |
 
 Common scan options:
 
