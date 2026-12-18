@@ -110,6 +110,15 @@ def test_scan_zip_contains_scan_data(tmp_path, capsys):
     data = [n for n in names if n.startswith("Data/")]
     assert len(data) == 1 and data[0].endswith(" - Scan Data.json.gz")
     assert data[0].split("/")[1].startswith("Acme - AWS Situation Report - ")
+    # the step-by-step guide to combining, in its own folder, readable in Notepad (Windows line endings)
+    assert "Combine All Reports/How to Combine All Reports.txt" in names
+    guide = zipfile.ZipFile(zpath).read("Combine All Reports/How to Combine All Reports.txt").decode("utf-8")
+    assert "\r\n" in guide and "\n" not in guide.replace("\r\n", "")
+    for step in ("STEP 1", "STEP 2", "STEP 3", "STEP 4", "STEP 5", "run.cmd menu", "Combine scans",
+                 "cloudsitrep-portable.zip", f"CloudSitrep {scandata.FIRST_VERSION} or newer",
+                 "Use admin privileges when installing py.exe", 'Asset Type=EC2 Instance'):
+        assert step in guide, step
+    assert "{" not in guide and "}" not in guide        # every placeholder filled
     # the zip itself can be combined (with a second scan)
     other = _file(tmp_path, _as_account(_base_result(), B), "other")
     assert _combine(tmp_path, zpath, other, extra=["--no-history"]) in OK
@@ -120,7 +129,9 @@ def test_scan_data_can_be_turned_off(tmp_path, capsys, monkeypatch):
     monkeypatch.setenv("CLOUDSITREP_SCANDATA", "off")
     assert main(["scan", "-r", REGION, "-s", "ec2_instances", "-o", str(tmp_path / "o"), "-q"]) in OK
     zpath = Path(capsys.readouterr().out.strip().splitlines()[-1])
-    assert not [n for n in zipfile.ZipFile(zpath).namelist() if n.startswith("Data/")]
+    names = zipfile.ZipFile(zpath).namelist()
+    assert not [n for n in names if n.startswith("Data/")]
+    assert not [n for n in names if n.startswith("Combine All Reports/")]   # no data: nothing to combine
 
 
 @mock_aws

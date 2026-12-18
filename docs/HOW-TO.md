@@ -182,7 +182,9 @@ An account whose role can't be assumed is listed in Scan Errors and the rest are
 
 ### Several accounts without the member role: combine
 
-If you can't create the member role, scan each account on its own and combine the results. This needs no AWS access.
+If you can't create the member role, scan each account on its own and combine the results. This needs no AWS access, and on a Windows workstation no administrator rights (Python can be installed for your user only).
+
+Every report zip has a **Combine All Reports** folder with a step-by-step guide (`How to Combine All Reports.txt`) for doing this on a workstation, so whoever receives the zips can follow it without this guide.
 
 1. Scan each account as usual (`./run.sh -n ProdA`, then again with the credentials of the next account). Each scan zip holds its raw data in a `Data` folder.
 2. Download each zip and put them all on any machine with CloudSitrep.

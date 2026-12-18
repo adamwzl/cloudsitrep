@@ -177,7 +177,7 @@ def test_cli_scan_subset(tmp_path, capsys, monkeypatch):
                                                                    zpath.name, "last-run.log"]
     names = zipfile.ZipFile(zpath).namelist()
     tops = {n.split("/")[0] for n in names}
-    assert tops == {"Report", "Data"}              # one report, nothing failed, plus the scan data
+    assert tops == {"Report", "Data", "Combine All Reports"}   # one report, nothing failed, scan data and its guide
     xlsx = [n for n in names if n.endswith(".xlsx")]
     assert len(xlsx) == 1 and not any("NIST" in n or "Integrated" in n for n in names)
     with zipfile.ZipFile(zpath) as z:

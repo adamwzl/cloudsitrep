@@ -18,6 +18,7 @@ from pathlib import Path
 FORMAT = "aws-situation-report-scan-data"
 VERSION = 1
 SUFFIX = " - Scan Data.json.gz"
+FIRST_VERSION = "0.30.0"      # the first release whose report zips carry scan data
 KEEP_EXTRAS = ("resumed",)
 
 
@@ -103,7 +104,7 @@ def _read_bytes(path: Path) -> bytes:
                 found = [n for n in z.namelist() if n.startswith("Data/") and n.endswith(SUFFIX)]
                 if not found:
                     raise ScanDataError(
-                        f"{path.name} has no scan data - it was made by a version before 0.30.0 or with "
+                        f"{path.name} has no scan data - it was made by a version before {FIRST_VERSION} or with "
                         f"CLOUDSITREP_SCANDATA=off; scan that account again")
                 if len(found) > 1:
                     raise ScanDataError(f"{path.name} holds {len(found)} scan data files; expected one")

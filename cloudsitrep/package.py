@@ -4,6 +4,7 @@
       Report/              the report workbook, CSV folder, JSON
       Scan Errors/         only when something could not be read
       Data/                the scan's raw data, for `combine` (CLOUDSITREP_SCANDATA=off leaves it out)
+      Combine All Reports/ step-by-step guide to combining several accounts' zips (only with Data/)
 """
 from __future__ import annotations
 
@@ -11,7 +12,7 @@ import os
 import zipfile
 from pathlib import Path
 
-FOLDERS = ("Report", "Scan Errors", "Data")
+FOLDERS = ("Report", "Scan Errors", "Data", "Combine All Reports")
 
 
 def folder_for(name: str) -> str:
@@ -19,6 +20,8 @@ def folder_for(name: str) -> str:
         return "Scan Errors"
     if " - Scan Data" in name:
         return "Data"
+    if name == "How to Combine All Reports.txt":
+        return "Combine All Reports"
     return "Report"
 
 

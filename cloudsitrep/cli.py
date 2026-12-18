@@ -559,6 +559,12 @@ def finish_scan(result, output, formats, account_name="", *, zip_output=True, au
             dpath = _write_scan_data(data, stage, result, account_name, quiet)
             if dpath:
                 paths.append(dpath)
+                try:                        # how to take this zip to a workstation and combine it with others
+                    from .combineguide import write_guide
+                    paths.append(write_guide(stage))
+                except OSError as exc:
+                    if not quiet:
+                        print(f"  note: could not add the combine guide: {exc}", file=sys.stderr)
             zpath = package(paths, output, zip_base_name(result, account_name))
             if audit_log:
                 from .audit import append_audit_record
