@@ -1,8 +1,10 @@
 """Interactive menu built on input(); no extra dependencies.
 
 Start screen with presets (full report, patching report, repeat last scan, custom, network check), Check for
-updates, and Export / drill-down: chosen sheets only, filtered on their real values (stopped EC2 instances, High
-findings, one region...), from the last scan's saved data or a scan of just what those sheets need.
+updates, Export / drill-down: chosen sheets only, filtered on their real values (stopped EC2 instances, High
+findings, one region...), from the last scan's saved data or a scan of just what those sheets need, and
+Combine scans: one report from several accounts' scans (their report zips, found in the output folder), with no
+AWS access, then a drill-down across every account.
 Answers are remembered in <output root>/.cloudsitrep-menu.json (owner-only; profile name, groups,
 regions, formats and report details - never credentials) and offered as the defaults next time, so a
 repeat run is a few Enter presses. Before anything runs, a summary shows what will be scanned, where
@@ -222,7 +224,8 @@ def load_settings() -> dict:
 
 def save_settings(s: dict) -> None:
     keep = {k: s[k] for k in ("profile", "services", "regions", "formats", "output", "name", "organization",
-                              "classification", "fips", "export_views", "export_formats", "export_regions") if k in s}
+                              "classification", "fips", "export_views", "export_formats", "export_regions",
+                              "combine_name") if k in s}
     path = _settings_path()
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -628,6 +631,8 @@ def _menu(last: dict) -> int:
         _option("7", "Check for updates", "Compares this copy with the latest release on GitHub and updates it if "
                 "you say yes. The only thing CloudSitrep contacts besides AWS.",
                 "once a month, before the monthly report.", 21)
+        _option("8", "Combine scans", "One report from several accounts' scans (their report zips). Needs no "
+                "AWS access.", "every account's monthly scan, for one picture.", 21)
         _option("q", "Quit", "", name_w=21)
         print("Enter takes the [default]; b at any question goes back one step.")
         while True:
@@ -636,15 +641,17 @@ def _menu(last: dict) -> int:
             except _Back:
                 print("  Already at the main menu.")
                 continue
-            if mode in ("1", "2", "4", "5", "6", "7", "q") or (mode == "3" and have_last):
+            if mode in ("1", "2", "4", "5", "6", "7", "8", "q") or (mode == "3" and have_last):
                 break
-            print("  Choose 1-7 or q." if mode != "3" else "  No previous scan to repeat yet.")
+            print("  Choose 1-8 or q." if mode != "3" else "  No previous scan to repeat yet.")
         if mode == "q":
             return 0
         if mode == "6":
             code = _export_menu(last)
         elif mode == "7":
             code = _update_flow()
+        elif mode == "8":
+            code = _combine_menu(last)
         else:
             code = _scan_flow(mode, last)
         if code is not None:
@@ -1039,6 +1046,211 @@ def _export_menu(last: dict) -> int | None:
     try:
         if _run_steps([source, sheets, profile, regions, marking, confirm, run], s) is False:
             return None
+    except _Done as done:
+        return done.code
+    return 0
+
+
+class _NoScans(Exception):
+    """Fewer than two usable scans: say so and return to the main menu."""
+
+
+def _scan_files(folder: Path) -> list[Path]:
+    """The report zips and loose scan data files at the top level of `folder`."""
+    from . import scandata
+    try:
+        found = [p for p in folder.iterdir() if p.is_file() and not p.name.startswith(".")
+                 and (p.suffix.lower() == ".zip" or p.name.endswith(scandata.SUFFIX))]
+    except OSError:
+        return []
+    return sorted(found, key=lambda p: p.name.lower())
+
+
+def _read_scans(folder: Path):
+    """([(path, result, account_name, tool_version)] usable, [(path, why)] not usable) for a folder."""
+    from . import scandata
+    usable, skipped = [], []
+    for p in _scan_files(folder):
+        try:
+            res, name, ver = scandata.load(p)
+        except (scandata.ScanDataError, OSError) as exc:
+            if p.suffix.lower() == ".zip" and "has no scan data" in str(exc):
+                skipped.append((p, "no scan data - made before this version; scan again"))
+            elif p.suffix.lower() == ".zip":
+                skipped.append((p, "no scan data"))
+            else:
+                skipped.append((p, "could not be read"))
+            continue
+        usable.append((p, res, name, ver))
+    return usable, skipped
+
+
+def _stamp(res) -> str:
+    """The scan's start as a sortable text (ISO, UTC)."""
+    from datetime import datetime, timezone
+    t = res.started
+    if isinstance(t, datetime):
+        return (t if t.tzinfo else t.replace(tzinfo=timezone.utc)).astimezone(timezone.utc).isoformat()
+    return str(t)
+
+
+def _started(res) -> str:
+    from datetime import datetime, timezone
+    t = res.started
+    if isinstance(t, datetime):
+        t = (t if t.tzinfo else t.replace(tzinfo=timezone.utc)).astimezone(timezone.utc)
+        return t.strftime("%Y-%m-%d %H:%M UTC")
+    return str(t)
+
+
+def _scan_line(item) -> str:
+    from .combine import _accounts_of
+    from .runner import scan_status
+    p, res, name, _ = item
+    accounts = _accounts_of(res)
+    ids = ", ".join(accounts) if len(accounts) <= 3 else f"{', '.join(accounts[:3])} +{len(accounts) - 3}"
+    who = name or (accounts[0] if len(accounts) == 1 else f"{len(accounts)} accounts")
+    return f"{who}  [{ids}]  {res.partition}  {_started(res)}  {scan_status(res)}  {p.name}"
+
+
+def _newest_per_account(usable: list) -> list[int]:
+    """Positions (0-based) of the newest scan of each account; a scan whose account is already taken
+    by a newer one is left out."""
+    from .combine import _accounts_of
+    taken: set[str] = set()
+    picks = []
+    for i in sorted(range(len(usable)), key=lambda i: _stamp(usable[i][1]), reverse=True):
+        accounts = set(_accounts_of(usable[i][1]))
+        if accounts & taken:
+            continue
+        taken |= accounts
+        picks.append(i)
+    return sorted(picks)
+
+
+def _combine_menu(last: dict) -> int | None:
+    """Combine scans: pick the accounts' scans in a folder, write one report, then offer a drill-down across
+    all of them. None = back to the main menu (nothing written)."""
+    from . import combine as cb
+    from .cli import build_parser, default_output
+    out = Path(last.get("output") or os.environ.get("CLOUDSITREP_OUTPUT") or default_output()).expanduser()
+    _title("Combine scans", "One report from several accounts' scans (their report zips, or their Scan Data "
+           "files). Needs no AWS access.", "every account's monthly scan, for one picture.")
+    s: dict = {"folder": out}
+
+    def folder(s):
+        while True:
+            raw = _ask("Folder with the scans (Enter = use this one)", str(s["folder"]))
+            path = Path(raw).expanduser()
+            if path.is_dir():
+                break
+            print(f"  {raw} is not a folder.")
+        s["folder"] = path
+        print(f"\nReading the scans in {path} ...", flush=True)
+        s["usable"], s["skipped"] = _read_scans(path)
+        if len(s["usable"]) < 2:
+            found = len(s["usable"])
+            print(f"\n  Found {_plural(found, 'scan')} that can be combined in {path}; at least two are "
+                  "needed.")
+            for p, why in s["skipped"]:
+                _say(f"{p.name}: {why}", indent=4)
+            _say("Scan each account (choice 1 or 2, with that account's credentials), then put the report "
+                 "zips in this folder - or type another folder next time.", indent=2)
+            raise _NoScans
+
+    def pick(s):
+        usable = s["usable"]
+        for p, why in s["skipped"]:
+            _say(f"Not usable: {p.name} - {why}", indent=2)
+        options = [(str(i), _scan_line(it)) for i, it in enumerate(usable)]
+        dflt = _newest_per_account(usable)
+        default = ",".join(str(i + 1) for i in dflt)
+        print(f"\n  Several scans of one account are common: the default is the newest scan of each account "
+              f"({len(dflt)} of {len(usable)}).")
+        while True:
+            keys = _pick_many("Which scans do you want to combine?", options, default,
+                              what="One scan per account; all of them in one partition.",
+                              example="1,3 for the first and third.")
+            chosen = [usable[int(k)] for k in keys]
+            try:
+                cb.check_combinable(chosen, warn=False)
+            except cb.CombineError as exc:
+                _say(f"Can't combine those: {exc}", indent=2)
+                default = ",".join(str(int(k) + 1) for k in keys)
+                continue
+            s["chosen"] = chosen
+            return
+
+    def marking(s):
+        pairs = {(r.marking, r.designation) for _, r, _, _ in s["chosen"]}
+        marks = sorted({m for m, _ in pairs})
+        s["marking"] = None
+        if len(pairs) == 1:
+            m = marks[0]
+            print(f"\nMarking: {m or '(none)'} (the same on every scan)")
+            return False
+        if len(marks) == 1:
+            s["marking"] = marks[0] or "none"
+            print(f"\nMarking: {marks[0] or '(none)'} (the scans differ only in the CUI designation line)")
+            return False
+        _title("Marking", "These scans have different handling markings. Which one goes on the combined report?",
+               "the one your organization requires.")
+        for i, m in enumerate(marks, 1):
+            _option(str(i), "", m or "(none)")
+        while True:
+            raw = _ask(f"Choose 1-{len(marks)}", "1")
+            if raw.isdigit() and 1 <= int(raw) <= len(marks):
+                s["marking"] = marks[int(raw) - 1] or "none"
+                return
+            print(f"  Choose 1 to {len(marks)}.")
+
+    def name(s):
+        _title("Name for the combined report", "Shown in the report and used in its file name.", "All accounts")
+        s["name"] = _ask("Name", last.get("combine_name") or "All accounts")
+
+    def confirm(s):
+        chosen = s["chosen"]
+        args = ["run.cmd" if os.name == "nt" else "./run.sh", "combine"] + [str(p) for p, _, _, _ in chosen]
+        args += ["-n", s["name"]]
+        if s["marking"]:
+            args += ["--marking", s["marking"]]
+        s["argv"] = args[2:]
+        if out != Path(default_output()).expanduser():
+            args += ["-o", str(out)]
+        _title("Ready to combine")
+        for item in chosen:
+            _say(_scan_line(item), prefix="  ", hang=4)
+        print(f"  Name:    {s['name']}")
+        print(f"  Folder:  {out}")
+        print("  Same combine from the command line:\n    " + " ".join(shlex.quote(a) for a in args), flush=True)
+        if not _yes("Combine now?", True):
+            print("Cancelled - nothing was written.")
+            raise _Done(1)
+
+    def run(s):
+        save = dict(last)
+        save["combine_name"] = s["name"]
+        save_settings(save)
+        args = build_parser().parse_args(["combine", *s["argv"], "-o", str(out)])
+        print()
+        code = cb.cmd_combine(args)
+        if code not in (0, 3):                      # 0 Complete, 3 Partial: a report was written
+            raise _Done(code)
+        print("\n  The zip above has the combined report.")
+        try:
+            drill = _yes("Drill down into the combined data now? (for example a master EC2 instance list "
+                         "across every account)", True)
+        except _Back:                               # the report is written: going back can't undo it
+            drill = False
+        if drill:
+            raise _Done(_export_menu(last))
+        raise _Done(code)
+
+    try:
+        if _run_steps([folder, pick, marking, name, confirm, run], s) is False:
+            return None
+    except _NoScans:
+        return None
     except _Done as done:
         return done.code
     return 0

@@ -234,3 +234,18 @@ def test_categories_match_what_belongs_on_a_poam():
     for c in ("RDS automated backups off", "Certificate expired or expiring soon", "VPC without flow logs",
               "Operating system past or near end of support"):
         assert cat[c] not in ("Cost", "Housekeeping")
+
+
+def test_ec2_asset_type_is_one_name_for_every_source():
+    """Inspector, Config and Security Hub name EC2 instances differently; the POA&M uses one name, so
+    export --where "Asset Type=EC2 Instance" gives the whole EC2 POA&M."""
+    res = _res()
+    found = [_f("SSM agent offline", "High", "i-1", "EC2 Instance", cat="Patching"),
+             _f("Inspector critical CVE", "High", "i-2", "AWS_EC2_INSTANCE"),
+             _f("Config rule noncompliant", "Medium", "i-3", "AWS::EC2::Instance"),
+             _f("Security Hub failed control", "Medium", "i-4", "AwsEc2Instance"),
+             _f("VPC without flow logs")]
+    rows = poam_rows(res, _enriched(res, found))
+    types = {r["Asset ID"]: r["Asset Type"] for r in rows}
+    assert types == {"i-1": "EC2 Instance", "i-2": "EC2 Instance", "i-3": "EC2 Instance",
+                     "i-4": "EC2 Instance", "vpc-1": "VPC"}

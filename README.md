@@ -67,6 +67,7 @@ cloudsitrep scan --boundary regions.txt --fips      # regions (and account) from
 cloudsitrep scan --org                        # every account in the Organization (via CloudSitrepReadOnly)
 cloudsitrep scan --accounts 111122223333,444455556666 --role-name OpsReadOnly
 cloudsitrep export -s ec2_instances --where State=stopped   # just those rows, as a small xlsx
+cloudsitrep combine a.zip b.zip                    # one report from separate single-account scans (no AWS access)
 cloudsitrep list                              # show groups and collectors
 sitrep scan                                   # short alias for cloudsitrep
 cloudsitrep policy > cloudsitrep-readonly.json   # least-privilege IAM policy for the scan role
@@ -398,6 +399,8 @@ Each run saves a small snapshot per account set in `<output>/.cloudsitrep-histor
 2. Give the identity that runs CloudSitrep `policies/cloudsitrep-hub.json` (the read-only policy plus `sts:AssumeRole` on that role name and `organizations:ListAccounts`).
 
 An account whose role can't be assumed is listed in Scan Errors and the rest are still scanned. Regions are resolved per account, and a `--boundary` file with account IDs refuses any account not listed.
+
+**No member role?** Scan each account on its own, then run `./run.sh combine a.zip b.zip ...` (Windows: `run.cmd combine ...`) on any machine with CloudSitrep. It builds one combined report from the scans' saved data and needs no AWS access. See [docs/HOW-TO.md](docs/HOW-TO.md#several-accounts-without-the-member-role-combine).
 
 ## Report markings
 

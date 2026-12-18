@@ -180,6 +180,26 @@ If you use a different role name, create the member role template and the hub po
 
 An account whose role can't be assumed is listed in Scan Errors and the rest are still scanned.
 
+### Several accounts without the member role: combine
+
+If you can't create the member role, scan each account on its own and combine the results. This needs no AWS access.
+
+1. Scan each account as usual (`./run.sh -n ProdA`, then again with the credentials of the next account). Each scan zip holds its raw data in a `Data` folder.
+2. Download each zip and put them all on any machine with CloudSitrep.
+3. Combine them:
+
+   ```bash
+   ./run.sh combine a.zip b.zip c.zip -n "All accounts"      # Windows: run.cmd combine a.zip b.zip ...
+   ```
+
+   The result is one report in the same form as an `--accounts` run, written to the output folder.
+
+The menu's **8. Combine scans** does the same and finds the zips for you (it lists the scans in your output folder, picks the newest of each account, and asks only what it needs), then offers a drill-down across every account, for example a master EC2 instance list.
+
+For a master list of one kind of resource across all accounts, run the export after combining: `./run.sh export -s ec2_instances -o <same folder>`. Every row has its `Account` column.
+
+`combine` takes report `.zip` files or the `... - Scan Data.json.gz` files inside them, and can combine its own output again. It refuses: fewer than two scans, scans of different partitions (aws and aws-us-gov), the same account in two scans, and scans with different markings unless you pass `--marking`. It warns when the scans came from different CloudSitrep versions. Zips made by versions before 0.30.0, or with `CLOUDSITREP_SCANDATA=off`, have no scan data: scan that account again.
+
 ### GovCloud
 
 Do the same steps inside the GovCloud partition: policies, member roles and the hub are all per partition, and a commercial hub can't assume roles in GovCloud. CloudSitrep detects GovCloud on its own and uses FIPS endpoints there by default (`--fips` turns them on in commercial too). GovCloud spend data lives in the linked commercial account, so the Cost sheet shows right-sizing only. Run `./run.sh -s cost` in the commercial account for spend.
@@ -221,6 +241,7 @@ Keep using the same output folder from month to month. It holds the history that
 | 5. Network check | Scans nothing; tests that every AWS endpoint can be reached | Hosts with no internet |
 | 6. Export / drill-down | One sheet on its own, filtered | See [section 8](#8-export-just-what-you-need) |
 | 7. Check for updates | Compares this copy with the latest GitHub release and updates it if you say yes | Once a month, before the monthly report. See [Update](#update) |
+| 8. Combine scans | One report from several accounts' scans (their report zips), then a drill-down across all of them | Accounts you scan one by one. See [combine](#several-accounts-without-the-member-role-combine) |
 | q. Quit | | |
 
 Type `b` at any question to go back one step (at the first question it returns to the main menu). Ctrl+C cancels.
@@ -359,6 +380,7 @@ Choose **6. Export / drill-down**, then:
 ./run.sh export -s ec2_instances --where State=stopped           # stopped EC2 instances
 ./run.sh export -s ec2_instances,rds_instances --state stopped   # stopped rows on every sheet with a run state
 ./run.sh export -s operations_checks --where Severity=High
+./run.sh export -s poam --where "Asset Type=EC2 Instance"           # the POA&M for EC2 instances only
 ./run.sh export -s ec2_instances --where "Region~us-east" --where State!=terminated
 ./run.sh export -s ec2_instances --columns InstanceId,State,Region -f csv
 ./run.sh export -s ec2_instances --scan -r us-east-1             # scan just this now, instead of saved data
@@ -452,6 +474,7 @@ Commands (`./run.sh <command>`, or `run.cmd` on Windows):
 | `list` | Show the groups and resource types |
 | `policy` | Print the least-privilege IAM policy (`--hub`, `--member-role-template`, `--role-name`) |
 | `verify` | Check the bundle's integrity and print its digest |
+| `combine` | One report from several single-account scans (their zips), with no AWS access |
 | `diagnostics` | What went wrong in the last scan: error codes and API names only, no account data. Safe to send when reporting a problem (read it first) |
 
 Common scan options:

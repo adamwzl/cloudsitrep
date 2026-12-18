@@ -26,6 +26,13 @@ OWNER_TAGS = ("Owner", "owner")
 # (tidy-up, health and capacity: no control is deficient) stay on Operations Checks only.
 EXCLUDED_CATEGORIES = ("Cost", "Housekeeping")
 _SEV = {"High": 0, "Medium": 1, "Low": 2}
+# The same kind of asset under the names different sources give it (Inspector, Config, Security Hub), so one
+# filter (export --where "Asset Type=EC2 Instance") finds every row for it.
+EC2_TYPES = ("EC2 Instance", "AWS_EC2_INSTANCE", "AWS::EC2::Instance", "AwsEc2Instance")
+
+
+def asset_type(rtype) -> str:
+    return "EC2 Instance" if rtype in EC2_TYPES else rtype
 
 
 def detected_by(category: str, check: str) -> str:
@@ -81,12 +88,12 @@ def poam_rows(res: ScanResult, findings) -> list[dict]:
         except ValueError:
             days_open = ""
         ref = reference_for(f.check)
-        poc = owners.get((str(f.account), str(f.resource)), "") if f.resource_type in ("EC2 Instance", "AWS_EC2_INSTANCE") \
+        poc = owners.get((str(f.account), str(f.resource)), "") if f.resource_type in EC2_TYPES \
             or str(f.resource).startswith("i-") else ""
         rows.append({
             "POAM ID": f.finding_id, "Weakness": f.check, "Weakness Description": f.detail,
             "Category": f.category, "Detected By": detected_by(f.category, f.check),
-            "Asset Type": f.resource_type, "Asset ID": f.resource, "Asset Name": f.name, "Account": f.account,
+            "Asset Type": asset_type(f.resource_type), "Asset ID": f.resource, "Asset Name": f.name, "Account": f.account,
             "Region": f.region, "Risk Rating": f.severity, "Original Detection Date (first scan)": f.first_seen,
             "Scheduled Completion Date": f.due, "Due Basis": f.due_basis, "Days Open": days_open,
             "Status": "Overdue" if f.overdue else "Open", "Status Date": stamp, "Remediation Plan": f.action,

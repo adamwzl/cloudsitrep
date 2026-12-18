@@ -149,7 +149,8 @@ def apply_history(res: ScanResult, folder: Path) -> None:
     for r in res.rows.get("patch_details", []):
         if r.get("State") in ("Missing", "Failed"):
             k = patch_key(r)
-            first = seen.get(k) or today.isoformat()
+            # a row from a saved scan (combine) already carries the date its own history found
+            first = seen.get(k) or r.get("FirstSeenMissing") or today.isoformat()
             first_seen[k] = first
             region_of[k] = r.get("Region", "")
             r["FirstSeenMissing"] = first

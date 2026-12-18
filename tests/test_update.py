@@ -584,10 +584,10 @@ def test_menu_option_7_update_ends_the_menu(monkeypatch, capsys, menu_env, home)
     assert up.package_version(root / "cloudsitrep" / "__init__.py") == NEW
 
 
-def test_menu_rejects_8(monkeypatch, capsys, menu_env):
-    answers = iter(["8", "q"])
+def test_menu_rejects_9(monkeypatch, capsys, menu_env):
+    answers = iter(["9", "q"])
     monkeypatch.setattr("builtins.input", lambda p="": next(answers))
-    assert main(["menu"]) == 0 and "Choose 1-7 or q." in capsys.readouterr().out
+    assert main(["menu"]) == 0 and "Choose 1-8 or q." in capsys.readouterr().out
 
 
 # ---- make_bundle ---------------------------------------------------------------------------------

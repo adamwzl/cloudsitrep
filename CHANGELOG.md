@@ -6,6 +6,14 @@ Builds delivered between 0.1.0 and 0.2.0 still reported version 0.1.0; they are 
 
 ## [Unreleased]
 
+### Added
+
+- **`combine` command.** `./run.sh combine a.zip b.zip ...` builds one report from separate single-account scans, with no AWS access, for people who can't create the member role. Every scan now saves its raw data as `<report name> - Scan Data.json.gz`, in a new `Data` folder of the zip (`CLOUDSITREP_SCANDATA=off` turns it off). The combined report has the same form as an `--accounts` run, the combined data is saved for `export` (so `export -s ec2_instances` lists every account), and a combined zip can be combined again. It refuses scans of different partitions, the same account twice, and different markings unless `--marking` is given. Zips from earlier versions have no scan data and need a new scan. The menu has the same as choice 8, **Combine scans**: it lists the scans in the output folder (newest of each account preselected), combines the ones you pick, and then offers a drill-down across every account.
+
+### Changed
+
+- **One Asset Type for EC2 instances on the POA&M.** Findings from Inspector, Config and Security Hub named EC2 instances differently (`AWS_EC2_INSTANCE`, `AWS::EC2::Instance`, `AwsEc2Instance`); the POA&M now calls them all `EC2 Instance`, so `./run.sh export -s poam --where "Asset Type=EC2 Instance"` (or the menu's Export / drill-down) gives the whole POA&M for EC2 instances.
+
 ## [0.29.0] - 2026-12-18
 
 ### Added

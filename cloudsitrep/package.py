@@ -3,6 +3,7 @@
     <name> - AWS Situation Report - <D Mon YYYY>.zip   (the day the scan started, UTC)
       Report/              the report workbook, CSV folder, JSON
       Scan Errors/         only when something could not be read
+      Data/                the scan's raw data, for `combine` (CLOUDSITREP_SCANDATA=off leaves it out)
 """
 from __future__ import annotations
 
@@ -10,12 +11,14 @@ import os
 import zipfile
 from pathlib import Path
 
-FOLDERS = ("Report", "Scan Errors")
+FOLDERS = ("Report", "Scan Errors", "Data")
 
 
 def folder_for(name: str) -> str:
     if " - Scan Errors" in name:
         return "Scan Errors"
+    if " - Scan Data" in name:
+        return "Data"
     return "Report"
 
 

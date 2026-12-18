@@ -118,6 +118,7 @@ def usage() -> None:
   {0} preflight [-r ..]    can this machine reach every AWS endpoint? (no internet / VPC endpoints)
   {0} export -s ec2_instances --where State=stopped   just those rows, as a small xlsx
   {0} export --list        sheets you can export, and the saved scans they come from
+  {0} combine a.zip b.zip  one report from separate single-account scans (no AWS access needed)
   {0} -r us-east-1 -s patching,ec2_instances     any `scan` options
   {0} update [--check]     check GitHub for a newer release and update this copy (asks first);
                            --check only reports. The only command that uses the internet.
@@ -156,7 +157,7 @@ def main(argv) -> int:
     out = output_root()
     os.makedirs(out, exist_ok=True)
     audit = os.path.join(out, "audit.log")
-    if cmd in ("export", "diagnostics"):
+    if cmd in ("export", "diagnostics", "combine"):
         rest = list(argv[1:])
         if not any(a in ("-o", "--output") or a.startswith("--output=") for a in rest):
             rest = ["-o", out] + rest

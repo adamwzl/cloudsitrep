@@ -216,7 +216,7 @@ def _default(o):
 
 
 def save_snapshot(res, output: Path, views: dict[str, list[dict]], account_name: str = "",
-                  regions_asked: list[str] | None = None) -> Path | None:
+                  regions_asked: list[str] | None = None, stamp: datetime | None = None) -> Path | None:
     """Save this scan's sheets for later exports. Owner-only, newest N kept. Never fails a scan."""
     keep = snapshots_enabled()
     if not keep:
@@ -224,7 +224,8 @@ def save_snapshot(res, output: Path, views: dict[str, list[dict]], account_name:
     from .runner import scan_status
     folder = Path(output) / SNAPSHOT_DIR
     accounts = res.accounts or [res.account]
-    stamp = res.started.astimezone(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    # `stamp` (combine) is when the data was saved, so the combined run sorts newest and `export` picks it
+    stamp = (stamp or res.started).astimezone(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     path = folder / f"{stamp}-{accounts[0]}{'-plus' if len(accounts) > 1 else ''}.json.gz"
     from . import version_label
     doc = {"version": 1, "tool_version": version_label(), "account": res.account, "accounts": accounts, "partition": res.partition,

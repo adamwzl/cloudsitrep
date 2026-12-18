@@ -170,6 +170,28 @@ def build_parser() -> argparse.ArgumentParser:
                     help="output root the scan wrote to (its saved scan data is read)")
     dg.add_argument("--from", dest="source", default=None, metavar="FILE",
                     help="a saved scan data file (default: the newest)")
+    cb = sub.add_parser("combine", help="one report from several single-account scans (their report zips), "
+                                        "with no AWS access")
+    cb.add_argument("inputs", nargs="+", type=Path, metavar="INPUT",
+                    help="a report .zip (it holds the scan data) or a '... - Scan Data.json.gz' file, one per account")
+    cb.add_argument("-o", "--output", type=Path, default=default_output(),
+                    help=f"output directory (default {default_output()}; CLOUDSITREP_OUTPUT_ROOT changes it)")
+    cb.add_argument("-n", "--account-name", default="", help="friendly name for the combined report")
+    cb.add_argument("-f", "--format", type=_csv_list, default=["xlsx", "html"],
+                    help=f"comma-separated output formats: {', '.join(FORMATS)} (default xlsx,html)")
+    cb.add_argument("--marking", default=None,
+                    help="handling banner for the combined report; required when the scans have different markings")
+    cb.add_argument("--organization", default=os.environ.get("CLOUDSITREP_ORGANIZATION", ""),
+                    help="company or organization name, as for scan")
+    cb.add_argument("--cui-designation", default=os.environ.get("CLOUDSITREP_CUI_DESIGNATION", ""),
+                    help="CUI designation indicator printed under the banner")
+    cb.add_argument("--history", type=Path, default=None,
+                    help="folder for sitrep history. Default: <output>/.cloudsitrep-history")
+    cb.add_argument("--no-history", dest="use_history", action="store_false", default=True,
+                    help="don't read or write history")
+    cb.add_argument("--no-zip", dest="zip", action="store_false", default=True,
+                    help="leave the reports as separate files instead of one zip")
+    cb.add_argument("-q", "--quiet", action="store_true", help="no progress output")
     sub.add_parser("menu", help="interactive menu (same as no arguments)")
     return p
 
@@ -486,6 +508,44 @@ def _do_scan(profile, regions, services, formats, output, account_name="", worke
             print(f"WARNING: scan {status.upper()} - some data could not be read "
                   f"({len(result.errors)} error(s)); exported rows may be incomplete.", file=sys.stderr)
         return EXIT_CODES[status]
+    return finish_scan(result, output, formats, account_name, zip_output=zip_output, audit_log=audit_log,
+                       aws=aws, contexts=contexts, checkpoints=checkpoints, quiet=quiet)
+
+
+def _write_scan_data(data: bytes | None, directory: Path, result, account_name: str, quiet: bool) -> Path | None:
+    """Write the scan data file next to the reports. Never fails the scan."""
+    if data is None:
+        return None
+    try:
+        from . import scandata
+        from .summarysheets import base_name
+        base = base_name(result, account_name)
+        path = Path(directory) / f"{base}{scandata.SUFFIX}"
+        n = 2
+        while path.exists():
+            path = Path(directory) / f"{base} ({n}){scandata.SUFFIX}"
+            n += 1
+        return scandata.write(data, path)
+    except Exception as exc:  # noqa: BLE001 - the reports matter more than this file
+        if not quiet:
+            print(f"  note: could not save the scan data for combining: {exc}", file=sys.stderr)
+        return None
+
+
+def finish_scan(result, output, formats, account_name="", *, zip_output=True, audit_log=None, aws=None,
+                contexts=(), checkpoints=(), quiet=False, stamp=None) -> int:
+    """Everything after the scan (or after the inputs of `combine` are merged): write the reports and the
+    scan data into one zip (or plain files), save the export data, report the status. Returns the exit code."""
+    from . import scandata
+    output = Path(output)
+    data = None
+    if scandata.enabled():
+        # Serialize first: writing the reports adds to the rows and extras.
+        try:
+            data = scandata.serialize(result, account_name)
+        except Exception as exc:  # noqa: BLE001 - never fail the scan for this
+            if not quiet:
+                print(f"  note: could not save the scan data for combining: {exc}", file=sys.stderr)
     if zip_output:
         # Write into a private staging folder, then package everything into one zip in `output`.
         import shutil
@@ -496,6 +556,9 @@ def _do_scan(profile, regions, services, formats, output, account_name="", worke
         stage = Path(tempfile.mkdtemp(prefix=".cloudsitrep-", dir=output))
         try:
             paths = write_all(result, stage, formats, account_name)
+            dpath = _write_scan_data(data, stage, result, account_name, quiet)
+            if dpath:
+                paths.append(dpath)
             zpath = package(paths, output, zip_base_name(result, account_name))
             if audit_log:
                 from .audit import append_audit_record
@@ -509,12 +572,15 @@ def _do_scan(profile, regions, services, formats, output, account_name="", worke
             Path(result_file).write_text(str(zpath), encoding="utf-8")
     else:
         paths = [Path(os.path.realpath(p)) for p in write_all(result, output, formats, account_name)]
+        dpath = _write_scan_data(data, output, result, account_name, quiet)
+        if dpath:
+            paths.append(Path(os.path.realpath(dpath)))
         if audit_log:
             from .audit import append_audit_record
             append_audit_record(Path(audit_log), aws, result, paths, account_name, contexts)
         for p in paths:
             print(p)
-    save_export_data(result, output, account_name, quiet)
+    save_export_data(result, output, account_name, quiet, stamp=stamp)
     for cp in checkpoints:            # the reports are written: nothing left to resume
         cp.clear()
     from .runner import scan_status
@@ -528,7 +594,7 @@ def _do_scan(profile, regions, services, formats, output, account_name="", worke
 
 
 
-def save_export_data(result, output, account_name="", quiet=False) -> None:
+def save_export_data(result, output, account_name="", quiet=False, stamp=None) -> None:
     """Keep this scan's sheets (owner-only) so `cloudsitrep export` and the menu's Export choice can
     pull any of them later without scanning again. CLOUDSITREP_SNAPSHOTS=off turns it off."""
     from .export import build_views, save_snapshot, snapshots_enabled
@@ -537,7 +603,7 @@ def save_export_data(result, output, account_name="", quiet=False) -> None:
     try:
         log = None if quiet else (lambda m: print(m, file=sys.stderr))
         views = build_views(result, result.extras.get("ops"), log=log)
-        save_snapshot(result, Path(output), views, account_name)
+        save_snapshot(result, Path(output), views, account_name, stamp=stamp)
     except Exception as exc:  # noqa: BLE001 - the report is already written; never fail the scan here
         if not quiet:
             print(f"  note: could not save the data for exports: {exc}", file=sys.stderr)
@@ -613,6 +679,9 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_update(args.check)
     if args.command == "export":
         return cmd_export(args)
+    if args.command == "combine":
+        from .combine import cmd_combine
+        return cmd_combine(args)
     if args.command == "diagnostics":
         from .diagnostics import cmd_diagnostics
         return cmd_diagnostics(args.output, args.source)
