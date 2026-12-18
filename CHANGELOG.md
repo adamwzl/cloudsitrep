@@ -10,8 +10,11 @@ Builds delivered between 0.1.0 and 0.2.0 still reported version 0.1.0; they are 
 
 - **`diagnostics` command.** `./run.sh diagnostics` prints what went wrong in the last scan, from its saved scan data and without calling AWS: one line per failed call with its collector, API, AWS error code and regions, plus the tool version, Python version, partition and scan status. It prints no account IDs, ARNs, resource names or IDs, IP addresses, counts or AWS error messages, so it can be sent when reporting a problem in an account whose report can't be shared. Saved scan data now records the version that made it.
 - **GovCloud check.** `tools/govcloud-check.sh`, run from a git checkout, builds CloudSitrep, scans into its own folder and writes one shareable result: pass/fail for partition, scan status, permissions, Fix Script ARNs and Regions, and the update check, the checks to make in the report by hand, and the diagnostics. `--reuse` re-checks the last scan without scanning again. See [docs/GOVCLOUD-CHECK.md](docs/GOVCLOUD-CHECK.md).
+- **Reporting a problem.** A README section and a GitHub issue template ask for `./run.sh diagnostics` output instead of a report.
 
 ### Fixed
+
+- **A build from git says so.** A bundle built by `tools/from-git.sh` between releases reported the last release's version, so its report could pass for that release. It now shows the commit, such as `0.28.0+git.dcfe44b`, on the Briefing, Summary, HTML report, `--version`, menu, diagnostics, saved scan data and audit log. Release bundles are unchanged.
 
 Found by the first scan of a real GovCloud account:
 

@@ -15,7 +15,7 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import __version__
+from . import version_label
 
 
 def _sha256(path: Path) -> str:
@@ -61,7 +61,7 @@ def append_audit_record(log: Path, aws, result, outputs: list[Path], account_nam
         "time_utc": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "scan_started_utc": result.started.isoformat(timespec="seconds"),
         "scan_finished_utc": result.finished.isoformat(timespec="seconds") if result.finished else None,
-        "tool": {"name": "cloudsitrep", "version": __version__, "build_manifest_sha256": build_manifest_digest()},
+        "tool": {"name": "cloudsitrep", "version": version_label(), "build_manifest_sha256": build_manifest_digest()},
         "operator": {"caller_arn": aws.arn, "os_user": os.environ.get("USER", ""),
                      "aws_execution_env": os.environ.get("AWS_EXECUTION_ENV", "")},
         "target": {"account": aws.account, "accounts": getattr(result, "accounts", []) or [aws.account],

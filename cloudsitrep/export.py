@@ -226,8 +226,8 @@ def save_snapshot(res, output: Path, views: dict[str, list[dict]], account_name:
     accounts = res.accounts or [res.account]
     stamp = res.started.astimezone(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     path = folder / f"{stamp}-{accounts[0]}{'-plus' if len(accounts) > 1 else ''}.json.gz"
-    from . import __version__
-    doc = {"version": 1, "tool_version": __version__, "account": res.account, "accounts": accounts, "partition": res.partition,
+    from . import version_label
+    doc = {"version": 1, "tool_version": version_label(), "account": res.account, "accounts": accounts, "partition": res.partition,
            "arn": res.arn, "regions": res.regions, "started": res.started, "finished": res.finished,
            "marking": res.marking, "designation": res.designation, "status": scan_status(res),
            "account_name": account_name, "errors": res.errors,

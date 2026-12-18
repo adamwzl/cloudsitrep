@@ -15,7 +15,7 @@ import sys
 from collections import Counter
 from pathlib import Path
 
-from . import __version__
+from . import version_label
 
 # "svc:Action" (or "svc:Action <id>") at the start of a detail-call message (session.try_call)
 _LABEL = re.compile(r"^([a-z0-9-]+:[A-Za-z0-9]+)\b")
@@ -80,7 +80,7 @@ def report(doc: dict) -> str:
     partition = _safe(doc.get("partition"), re.compile(r"^aws(?:-[a-z-]+)?$"))
     lines = [
         "AWS Situation Report - diagnostics (no account data: check before you share it)",
-        f"Tool version now:    {__version__}",
+        f"Tool version now:    {version_label()}",
         f"Scan made by:        {_safe(doc.get('tool_version'), re.compile(r'^[0-9A-Za-z.+-]{1,40}$'), 'unknown (before 0.29)')}",
         f"Python / platform:   {platform.python_version()} / {platform.system()}",
         f"Partition:           {partition}",

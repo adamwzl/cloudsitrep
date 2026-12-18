@@ -95,8 +95,8 @@ def resumed_text(res: ScanResult) -> str:
 
 
 def _version() -> str:
-    from . import __version__
-    return __version__
+    from . import version_label
+    return version_label()
 
 
 def _provenance(wb, res: ScanResult) -> None:

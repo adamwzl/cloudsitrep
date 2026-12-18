@@ -10,7 +10,7 @@ from __future__ import annotations
 import math
 from datetime import timezone
 
-from . import __version__
+from . import version_label
 from .costsheets import money
 from .runner import ScanResult
 from .statusrules import STATUS_STYLE, VERDICT_COLOUR, figure_status, overall_status
@@ -256,7 +256,7 @@ def write_briefing(sh, res: ScanResult, ops, account_name, Font, head_font, head
     merged(f"Account: {account_text(res, account_name)}  |  Regions: {regions_text(res)}  |  "
            f"{partition_words(res.partition)}, FIPS endpoints {'on' if res.fips else 'off'}", grey)
     merged(f"Marking: {res.marking or 'none'}  |  Generated "
-           f"{res.started.astimezone(timezone.utc).strftime('%d %b %Y %H:%M')} UTC  |  Scan status: {now['status']}  |  Version {__version__}", grey)
+           f"{res.started.astimezone(timezone.utc).strftime('%d %b %Y %H:%M')} UTC  |  Scan status: {now['status']}  |  Version {version_label()}", grey)
     sh.append(())
 
     # Verdict

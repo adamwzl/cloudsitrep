@@ -493,7 +493,8 @@ def network_html(res: ScanResult, account_name: str = "") -> tuple[str, int]:
 
 def write_html(res: ScanResult, path: Path, account_name: str, ops, xlsx: Path | None = None,
                sheets: list | None = None) -> Path:
-    from . import __version__
+    from . import version_label
+    __version__ = version_label()
     from .kev import as_of as kev_as_of
     from .marking import handling_note
     from .output import SECTION_NOTES, SECTIONS, report_title, resumed_text

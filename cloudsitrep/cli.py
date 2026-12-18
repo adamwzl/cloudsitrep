@@ -17,7 +17,7 @@ from pathlib import Path
 
 from botocore.exceptions import BotoCoreError, ClientError, NoCredentialsError, ProfileNotFound
 
-from . import __version__
+from . import version_label
 from .output import FORMATS, write_all
 from .registry import COLLECTORS, GROUPS, load_all, select
 from .runner import run_scan
@@ -41,7 +41,7 @@ def _csv_list(value: str) -> list[str]:
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="cloudsitrep",
                                 description="Read-only AWS operations inventory and Patch Manager status (Commercial & GovCloud).")
-    p.add_argument("--version", action="version", version=f"cloudsitrep {__version__}")
+    p.add_argument("--version", action="version", version=f"cloudsitrep {version_label()}")
     sub = p.add_subparsers(dest="command")
 
     s = sub.add_parser("scan", help="run an inventory scan")

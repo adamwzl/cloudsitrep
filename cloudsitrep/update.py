@@ -36,7 +36,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Optional
 
-from . import __version__
+from . import __version__, version_label
 
 REPO = "adamwzl/cloudsitrep"
 API_URL = f"https://api.github.com/repos/{REPO}/releases/latest"
@@ -579,7 +579,7 @@ def run_update(check_only: bool = False, confirm: Optional[Confirm] = None, say:
     """The whole feature. `confirm(question) -> bool` is asked before anything is changed; with no
     `confirm`, or with check_only, nothing is. Returns the exit code and whether to stop the menu."""
     inst = install or detect_install()
-    say(f"This copy: {__version__} ({inst.describe()})")
+    say(f"This copy: {version_label()} ({inst.describe()})")
     if inst.note:
         say(f"  ({inst.note})")
     latest, err = None, ""

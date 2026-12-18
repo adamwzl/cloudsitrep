@@ -415,8 +415,9 @@ The marking appears as a banner at the top of the Briefing, Summary, Operations 
 ## Commercial, GovCloud and other partitions
 
 - The same bundle, collectors and checks run everywhere. The partition comes from the caller ARN (`arn:aws:`, `arn:aws-us-gov:`, `arn:aws-iso:` ...), so GovCloud keys work even if your default region is a commercial one. Partitions without a built-in home region use the first region botocore knows for them.
-- FIPS endpoints are chosen by the AWS SDK's endpoint rules. There's no fallback to non-FIPS endpoints. The Summary sheet records which mode was used.
-- Services not offered in a region or partition (such as CloudFront in GovCloud) are skipped, not reported as errors.
+- FIPS endpoints are chosen by the AWS SDK's endpoint rules, except where those name a host that doesn't exist: Redshift in GovCloud uses its documented FIPS endpoint, `redshift-fips.<region>.api.aws`. There's no fallback to non-FIPS endpoints: EC2 Image Builder, which has no FIPS endpoint in GovCloud, is skipped with a note (run with `--no-fips` to include it). The Summary sheet records which mode was used.
+- Services not offered in a region or partition (such as CloudFront, Macie and Savings Plans in GovCloud, and Lambda function URLs) are skipped, not reported as errors.
+- To check a GovCloud account end to end and report problems without sharing the report, see [docs/GOVCLOUD-CHECK.md](docs/GOVCLOUD-CHECK.md).
 
 ## Permissions
 
@@ -482,6 +483,10 @@ def fsx_filesystems(ctx):
 It's picked up by the CLI, menu, outputs and IAM policy automatically. Use `ctx.try_call(...)` or `ctx.note(...)` for per-resource detail calls so failures are recorded rather than silently blank.
 
 **Scope.** A new collector has to pass one test: does the data produce a finding, or a decision someone has to act on? If it only adds one more list of resources that nobody will do anything with, leave it out. A smaller report that people read beats a complete one that they skim.
+
+## Reporting a problem
+
+Simulated AWS in the tests doesn't behave exactly like real accounts, so real scans find problems the tests can't. If a scan is *Partial* or something looks wrong, run `./run.sh diagnostics` and include its output in a [GitHub issue](https://github.com/adamwzl/cloudsitrep/issues/new). It lists each failed call's error code, API and Region, and leaves out account IDs, ARNs, resource names and AWS error messages, so it can be shared from accounts whose reports can't. Read it before you send it. Never attach a report.
 
 ## Tests
 

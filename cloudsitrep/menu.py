@@ -605,10 +605,10 @@ def _update_flow() -> int | None:
 
 def _menu(last: dict) -> int:
     load_all()
-    from . import __version__
+    from . import version_label
     have_last = bool(last.get("services"))
     while True:
-        print(f"\nCloudSitrep {__version__} - read-only AWS situation report (it never changes anything in AWS)")
+        print(f"\nCloudSitrep {version_label()} - read-only AWS situation report (it never changes anything in AWS)")
         print("\nWhat do you want to do?")
         _option("1", "Full report", "Everything: patching, end of support, security, inventory and cost.",
                 "the monthly report for an account.", 21)
