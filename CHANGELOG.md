@@ -6,6 +6,8 @@ Builds delivered between 0.1.0 and 0.2.0 still reported version 0.1.0; they are 
 
 ## [Unreleased]
 
+## [0.29.0] - 2026-12-18
+
 ### Added
 
 - **`diagnostics` command.** `./run.sh diagnostics` prints what went wrong in the last scan, from its saved scan data and without calling AWS: one line per failed call with its collector, API, AWS error code and regions, plus the tool version, Python version, partition and scan status. It prints no account IDs, ARNs, resource names or IDs, IP addresses, counts or AWS error messages, so it can be sent when reporting a problem in an account whose report can't be shared. Saved scan data now records the version that made it.
@@ -19,7 +21,7 @@ Builds delivered between 0.1.0 and 0.2.0 still reported version 0.1.0; they are 
 Found by the first scan of a real GovCloud account:
 
 - **`./run.sh diagnostics` ran a scan instead.** The launcher didn't know the new command and passed it to `scan`, which rejected it. It is routed now, with the output folder filled in as for `export`, and a test checks that the launcher routes every command.
-- **Redshift in GovCloud is read again.** In FIPS mode (the GovCloud default) the SDK named `redshift-fips.<region>.amazonaws.com`, which doesn't exist; Redshift's documented GovCloud FIPS endpoint, `redshift-fips.<region>.api.aws`, is used instead.
+- **Redshift is read in GovCloud.** In FIPS mode (the GovCloud default) the SDK named `redshift-fips.<region>.amazonaws.com`, which doesn't exist; Redshift's documented GovCloud FIPS endpoint, `redshift-fips.<region>.api.aws`, is used instead.
 - **No false *no network route* errors in GovCloud.** Macie and Savings Plans aren't offered in GovCloud, and EC2 Image Builder has no FIPS endpoint there. They were reported as errors saying the network had no route, which made the scan Partial. They are now *not available* notes; Image Builder is read with `--no-fips`.
 - **No Lambda function URL errors in GovCloud.** Function URLs aren't available in GovCloud, where `lambda:ListFunctionUrlConfigs` fails with access denied, so it showed as a missing permission. The call isn't made there.
 - **GovCloud check:** check J looks at the OS Summary sheet (End of Support lists only systems past or near their end date); the script builds into `~/cloudsitrep-bundle` when `~/cloudsitrep` is the git checkout.
