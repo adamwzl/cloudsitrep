@@ -22,6 +22,29 @@ HOME_REGION = {"aws": "us-east-1", "aws-us-gov": "us-gov-west-1", "aws-cn": "cn-
 # standard hostname (e.g. ec2.us-gov-west-1.amazonaws.com, iam.us-gov.amazonaws.com, which are
 # FIPS endpoints), and a separate "-fips" host where one exists (s3-fips, kms-fips, lambda-fips,
 # es-fips, securityhub-fips). There is never a fallback to a non-FIPS endpoint.
+#
+# Where the SDK's rules name a FIPS host that doesn't exist, the service's documented FIPS endpoint is
+# used instead (AWS General Reference, service endpoints): Redshift in GovCloud has only the dual-stack
+# redshift-fips.<region>.api.aws, not redshift-fips.<region>.amazonaws.com.
+FIPS_DUALSTACK = {("aws-us-gov", "redshift")}
+
+
+def fips_off_note(ctx, what: str) -> bool:
+    """True (and an info note) when FIPS is on in GovCloud for a service that has no FIPS endpoint there."""
+    fips = ctx.aws.fips if getattr(ctx, "fips", None) is None else ctx.fips
+    if ctx.partition == "aws-us-gov" and fips:
+        ctx.note("NoFipsEndpoint", f"{what} has no FIPS endpoint in AWS GovCloud (US), and FIPS mode never "
+                 "falls back to a non-FIPS one; skipped. Run with --no-fips to include it.", severity="info")
+        return True
+    return False
+
+
+def not_in_govcloud_note(ctx, what: str) -> bool:
+    """True (and an info note) in GovCloud for a service that isn't offered there."""
+    if ctx.partition == "aws-us-gov":
+        ctx.note("NotOffered", f"{what} is not offered in AWS GovCloud (US); skipped.", severity="info")
+        return True
+    return False
 
 
 # Networks with no internet (AWS reached only through VPC endpoints): before the first call to an
@@ -339,6 +362,8 @@ class AwsContext:
                     use_fips_endpoint=use_fips,
                     user_agent_extra="cloudsitrep",
                 )
+                if use_fips and (self.partition, service) in FIPS_DUALSTACK:
+                    cfg = cfg.merge(Config(use_dualstack_endpoint=True))
                 client = self.session.client(service, region_name=region, config=cfg)
                 self._track(client)
                 self._clients[key] = client

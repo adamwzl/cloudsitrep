@@ -144,6 +144,9 @@ def access_analyzer(ctx):
            actions=["macie2:GetMacieSession", "macie2:GetFindingStatistics", "macie2:ListClassificationJobs"])
 def macie(ctx):
     """One row per region: Macie status and its open findings by severity. Not enabled is a row."""
+    from ..session import not_in_govcloud_note
+    if not_in_govcloud_note(ctx, "Macie"):
+        return []
     mc = ctx.client("macie2")
     try:
         s = mc.get_macie_session()

@@ -150,13 +150,19 @@ def ebs_snapshots(ctx):
            actions=["lambda:ListFunctions", "lambda:ListFunctionUrlConfigs"])
 def lambda_functions(ctx):
     lam = ctx.client("lambda")
+    # Function URLs are not available in AWS GovCloud (US) (GovCloud User Guide, "AWS Lambda in AWS
+    # GovCloud (US)"): the call fails there with AccessDeniedException, so it isn't made.
+    urls_offered = ctx.partition != "aws-us-gov"
     rows = []
     for f in paginate(lam, "list_functions", "Functions"):
         vpc = f.get("VpcConfig") or {}
-        urls = ctx.try_call(f"lambda:ListFunctionUrlConfigs {f['FunctionName']}",
-                            lambda: list(paginate(lam, "list_function_url_configs", "FunctionUrlConfigs",
-                                                  FunctionName=f["FunctionName"])), default=None)
-        url_auth = "<not readable>" if urls is None else ", ".join(sorted({u.get("AuthType", "") for u in urls}))
+        if urls_offered:
+            urls = ctx.try_call(f"lambda:ListFunctionUrlConfigs {f['FunctionName']}",
+                                lambda: list(paginate(lam, "list_function_url_configs", "FunctionUrlConfigs",
+                                                      FunctionName=f["FunctionName"])), default=None)
+            url_auth = "<not readable>" if urls is None else ", ".join(sorted({u.get("AuthType", "") for u in urls}))
+        else:
+            url_auth = "Not offered in GovCloud"
         rows.append({
             "FunctionName": f["FunctionName"],
             "Runtime": f.get("Runtime", f.get("PackageType")),

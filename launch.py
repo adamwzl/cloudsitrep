@@ -156,11 +156,11 @@ def main(argv) -> int:
     out = output_root()
     os.makedirs(out, exist_ok=True)
     audit = os.path.join(out, "audit.log")
-    if cmd == "export":
+    if cmd in ("export", "diagnostics"):
         rest = list(argv[1:])
         if not any(a in ("-o", "--output") or a.startswith("--output=") for a in rest):
             rest = ["-o", out] + rest
-        return cli(["export"] + rest)
+        return cli([cmd] + rest)
     if cmd == "menu":
         os.environ["CLOUDSITREP_OUTPUT"] = out
         os.environ["CLOUDSITREP_AUDIT_LOG"] = audit

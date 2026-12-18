@@ -12,7 +12,7 @@ git -C ~/cloudsitrep-src pull                                           # later 
 ~/cloudsitrep-src/tools/govcloud-check.sh
 ```
 
-It takes about as long as a scan (10-30 minutes). It:
+It takes about as long as a scan (10-30 minutes). To rebuild from a newer checkout and re-check the last scan without scanning again, add `--reuse`. It:
 
 1. builds `~/cloudsitrep` from the checkout (or `~/cloudsitrep-bundle`, when `~/cloudsitrep` is the git checkout itself) (as [`tools/from-git.sh`](../tools/from-git.sh) does);
 2. scans every Region in scope into its own folder, `~/cloudsitrep-govcheck` (or the folder you pass as the first argument), so your usual output folder and its history are untouched;
@@ -28,7 +28,7 @@ It takes about as long as a scan (10-30 minutes). It:
   - D, no Fix Script command names a commercial ARN (`arn:aws:`);
   - E, every Region in the Fix Scripts is a GovCloud Region;
   - F, the update check reached GitHub.
-- **Checks G-K to make yourself** in the report: the Briefing header, the GovCloud cost estimate, patch compliance against Patch Manager, operating systems on End of Support, and the Network Diagram.
+- **Checks G-K to make yourself** in the report: the Briefing header, the GovCloud cost estimate, patch compliance against Patch Manager, operating systems on OS Summary, and the Network Diagram.
 - **The diagnostics:** the error code, API and Regions of every call that failed. See *Scan Errors* under [Troubleshooting](HOW-TO.md#11-troubleshooting).
 
 The result holds no account IDs, ARNs, resource names or IDs, IP addresses, counts or AWS error messages. Read it before you send it.

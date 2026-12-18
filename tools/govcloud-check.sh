@@ -3,6 +3,7 @@
 #
 #   git clone https://github.com/adamwzl/cloudsitrep ~/cloudsitrep-src     # or: git -C ~/cloudsitrep-src pull
 #   ~/cloudsitrep-src/tools/govcloud-check.sh
+#   ~/cloudsitrep-src/tools/govcloud-check.sh --reuse    # rebuild and re-check the last scan, no new scan
 #
 # Read-only in AWS: it runs a normal scan, never a Fix Script. The report goes to its own folder
 # (~/cloudsitrep-govcheck, or $1), so your usual output folder and its history are not touched.
@@ -12,6 +13,8 @@
 # names or AWS error messages. Read it before you send it. The report itself stays with you.
 set -uo pipefail
 
+REUSE=0
+if [ "${1:-}" = "--reuse" ]; then REUSE=1; shift; fi
 SRC="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 OUT="${1:-$HOME/cloudsitrep-govcheck}"
 # Build into ~/cloudsitrep, unless that folder is something else (such as this git checkout):
@@ -24,10 +27,15 @@ REGION_RX='[a-z]{2}(-[a-z]+)+-[0-9]'
 echo "== 1/4 Building $APP from this checkout"
 "$SRC/tools/from-git.sh" "$APP" || { echo "Build failed; nothing was scanned." >&2; exit 1; }
 
-echo "== 2/4 Scanning (read-only; about 10-30 minutes)"
 mkdir -p "$OUT"
-"$APP/run.sh" scan -n "GOV-CHECK" -o "$OUT" --no-zip
-scan_rc=$?
+if [ "$REUSE" = 1 ]; then
+  echo "== 2/4 Reusing the last scan in $OUT (no new scan)"
+  scan_rc="not run (--reuse)"
+else
+  echo "== 2/4 Scanning (read-only; about 10-30 minutes)"
+  "$APP/run.sh" scan -n "GOV-CHECK" -o "$OUT" --no-zip
+  scan_rc=$?
+fi
 
 echo "== 3/4 Checking"
 "$APP/run.sh" update --check >/dev/null 2>&1
@@ -84,8 +92,8 @@ commit="$(git -C "$SRC" rev-parse --short HEAD 2>/dev/null || echo '?')"
   echo "   has a value (if the account has EC2 instances)."
   echo "I. If instances are managed by Systems Manager: Patch compliance is a percentage within 1 or 2 nodes"
   echo "   of Patch Manager's compliance page in the console."
-  echo "J. The End of Support sheet shows each instance's operating system (none unknown where the console"
-  echo "   shows it)."
+  echo "J. The OS Summary sheet names your instances' operating systems (none shown as unknown where the"
+  echo "   EC2 console shows the platform)."
   echo "K. The Network Diagram sheet shows your VPCs."
   echo
   echo "-- Diagnostics"

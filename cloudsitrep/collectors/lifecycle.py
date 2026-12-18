@@ -129,6 +129,9 @@ def reservations(ctx):
 @collector("savings_plans", "Savings Plans", "cost", "savingsplans", is_global=True,
            actions=["savingsplans:DescribeSavingsPlans"])
 def savings_plans(ctx):
+    from ..session import not_in_govcloud_note
+    if not_in_govcloud_note(ctx, "Savings Plans"):
+        return []
     sp = ctx.client("savingsplans")
     rows, token = [], None
     while True:

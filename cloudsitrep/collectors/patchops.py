@@ -303,6 +303,9 @@ def imagebuilder_pipelines(ctx):
     """One row per image pipeline: is it enabled, on what schedule, and did it produce an image lately.
     Golden AMIs that are never rebuilt are patching debt, so the newest build and the newest successful
     build (state AVAILABLE) are read from the pipeline's images."""
+    from ..session import fips_off_note
+    if fips_off_note(ctx, "EC2 Image Builder"):
+        return []
     ib = ctx.client("imagebuilder")
     rows = []
     for p in _paged(ib, "list_image_pipelines", "imagePipelineList"):

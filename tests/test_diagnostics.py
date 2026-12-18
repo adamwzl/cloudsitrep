@@ -91,3 +91,15 @@ def test_cli_reads_the_newest_saved_scan(tmp_path, capsys, monkeypatch):
 def test_cli_without_saved_scan_exits_4(tmp_path, capsys):
     assert main(["diagnostics", "-o", str(tmp_path / "none")]) == 4
     assert "No saved scan data" in capsys.readouterr().err
+
+
+def test_launcher_routes_every_command():
+    """run.sh hands anything it doesn't route to `scan`, so a new command must be routed in launch.py
+    (diagnostics once wasn't: `./run.sh diagnostics` became `scan ... diagnostics`)."""
+    import ast
+    import pathlib
+    from cloudsitrep.cli import build_parser
+    sub = next(a for a in build_parser()._actions if a.choices and "scan" in a.choices)
+    tree = ast.parse((pathlib.Path(__file__).parent.parent / "launch.py").read_text(encoding="utf-8"))
+    routed = {n.value for n in ast.walk(tree) if isinstance(n, ast.Constant) and isinstance(n.value, str)}
+    assert set(sub.choices) - {"scan"} <= routed, set(sub.choices) - {"scan"} - routed
