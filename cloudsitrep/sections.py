@@ -213,8 +213,9 @@ NOT_RESOURCES = ("software_inventory", "patch_compliance", "patch_details", "ssm
 # Sections whose sheets stay even when empty: patching comes first, and "no missing patches" or "nothing past
 # end of support" is itself the answer a reader is looking for
 ALWAYS_SECTIONS = ("Systems Manager", "Patching", "Lifecycle")
-# single sheets that stay too, for the same reason: "no zombie instances" is the answer, not a missing sheet
-ALWAYS_KEYS = ("zombie_instances",)
+# single sheets that stay too, for the same reason: "no zombie instances" is the answer, not a missing sheet.
+# Open Ports stays so it can say WHY it is empty (Inspector or its EC2 scanning off in a Region).
+ALWAYS_KEYS = ("zombie_instances", "inspector_reachability")
 
 
 def keep_empty_sheets() -> bool:

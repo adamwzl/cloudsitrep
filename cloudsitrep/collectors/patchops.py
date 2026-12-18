@@ -237,7 +237,8 @@ def inspector_reachability(ctx):
     blocked on the instance. Inspector evaluates every 12 hours and only when EC2 scanning is on."""
     insp = ctx.client("inspector2")
     enabled = _inspector_enabled(ctx, insp)
-    if enabled is None:
+    if enabled is None:             # noted so the empty Open Ports sheet can say why
+        ctx.note("InspectorOff", f"Amazon Inspector is not activated in {ctx.region}", severity="info")
         return []
     if not enabled["ec2"]:
         ctx.note("InspectorEc2ScanningOff", f"Inspector EC2 scanning is not activated in {ctx.region}; "

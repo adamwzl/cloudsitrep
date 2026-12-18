@@ -177,8 +177,9 @@ def test_cli_scan_subset(tmp_path, capsys, monkeypatch):
                                                                    zpath.name, "last-run.log"]
     names = zipfile.ZipFile(zpath).namelist()
     tops = {n.split("/")[0] for n in names}
-    assert tops == {"Report", "Data", "Combine All Reports"}   # one report, nothing failed, scan data and its guide
-    xlsx = [n for n in names if n.endswith(".xlsx")]
+    # one report, scan data and its guide, and Scan Errors listing what is not enabled (Inspector, for Open Ports)
+    assert tops == {"Report", "Data", "Combine All Reports", "Scan Errors"}
+    xlsx = [n for n in names if n.endswith(".xlsx") and n.startswith("Report/")]
     assert len(xlsx) == 1 and not any("NIST" in n or "Integrated" in n for n in names)
     with zipfile.ZipFile(zpath) as z:
         z.extract(xlsx[0], tmp_path / "x")
@@ -3674,7 +3675,7 @@ def test_inspector_reachability_off_or_no_ec2_scanning(monkeypatch):
     monkeypatch.setitem(AWS_FAKES, "BatchGetAccountStatus", {"accounts": [{"accountId": "123456789012",
                                                                            "state": {"status": "DISABLED"}}]})
     res = run_scan(AwsContext(), select(["inspector_reachability"]), [REGION], quiet=True)
-    assert res.rows["inspector_reachability"] == [] and not res.errors
+    assert res.rows["inspector_reachability"] == [] and [e["Code"] for e in res.errors] == ["InspectorOff"]
     monkeypatch.setitem(AWS_FAKES, "BatchGetAccountStatus", {"accounts": [{"accountId": "123456789012",
         "state": {"status": "ENABLED"}, "resourceState": {"ec2": {"status": "DISABLED"}}}]})
     res = run_scan(AwsContext(), select(["inspector_reachability"]), [REGION], quiet=True)

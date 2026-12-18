@@ -4,6 +4,12 @@ All notable changes to CloudSitrep (named CloudCensus before 0.6.0). Dates are U
 
 Builds delivered between 0.1.0 and 0.2.0 still reported version 0.1.0; they are grouped here as 0.1.1.
 
+## [Unreleased]
+
+### Changed
+
+- **Open Ports (Inspector) always has a sheet, and says why it is empty.** It used to be left out when Inspector returned nothing, with no reason given. Now the sheet stays and names the Regions where Inspector EC2 scanning is off (open-port findings exist only for EC2, so an account where Inspector scans only container images has none) or where Inspector is not activated, and points to the Security Group Rules sheet's `OpenToWorld` column meanwhile.
+
 ## [0.31.2] - 2026-12-18
 
 ### Added

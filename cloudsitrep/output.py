@@ -29,6 +29,31 @@ from .xlsxutil import _csv_safe, banner, safe_filename  # noqa: F401
 FORMATS = ("xlsx", "html", "csv", "json")
 
 
+def _regions(rs) -> str:
+    rs = sorted(set(rs))
+    return ", ".join(rs) if len(rs) <= 4 else f"{len(rs)} Regions ({', '.join(rs[:3])} ...)"
+
+
+def open_ports_note(res: ScanResult) -> str:
+    """Why the Open Ports (Inspector) sheet is empty: Inspector, or its EC2 scanning, is off in some Regions
+    (network reachability findings exist only for EC2), or it ran and found nothing reachable."""
+    def where(code):
+        return [e.get("Region", "") for e in res.errors
+                if e.get("Collector") == "inspector_reachability" and e.get("Code") == code]
+    off, ec2_off = where("InspectorOff"), where("InspectorEc2ScanningOff")
+    bits = []
+    if ec2_off:
+        bits.append(f"Inspector EC2 scanning is off in {_regions(ec2_off)} (Inspector may still scan container "
+                    "images or Lambda there, but open-port findings exist only for EC2)")
+    if off:
+        bits.append(f"Amazon Inspector is not activated in {_regions(off)}")
+    if bits:
+        return ("(no open ports to show: " + "; ".join(bits) + ". Turn on EC2 scanning in Amazon Inspector to fill "
+                "this sheet. The Security Group Rules sheet's OpenToWorld column shows rules open to the Internet "
+                "meanwhile.)")
+    return "(no open ports: Inspector EC2 scanning is on and found no port reachable from outside the VPC)"
+
+
 def _nothing_note(res: ScanResult, key: str) -> str:
     codes = sorted({e.get("Code", "") for e in res.errors if e.get("Collector") == key and e.get("Severity") != "info"})
     if codes:
@@ -45,6 +70,8 @@ def _nothing_note(res: ScanResult, key: str) -> str:
                 if n else f"(no zombie instances: no instance has been running {ZOMBIE_LOW_DAYS}+ days)")
     if key == "disk_space":
         return "(no running EC2 instances)"
+    if key == "inspector_reachability":
+        return open_ports_note(res)
     return "(no resources found)"
 
 
