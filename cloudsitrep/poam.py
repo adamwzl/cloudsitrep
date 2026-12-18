@@ -59,7 +59,8 @@ def _owners(res: ScanResult) -> dict:
 def _fix_available(f, ref: str) -> str:
     from .fixrisk import LOW, risk_for
     from .tickets import command_for
-    cmd = getattr(f, "fix", "") or command_for(f.check, f.resource_type, [str(f.resource)], f.region, f.name)
+    # an enriched finding's fix is final: "" can mean no command works for this resource (stopped, unmanaged)
+    cmd = f.fix if hasattr(f, "fix") else command_for(f.check, f.resource_type, [str(f.resource)], f.region, f.name)
     if cmd:
         return "Fix command - low risk" if risk_for(f.check, cmd) == LOW else "Fix command - review first"
     return "Guide" if ref else ""

@@ -4884,3 +4884,51 @@ def test_client_vpn_and_resolver_endpoints_are_drawn_in_their_subnets(monkeypatc
     assert "Client VPN cvpn-endpoint-1" in labels and "Resolver inbound rslvr-in-1" in labels
     svg = to_svg(d)
     assert "Client VPN cvpn-endpoint-1" in svg and "sitrep" not in svg.lower()
+
+
+@mock_aws
+def test_elasticache_update_actions_filtered_locally(monkeypatch):
+    """Real AWS rejects UpdateActionStatus without ServiceUpdateName (InvalidParameterCombination), so the
+    request sends only ServiceUpdateStatus and the open statuses are kept here."""
+    seen = []
+
+    def update_actions(p):
+        seen.append(p)
+        if "UpdateActionStatus" in p and "ServiceUpdateName" not in p:
+            from botocore.exceptions import ClientError
+            raise ClientError({"Error": {"Code": "InvalidParameterCombination",
+                                         "Message": "Update action status needs to be provided together with service update name."}},
+                              "DescribeUpdateActions")
+        return {"UpdateActions": [
+            {"ReplicationGroupId": "rg-open", "ServiceUpdateName": "u1", "UpdateActionStatus": "not-applied",
+             "ServiceUpdateType": "security-update", "Engine": "redis", "ServiceUpdateSeverity": "important"},
+            {"ReplicationGroupId": "rg-done", "ServiceUpdateName": "u2", "UpdateActionStatus": "complete",
+             "ServiceUpdateType": "security-update", "Engine": "redis"}]}
+    monkeypatch.setitem(AWS_FAKES, "DescribeUpdateActions", update_actions)
+    res = run_scan(AwsContext(), select(["pending_maintenance"]), [REGION], quiet=True)
+    assert seen and all("UpdateActionStatus" not in p for p in seen)
+    assert seen[0].get("ServiceUpdateStatus") == ["available"]
+    assert [r["Resource"] for r in res.rows["pending_maintenance"] if r["Service"] == "ElastiCache"] == ["rg-open"]
+    assert not [e for e in res.errors if e.get("Collector") == "pending_maintenance"]
+
+
+@mock_aws
+def test_quick_setup_noop_target_association_targets_no_instances(monkeypatch):
+    """A Quick Setup patch policy's remediation association targets only the aws:NoOpAutomationTag placeholder
+    (it runs an Automation runbook). It must not make every instance's patch coverage Unknown (real account)."""
+    from cloudsitrep.schedule import coverage_rows
+    seed()
+    monkeypatch.setitem(AWS_FAKES, "ListAssociations", {"Associations": [
+        {"Name": "AWSQuickSetup-PatchPolicy-Remediation-abc12", "AssociationId": "a-noop",
+         "AssociationName": "AWS-QuickSetup-PatchPolicy-BaselineRemediation-abc12", "ScheduleExpression": "cron(0 0/1 * * ? *)",
+         "Targets": [{"Key": "aws:NoOpAutomationTag", "Values": ["AWS-NoOpAutomationTarget-Value"]}]},
+        {"Name": "AWS-RunPatchBaselineAssociation", "AssociationId": "a-scan", "AssociationName": "ScanForPatches",
+         "ScheduleExpression": "rate(1 day)", "Targets": [{"Key": "InstanceIds", "Values": ["*"]}]}]})
+    monkeypatch.setitem(AWS_FAKES, "DescribeAssociation", lambda p: {"AssociationDescription": {
+        "AssociationId": p["AssociationId"],
+        "Parameters": {} if p["AssociationId"] == "a-noop" else {"Operation": ["Scan"]}}})
+    res = run_scan(AwsContext(), select(["ec2_instances", "patch_schedules"]), [REGION], quiet=True)
+    noop = next(r for r in res.rows["patch_schedules"] if r["Id"] == "a-noop")
+    assert noop["Operation"] == "Automation (targets no instances)"
+    cov = {r["Coverage"] for r in coverage_rows(res)}
+    assert cov == {"Scan only"}

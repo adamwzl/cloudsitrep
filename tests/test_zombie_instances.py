@@ -253,9 +253,9 @@ def test_two_checks_one_finding_per_zombie_at_its_level_and_fix_command():
     crs = {c.check: c for c in checks}
     assert (crs[RED].checked, crs[RED].findings) == (3, 1)          # 30+ days running: i-1, i-2, i-4
     assert (crs[YELLOW].checked, crs[YELLOW].findings) == (4, 1)    # 4+ days: also i-6; i-5 too young
-    for name in (RED, YELLOW):
-        cmd = command_for(name, "EC2 Instance", ["i-1", "i-9"], REGION)
-        assert cmd == "aws ec2 stop-instances --instance-ids i-1 i-9 --region us-east-1"
+    assert command_for(RED, "EC2 Instance", ["i-1", "i-9"], REGION) == \
+        "aws ec2 stop-instances --instance-ids i-1 i-9 --region us-east-1"
+    assert command_for(YELLOW, "EC2 Instance", ["i-1"], REGION) == ""     # yellow: downsize or schedule, not stop
 
 
 def test_check_not_listed_when_collector_not_scanned():

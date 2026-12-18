@@ -418,7 +418,7 @@ REVIEW_CASES = [
     ("Critical or security patch missing over 30 days", "EC2 instance", ["i-1"]),
     ("Inspector finds critical/high CVEs that Patch Manager calls compliant", "EC2 Instance", ["i-1"]),
     ("Patched but reboot pending", "EC2 instance", ["i-1"]),
-    ("Idle for 30 days (zombie)", "EC2 instance", ["i-1"]),
+    ("EC2 instance idle for 30 days (zombie)", "EC2 instance", ["i-1"]),
     ("Instance allows IMDSv1", "EC2 instance", ["i-1"]),
     ("Auto Scaling launches from a stale or deprecated image", "Auto Scaling group", ["asg"]),
     ("RDS automated backups off", "RDS DB instance", ["db"]),

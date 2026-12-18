@@ -116,6 +116,10 @@ def network_interfaces(ctx):
     return rows
 
 
+# ElastiCache update actions still to do (complete, in-progress, stopping and not-applicable are left out)
+OPEN_UPDATE_ACTIONS = ("not-applied", "waiting-to-start", "scheduling", "scheduled", "stopped")
+
+
 @collector("pending_maintenance", "Pending Maintenance", "ops", "rds",
            actions=["rds:DescribePendingMaintenanceActions", "elasticache:DescribeUpdateActions"])
 def pending_maintenance(ctx):
@@ -132,11 +136,14 @@ def pending_maintenance(ctx):
                 "AppliesBy": min(dates) if dates else None, "CurrentApplyDate": a.get("CurrentApplyDate"),
                 "Status": a.get("OptInStatus", "") or "not scheduled", "_arn": arn,
             })
+    # UpdateActionStatus is filtered here, not in the request: the API reference lists it as optional, but the
+    # service rejects it without a ServiceUpdateName (InvalidParameterCombination, seen on a real account).
     ec = [] if not ctx.offers("elasticache") else ctx.try_call("elasticache:DescribeUpdateActions", lambda: list(paginate(
         ctx.client("elasticache"), "describe_update_actions", "UpdateActions",
-        ServiceUpdateStatus=["available"],
-        UpdateActionStatus=["not-applied", "waiting-to-start", "scheduling", "scheduled", "stopped"])), default=[])
+        ServiceUpdateStatus=["available"])), default=[])
     for u in ec:
+        if u.get("UpdateActionStatus") not in OPEN_UPDATE_ACTIONS:
+            continue
         rows.append({
             "Service": "ElastiCache", "Resource": u.get("ReplicationGroupId") or u.get("CacheClusterId"),
             "Action": u.get("ServiceUpdateName"),

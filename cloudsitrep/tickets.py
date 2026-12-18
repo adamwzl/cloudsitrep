@@ -103,8 +103,9 @@ def command_for(check: str, rtype: str, ids: list[str], region: str, name: str =
         return _run_patch(ids, region, "Scan")
     if check == "Patched but reboot pending":
         return f"aws ec2 reboot-instances --instance-ids {' '.join(ids)} --region {_q(region)}"
-    if check.endswith("(zombie)"):
-        # stop only, never terminate: a stopped instance keeps its volumes and can be started again
+    if check == "EC2 instance idle for 30 days (zombie)":
+        # red only: stop, never terminate (a stopped instance keeps its volumes and can be started again).
+        # Yellow (low utilization) is "downsize or schedule it": no stop command.
         return f"aws ec2 stop-instances --instance-ids {' '.join(_q(i) for i in ids)} --region {_q(region)}"
     if check == "SSM agent out of date":
         return (f"aws ssm send-command --document-name AWS-UpdateSSMAgent "
@@ -177,11 +178,55 @@ def command_for(check: str, rtype: str, ids: list[str], region: str, name: str =
 
 # ---- enrichment ---------------------------------------------------------------------------------
 
+# Checks whose fix is an SSM Run Command on the instance: it only reaches a running, SSM-managed instance.
+_SEND_COMMAND = _PATCH_INSTALL + _INSPECTOR_PATCH + ("Never scanned by Patch Manager", "SSM agent out of date")
+
+
+class _Instances:
+    """What the scan knows about each EC2 instance, to leave out fix commands that can't work there
+    (found on a real account: a patch install aimed at stopped, unmanaged instances)."""
+
+    def __init__(self, res: ScanResult):
+        self.ec2 = {(str(r.get("Account", res.account)), r.get("InstanceId")): r
+                    for r in res.rows.get("ec2_instances", [])}
+        self.managed = {(str(r.get("Account", res.account)), r.get("InstanceId")): r.get("SSMAgent", "")
+                        for r in res.rows.get("patch_compliance", [])}
+        self.ssm_read = "patch_compliance" in res.rows
+        self.ssm_unread = {(str(e.get("Account", res.account)), e.get("Region", "")) for e in res.errors
+                           if e.get("Collector") == "patch_compliance" and e.get("Severity") != "info"}
+        self.account = res.account
+
+    def can_run_command(self, f) -> bool:
+        key = (str(f.account or self.account), str(f.resource))
+        inst = self.ec2.get(key)
+        if inst and inst.get("State") and inst.get("State") != "running":
+            return False
+        if self.ssm_read and (key[0], f.region) not in self.ssm_unread:
+            if key not in self.managed or self.managed[key] in ("ConnectionLost", "Inactive"):
+                return False
+        return True
+
+    def has_profile(self, f) -> bool:
+        inst = self.ec2.get((str(f.account or self.account), str(f.resource)))
+        return bool(inst and inst.get("IamInstanceProfile"))
+
+
+def _no_command(inst: _Instances, f) -> bool:
+    if f.resource_type not in ("EC2 Instance", "AWS_EC2_INSTANCE") or not str(f.resource).startswith("i-"):
+        return False
+    if f.check in _SEND_COMMAND or f.check.startswith("Critical or security patch missing over"):
+        return not inst.can_run_command(f)
+    if f.check == "Running instance not managed by Systems Manager":
+        return inst.has_profile(f)     # already has one: add AmazonSSMManagedInstanceCore to its role instead
+    return False
+
+
 def enrich_findings(res: ScanResult, findings) -> None:
     """Stamp each finding with its ID, first-seen date, due date and fix command (idempotent)."""
     from .history import first_seen_of
     days = due_days()
     today = res.started.date()
+    inst = _Instances(res)
     for f in findings:
         if getattr(f, "finding_id", ""):
             continue
@@ -198,6 +243,8 @@ def enrich_findings(res: ScanResult, findings) -> None:
         f.overdue = f.due < today.isoformat()
         if getattr(f, "replaced_by", "") and command_for(f.check, f.resource_type, [str(f.resource)], f.region):
             f.fix = replacement_command(f.replaced_by, f.region)
+        elif _no_command(inst, f):
+            f.fix = ""
         else:
             f.fix = command_for(f.check, f.resource_type, [str(f.resource)], f.region, f.name)
 

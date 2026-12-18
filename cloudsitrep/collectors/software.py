@@ -183,6 +183,15 @@ def _is_patch_doc(name: str) -> bool:
     return any(name.split("/")[-1].startswith(d) for d in _PATCH_DOCS) or "PatchPolicy" in name
 
 
+# Quick Setup's placeholder target: an association aimed only at it runs an Automation runbook (for example
+# AWSQuickSetup-PatchPolicy-Remediation-*), not a patch run on instances. Seen on a real account.
+NOOP_TARGET_KEYS = ("aws:NoOpAutomationTag", "tag:aws:NoOpAutomationTag")
+
+
+def _noop_only(targets) -> bool:
+    return bool(targets) and all(t.get("Key") in NOOP_TARGET_KEYS for t in targets)
+
+
 def _targets(targets) -> str:
     return "; ".join(f"{t.get('Key')}={','.join(t.get('Values', []))}" for t in targets or [])
 
@@ -280,7 +289,8 @@ def patch_schedules(ctx):
                               AssociationId=a["AssociationId"], default={}).get("AssociationDescription", {})
         overview = a.get("Overview") or {}
         params = detail.get("Parameters") or {}
-        runs = [{"targets": [machine(a.get("Targets"))],
+        noop = _noop_only(a.get("Targets"))
+        runs = [{"targets": [[] if noop else machine(a.get("Targets"))],
                  "operation": (params.get("Operation") or ["Scan"])[0],
                  "reboot": (params.get("RebootOption") or ["RebootIfNeeded"])[0],
                  "readable": bool(detail), "last": a.get("LastExecutionDate")}]
@@ -293,7 +303,8 @@ def patch_schedules(ctx):
             "DurationHours": "",
             "NextRun": "",
             "Patching": True,
-            "Operation": ", ".join((detail.get("Parameters") or {}).get("Operation", [])),
+            "Operation": ("Automation (targets no instances)" if noop
+                          else ", ".join((detail.get("Parameters") or {}).get("Operation", []))),
             "Document": doc,
             "Targets": _targets(a.get("Targets")),
             "LastStatus": f"{overview.get('Status', '')} {a.get('LastExecutionDate', '')}".strip(),

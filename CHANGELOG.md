@@ -6,6 +6,15 @@ Builds delivered between 0.1.0 and 0.2.0 still reported version 0.1.0; they are 
 
 ## [Unreleased]
 
+### Fixed
+
+Found by the first scan of a real account (simulated AWS in the tests never showed them):
+
+- **ElastiCache service updates are read again.** `elasticache:DescribeUpdateActions` failed in every region with *InvalidParameterCombination*: the service rejects an update-action status filter without a service update name, although the API reference lists both as optional. The status is now filtered after reading, so Pending Maintenance is complete and the scan is no longer *Partial* for this alone.
+- **A Quick Setup patch policy no longer makes patch coverage Unknown.** Its remediation association targets only Quick Setup's placeholder tag (`aws:NoOpAutomationTag`) and runs an Automation runbook, not a patch run on instances. It is still listed on Patch Schedules, as *Automation (targets no instances)*, but no longer turns every instance in the Region to *Unknown (schedule data unreadable)*.
+- **No fix command that can't work.** Patch installs, patch scans and SSM agent updates (Run Command) are left out for instances that are stopped, not managed by Systems Manager, or whose agent is offline; the finding keeps its guide. Where Systems Manager data couldn't be read, the command stays. *Running instance not managed by Systems Manager* no longer offers `associate-iam-instance-profile` for an instance that already has a profile (that call fails): add `AmazonSSMManagedInstanceCore` to its role instead. The POA&M's *Fix Available* follows the same rule.
+- **Yellow zombies get no stop command.** The advice for low utilization is to downsize or schedule the instance; only red (idle every day for 30 days) gets `stop-instances` in the Review First script.
+
 ### Added
 
 - **[Updating without internet](docs/OFFLINE-UPDATE.md).** A how-to for updating where github.com can't be reached: what to download and check on a connected machine, the swap on the offline host (Linux, CloudShell and Windows), the role update, how to confirm the history carried over, rollback, and which folders in the output folder to keep (`.cloudsitrep-history` above all). It also covers moving hosts and keeping history in CloudShell, including VPC environments, which have no persistent storage.
