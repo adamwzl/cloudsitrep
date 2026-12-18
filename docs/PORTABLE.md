@@ -6,7 +6,7 @@ any machine with **Python 3.9 or newer**, unzip it and run it. Nothing is downlo
 CloudSitrep makes no internet calls: the only network traffic is HTTPS to the AWS API endpoints it reads,
 except `run.sh update` / menu choice 7 (Check for updates), which contacts github.com and only when you start it.
 On a host with no internet it prints the manual steps instead; updating by hand means copying a new zip across
-as in step 1.
+as in step 1. [Updating without internet](OFFLINE-UPDATE.md) has the whole procedure and the folders to keep.
 
 It runs the same on:
 

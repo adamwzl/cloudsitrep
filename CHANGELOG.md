@@ -6,6 +6,10 @@ Builds delivered between 0.1.0 and 0.2.0 still reported version 0.1.0; they are 
 
 ## [Unreleased]
 
+### Added
+
+- **[Updating without internet](docs/OFFLINE-UPDATE.md).** A how-to for updating where github.com can't be reached: what to download and check on a connected machine, the swap on the offline host (Linux, CloudShell and Windows), the role update, how to confirm the history carried over, rollback, and which folders in the output folder to keep (`.cloudsitrep-history` above all). It also covers moving hosts and keeping history in CloudShell, including VPC environments, which have no persistent storage.
+
 ### Changed
 
 - **POA&M lists only security and compliance weaknesses.** Cost findings (savings such as gp2 to gp3, idle instances, old snapshots, unattached Elastic IPs) and Housekeeping findings no longer appear on the POA&M sheet or in `... - POA&M.csv`; they stay on Operations Checks.

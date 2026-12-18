@@ -40,7 +40,7 @@ unzip -o cloudsitrep-portable.zip && cd cloudsitrep
 ./run.sh               # menu (Windows: run.cmd)
 ```
 
-It also runs on networks with no internet, through VPC endpoints (`./run.sh preflight` lists the ones you need). See [CLOUDSHELL.md](CLOUDSHELL.md) and [docs/PORTABLE.md](docs/PORTABLE.md).
+It also runs on networks with no internet, through VPC endpoints (`./run.sh preflight` lists the ones you need). See [CLOUDSHELL.md](CLOUDSHELL.md) and [docs/PORTABLE.md](docs/PORTABLE.md); to update there, see [docs/OFFLINE-UPDATE.md](docs/OFFLINE-UPDATE.md).
 
 **From source:**
 

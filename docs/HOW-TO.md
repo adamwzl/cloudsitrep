@@ -124,7 +124,7 @@ Menu choice **7. Check for updates** (or `./run.sh update`; `./run.sh update --c
 - **The release zip**: downloads the new zip and `DIGESTS.txt` from github.com/adamwzl/cloudsitrep, checks the SHA-256, unpacks it beside the current folder, runs its integrity check, then swaps the folders and keeps the old one as `cloudsitrep.old`.
 - **A pip install from a git clone** (Option C): pulls the clone the same way, then tells you to run `pip install .` again in it (`pip install -e .` if you installed it editable). pip runs its own copy of the code, so the update isn't used until you do. `cloudsitrep --version` then shows the new version.
 
-Either way the program then exits; start the menu again. Reports and settings in `~/cloudsitrep-output` are not touched. With no internet (or a VPC with no route to GitHub) it prints the manual steps instead, which still work: download the zip and `DIGESTS.txt`, compare `sha256sum`, unzip.
+Either way the program then exits; start the menu again. Reports and settings in `~/cloudsitrep-output` are not touched. With no internet (or a VPC with no route to GitHub) it prints the manual steps instead, which still work: download the zip and `DIGESTS.txt`, compare `sha256sum`, unzip. The full offline procedure, including which folders hold the run history to keep and how to carry it across CloudShell VPC environments, is in [Updating without internet](OFFLINE-UPDATE.md).
 
 ## 3. Set up access (IAM)
 
