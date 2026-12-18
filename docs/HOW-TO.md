@@ -1,6 +1,6 @@
 # CloudSitrep how-to
 
-A step-by-step guide for the admin who runs the scan and acts on the report. It covers version 0.31.0 and later. Details live in the [README](../README.md), the [CloudShell guide](../CLOUDSHELL.md) and the [portable / offline guide](PORTABLE.md).
+A step-by-step guide for the admin who runs the scan and acts on the report. It covers version 0.31.1 and later. Details live in the [README](../README.md), the [CloudShell guide](../CLOUDSHELL.md) and the [portable / offline guide](PORTABLE.md).
 
 Contents:
 
@@ -71,10 +71,10 @@ For a signature check, also download `cloudsitrep-portable.zip.sigstore.json` fr
 python3 -m pip install sigstore
 python3 -m sigstore verify github cloudsitrep-portable.zip \
   --bundle cloudsitrep-portable.zip.sigstore.json \
-  --cert-identity https://github.com/adamwzl/cloudsitrep/.github/workflows/release.yml@refs/tags/v0.31.0
+  --cert-identity https://github.com/adamwzl/cloudsitrep/.github/workflows/release.yml@refs/tags/v0.31.1
 ```
 
-Replace `v0.31.0` with the release you downloaded. This pins the signature to the release workflow and that tag, not just to the repository.
+Replace `v0.31.1` with the release you downloaded. This pins the signature to the release workflow and that tag, not just to the repository.
 
 Every run also checks each bundled file against its manifest and refuses to start if anything changed (exit code 5).
 
@@ -107,11 +107,11 @@ Where you check depends on how you got CloudSitrep:
 
 | You have | Run | Prints |
 |---|---|---|
-| The release zip | `./run.sh --version` | `cloudsitrep 0.31.0` |
-| `~/cloudsitrep` built by `./tools/from-git.sh` | `./run.sh --version` | `cloudsitrep 0.31.0+git.abc1234`: the last release, plus the commit it was built from |
-| A pip install (Option C) | `cloudsitrep --version` | `cloudsitrep 0.31.0` |
-| The git checkout, after `git pull` | `python3 -c "import cloudsitrep; print(cloudsitrep.__version__)"` | `0.31.0` |
-| The git checkout, against release tags | `git describe --tags` | `v0.31.0`, or `v0.31.0-2-gabc1234` when you are 2 commits past it. If it names an older release, run `git fetch --tags` first |
+| The release zip | `./run.sh --version` | `cloudsitrep 0.31.1` |
+| `~/cloudsitrep` built by `./tools/from-git.sh` | `./run.sh --version` | `cloudsitrep 0.31.1+git.abc1234`: the last release, plus the commit it was built from |
+| A pip install (Option C) | `cloudsitrep --version` | `cloudsitrep 0.31.1` |
+| The git checkout, after `git pull` | `python3 -c "import cloudsitrep; print(cloudsitrep.__version__)"` | `0.31.1` |
+| The git checkout, against release tags | `git describe --tags` | `v0.31.1`, or `v0.31.1-2-gabc1234` when you are 2 commits past it. If it names an older release, run `git fetch --tags` first |
 
 `./run.sh` works only in a built bundle (the release zip, or `~/cloudsitrep` after `./tools/from-git.sh`). In the source checkout itself it stops with `integrity: SHA256SUMS manifest is missing - refusing to run`: the checkout has no integrity manifest and no bundled packages, so the launcher won't start there. That is expected; run it from `~/cloudsitrep` instead.
 
@@ -315,7 +315,7 @@ Every finding: severity, resource, detail, the action to take (the fix text), du
 | Inspector Findings, Open Ports (Inspector) | In the Security & compliance section: Amazon Inspector CVEs and the ports reachable through AWS networking, where Inspector is on, next to Security Hub, Access Analyzer, Macie and the CloudTrail / Config / GuardDuty status |
 | Changes | New, resolved and not re-checked findings since the last sitrep |
 | SSM Not Managed | EC2 instances Systems Manager can't reach, with the likely cause and fix |
-| Disk Space | Used and free space per disk on running EC2 instances, from the CloudWatch agent (it must be installed and sending disk metrics; read-only, tiny GetMetricData cost). *Warning* at 80% used, *Critical* at 90%; instances without the agent show as *No agent data*. SSM Quick Setup's basic agent configuration is enough (Free GiB and Total GiB stay blank with it). |
+| Disk Space | Used and free space per disk on running EC2 instances, from the CloudWatch agent (it must be installed and sending disk metrics; read-only, tiny GetMetricData cost). *Warning* at 80% used, *Critical* at 90%; instances without the agent show as *No agent data*. SSM Quick Setup's basic agent configuration is enough (Free GiB and Total GiB stay blank with it). The same figures are on EC2 Instances as `DiskStatus`, `DiskUsedMaxPct` and `Disks`, and an EC2 Instances export from menu 6 reads them too. |
 | IP Address History | Every IP address seen on an EC2 instance in the last year, current and past, with the instance that held it |
 | Cost | Spend by service, AWS's forecast and savings recommendations |
 | Zombie Instances | Running instances with little or no use, in a colour-filled *Level* column. **Red**: idle every day for 30 days (peak CPU under 5%, network under 5 MB a day; 25 days of data needed). **Yellow**: low use on 4 or more of the last 14 days (daily average CPU 10% or less and 5 MB or less of network; AWS Trusted Advisor's rule). Not a finding when there is not enough data or the instance is tagged `ZombieIgnore=true`. Launch time restarts on stop/start. |
@@ -387,6 +387,7 @@ Choose **6. Export / drill-down**, then:
 ./run.sh export -s ec2_instances --where "Region~us-east" --where State!=terminated
 ./run.sh export -s ec2_instances --columns InstanceId,State,Region -f csv
 ./run.sh export -s ec2_instances --scan -r us-east-1             # scan just this now, instead of saved data
+./run.sh export -s ec2_instances --where DiskStatus=Critical,Warning   # servers with a disk 80% or more full
 ```
 
 `--where` takes `COLUMN=A,B` (any of the values), `COLUMN!=A` (leave out) or `COLUMN~text` (contains), and ignores case. Repeat it to combine filters (AND). Prefix a sheet key (`ec2_instances.State=stopped`) to limit a filter to one sheet. A column that none of the chosen sheets has is an error, so a typo never exports every row. `--from FILE` picks a particular saved scan.

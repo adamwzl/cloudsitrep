@@ -327,4 +327,6 @@ def merge_results(results: list[ScanResult], extra_errors: list[dict] | None = N
     if res:
         merged.extras["resumed"] = {"tasks": sum(r["tasks"] for r in res), "oldest": min(r["oldest"] for r in res)}
     merged.errors.extend(extra_errors or [])
+    from .collectors.diskspace import join_ec2
+    join_ec2(merged)                # disk space onto the EC2 Instances rows (scan, drill-down and combine)
     return merged

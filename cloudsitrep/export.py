@@ -127,11 +127,16 @@ def resolve_views(spec: list[str]) -> list[str]:
     return list(dict.fromkeys(out))
 
 
+# A sheet that shows columns joined from another collector: scanning the sheet scans that one too
+# (EC2 Instances carries DiskStatus, DiskUsedMaxPct and Disks from Disk Space).
+ALSO_SCAN = {"ec2_instances": ["disk_space"]}
+
+
 def scan_services(views: list[str]) -> list[str]:
     """What a --scan has to collect for these sheets."""
     need: list[str] = []
     for v in views:
-        need += DERIVED[v][1] if v in DERIVED else [v]
+        need += DERIVED[v][1] if v in DERIVED else [v, *ALSO_SCAN.get(v, [])]
     return ["all"] if "all" in need else list(dict.fromkeys(need))
 
 

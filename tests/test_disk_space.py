@@ -203,3 +203,60 @@ def test_list_metrics_denied_means_not_checked(monkeypatch):
     rows = d.disk_space(_Denied(cw))
     assert [r["Status"] for r in rows] == ["Not checked", "Not checked"]
     assert "ListMetrics" in rows[0]["Why"] and "agent" not in rows[0]["Why"]
+
+
+# ---- the EC2 Instances sheet's disk columns (joined in merge_results) and the drill-down scan
+
+
+def _ec2(iid, state="running", acct="123456789012"):
+    return {"Account": acct, "Region": "us-east-1", "InstanceId": iid, "Name": iid, "State": state,
+            "AvailabilityZone": "us-east-1a", "VpcId": "vpc-1"}
+
+
+def _disk(iid, status, used="", free="", disk="/", acct="123456789012"):
+    return {"Account": acct, "Region": "us-east-1", "InstanceId": iid, "Status": status, "Disk": disk,
+            "UsedPct": used, "FreeGiB": free}
+
+
+def _res(ec2, disks):
+    from cloudsitrep.runner import ScanResult
+    r = ScanResult(account="123456789012", partition="aws", arn="", regions=["us-east-1"], started=NOW)
+    r.rows["ec2_instances"] = ec2
+    if disks is not None:
+        r.rows["disk_space"] = disks
+    return r
+
+
+def test_ec2_rows_get_disk_columns_before_the_zone():
+    res = _res([_ec2("i-1"), _ec2("i-2"), _ec2("i-3"), _ec2("i-4", "stopped")],
+               [_disk("i-1", "OK", 40.0, 6.0, "/data"), _disk("i-1", "Critical", 92.4, 3.1, "/"),
+                _disk("i-2", "No agent data", disk="")])
+    d.join_ec2(res)
+    r1, r2, r3, r4 = res.rows["ec2_instances"]
+    keys = list(r1)
+    assert keys[keys.index("State") + 1:keys.index("AvailabilityZone")] == list(d.EC2_COLUMNS)
+    assert (r1["DiskStatus"], r1["DiskUsedMaxPct"], r1["Disks"]) == (
+        "Critical", 92.4, "/ 92.4% used (3.1 GiB free); /data 40.0% used (6.0 GiB free)")
+    assert (r2["DiskStatus"], r2["DiskUsedMaxPct"], r2["Disks"]) == ("No agent data", "", "")
+    assert r3["DiskStatus"] == "Not checked"            # running, but no Disk Space row (Region not read)
+    assert (r4["DiskStatus"], r4["Disks"]) == ("", "")  # stopped
+    d.join_ec2(res)                                     # again (combine re-merges): same result, no duplicates
+    assert list(res.rows["ec2_instances"][0]) == keys and res.rows["ec2_instances"][0]["DiskStatus"] == "Critical"
+
+
+def test_ec2_rows_untouched_without_disk_space_and_accounts_kept_apart():
+    res = _res([_ec2("i-1")], None)
+    d.join_ec2(res)
+    assert "DiskStatus" not in res.rows["ec2_instances"][0]
+    res = _res([_ec2("i-1", acct="210987654321")], [_disk("i-1", "Critical", 95.0)])
+    d.join_ec2(res)
+    assert res.rows["ec2_instances"][0]["DiskStatus"] == "Not checked"   # the disk is another account's i-1
+
+
+def test_merge_results_joins_and_drill_down_scans_disk_space():
+    from cloudsitrep import export as ex
+    from cloudsitrep.runner import merge_results
+    merged = merge_results([_res([_ec2("i-1")], [_disk("i-1", "Warning", 85.0)])])
+    assert merged.rows["ec2_instances"][0]["DiskStatus"] == "Warning"
+    assert ex.scan_services(["ec2_instances"]) == ["ec2_instances", "disk_space"]
+    assert ex.scan_services(["os_summary"]) == ["ec2_instances"]

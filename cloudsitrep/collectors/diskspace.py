@@ -192,3 +192,41 @@ def disk_space(ctx):
         if got:
             latest.update(got)        # a failed batch is noted as a partial error; its disks show "No recent data"
     return rows_for(disks, latest, index, instances, ns, unread)
+
+
+# ---- the EC2 Instances sheet: each instance's disks in three columns, joined from the Disk Space rows
+EC2_COLUMNS = ("DiskStatus", "DiskUsedMaxPct", "Disks")
+
+
+def _ec2_disk_cols(disks: list[dict], running: bool) -> dict:
+    """DiskStatus (the worst of the instance's disks), DiskUsedMaxPct (the fullest disk) and Disks (each disk,
+    fullest first) for one instance. A stopped instance gets blanks; a running one with no Disk Space row was
+    not checked (that Region or account was not read)."""
+    if not disks:
+        return {"DiskStatus": "Not checked" if running else "", "DiskUsedMaxPct": "", "Disks": ""}
+    status = min((d.get("Status") for d in disks), key=lambda s: ORDER.get(s, len(ORDER)))
+    used = [d for d in disks if isinstance(d.get("UsedPct"), (int, float))]
+    used.sort(key=lambda d: -d["UsedPct"])
+    parts = [f"{d.get('Disk') or '?'} {d['UsedPct']}% used"
+             + (f" ({d['FreeGiB']} GiB free)" if isinstance(d.get("FreeGiB"), (int, float)) else "") for d in used]
+    return {"DiskStatus": status, "DiskUsedMaxPct": used[0]["UsedPct"] if used else "", "Disks": "; ".join(parts)}
+
+
+def join_ec2(res) -> None:
+    """Add the EC2_COLUMNS to every EC2 Instances row, just before AvailabilityZone, when the scan read Disk Space
+    (or a combined scan carries it). Safe to run again: the columns are rebuilt each time."""
+    ec2 = res.rows.get("ec2_instances")
+    if not ec2 or "disk_space" not in res.rows:
+        return
+    by_inst: dict = {}
+    for d in res.rows["disk_space"]:
+        by_inst.setdefault((str(d.get("Account", "")), d.get("InstanceId")), []).append(d)
+    for r in ec2:
+        cols = _ec2_disk_cols(by_inst.get((str(r.get("Account", "")), r.get("InstanceId")), []),
+                              r.get("State") == "running")
+        items = [(k, v) for k, v in r.items() if k not in EC2_COLUMNS]
+        at = next((n for n, (k, _) in enumerate(items) if k == "AvailabilityZone"), len(items))
+        r.clear()
+        r.update(items[:at])
+        r.update(cols)
+        r.update(items[at:])

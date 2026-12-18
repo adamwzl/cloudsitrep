@@ -4,6 +4,16 @@ All notable changes to CloudSitrep (named CloudCensus before 0.6.0). Dates are U
 
 Builds delivered between 0.1.0 and 0.2.0 still reported version 0.1.0; they are grouped here as 0.1.1.
 
+## [0.31.1] - 2026-12-18
+
+### Added
+
+- **Disk space on the EC2 Instances sheet.** Three new columns, `DiskStatus` (the worst of the instance's disks: Critical, Warning, OK, No agent data, or Not checked), `DiskUsedMaxPct` (its fullest disk) and `Disks` (each disk with its used percentage and free GiB, fullest first), joined from the Disk Space sheet when the scan read it. They work in exports and combined reports too: `./run.sh export -s ec2_instances --where DiskStatus=Critical`.
+
+### Changed
+
+- An export that scans EC2 Instances (menu 6, or `export -s ec2_instances --scan`) now also reads Disk Space, so the disk columns are filled.
+
 ## [0.31.0] - 2026-12-18
 
 ### Added

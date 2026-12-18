@@ -3116,7 +3116,7 @@ def test_export_scan_now_collects_only_what_is_needed(tmp_path, capsys, monkeypa
     out = tmp_path / "out"
     assert main(["export", "-s", "ec2_instances", "--where", "State=running", "--scan", "-r", REGION,
                  "-o", str(out), "-q"]) == 0
-    assert seen["keys"] == ["ec2_instances"]
+    assert seen["keys"] == ["ec2_instances", "disk_space"]     # its disk columns come from Disk Space
     path = Path(capsys.readouterr().out.strip().splitlines()[-1])
     assert [r["Name"] for r in _export_rows(path)[1]] == ["web-run"]
     # no report, history or zip - just the export and the saved data for the next one
@@ -3160,7 +3160,7 @@ def test_export_filters_and_views():
     assert ex.filter_columns(rows)[0][0] == "State"           # the useful column first, with counts
     assert dict(ex.filter_columns(rows)[0][1]) == {"stopped": 2, "running": 1}
     assert ex.resolve_views(["stack"]) and ex.resolve_views(["Operations Checks"]) == ["operations_checks"]
-    assert ex.scan_services(["ssm_not_managed", "ec2_instances"]) == ["ec2_instances", "ssm_managed_nodes"]
+    assert ex.scan_services(["ssm_not_managed", "ec2_instances"]) == ["ec2_instances", "ssm_managed_nodes", "disk_space"]
     assert ex.scan_services(["operations_checks"]) == ["all"]
     # report sheets come out of the scan too (End of Support from EC2 operating systems, ...)
     res = _synthetic({"ec2_instances": [{"InstanceId": "i-1", "Name": "a", "State": "running",
@@ -3260,7 +3260,7 @@ def test_menu_export_scan_now(tmp_path, monkeypatch, menu_env):
     monkeypatch.setattr("builtins.input", lambda *_: next(answers))
     assert main(["menu"]) == 0
     (profile, regions, services, formats, out, name), kw = calls[0]
-    assert services == ["ec2_instances"] and regions == ["us"] and kw["use_history"] is False
+    assert services == ["ec2_instances", "disk_space"] and regions == ["us"] and kw["use_history"] is False
     assert callable(kw["on_result"]) and name == "Prod"
 
 

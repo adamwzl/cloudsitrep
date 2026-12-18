@@ -145,7 +145,7 @@ SHEET_NOTES = {
                         "Launch time restarts on stop/start. Tag ZombieIgnore=true to exempt.",
     "OS Summary": "Instance count per operating system and version.",
     "Software Summary": "Installed software across the fleet, with instance counts.",
-    "ec2_instances": "Every EC2 instance: state, type, OS, IPs, profile, tags.",
+    "ec2_instances": "Every EC2 instance: state, type, OS, disk space (from the CloudWatch agent), IPs, profile, tags.",
     "software_inventory": "Software installed on each instance, grouped per instance (+/- to expand).",
     "autoscaling_groups": "Auto Scaling groups: size, launch template, health checks.",
     "lambda_functions": "Lambda functions: runtime (and deprecated runtimes), memory, last change.",

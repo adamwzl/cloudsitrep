@@ -202,6 +202,9 @@ def write_xlsx(res: ScanResult, path: Path, account_name: str = "", ops=None, ca
     if "disk_space" in sheet_for:
         _colour_column(wb[sheet_for["disk_space"]], "Status", PatternFill,
                        {"Critical": "F8CBAD", "Warning": "FFE699", "OK": "C6EFCE"})
+    if "ec2_instances" in sheet_for:
+        _colour_column(wb[sheet_for["ec2_instances"]], "DiskStatus", PatternFill,
+                       {"Critical": "F8CBAD", "Warning": "FFE699", "OK": "C6EFCE"})
     if "SSM Not Managed" in wb.sheetnames:
         _colour_column(wb["SSM Not Managed"], "Status", PatternFill,
                        {"Not managed": "F8CBAD", "Unknown (SSM data unreadable)": "EDEDED"})
