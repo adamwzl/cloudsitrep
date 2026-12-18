@@ -6,6 +6,8 @@ Builds delivered between 0.1.0 and 0.2.0 still reported version 0.1.0; they are 
 
 ## [Unreleased]
 
+## [0.28.0] - 2026-12-17
+
 ### Fixed
 
 Found by the first scan of a real account (simulated AWS in the tests never showed them):
@@ -18,16 +20,13 @@ Found by the first scan of a real account (simulated AWS in the tests never show
 ### Changed
 
 - **The Low Risk Fix Script adds no AWS charges.** Fixes that turn on something billed moved to Review First, with the cost as their *Impact* and how to undo it: VPC flow logs (vended log delivery and S3 storage), Client VPN connection logging (CloudWatch Logs), DynamoDB point-in-time recovery (backup storage), Security Hub (charged after its 30-day free trial, in every Region it is turned on in) and cancelling a KMS key deletion (the key stays billed). Low Risk keeps delete protection, the external-access IAM Access Analyzer (no charge), ECR basic scan on push and Systems Manager setup.
+- **POA&M lists only security and compliance weaknesses.** Cost findings (savings such as gp2 to gp3, idle instances, old snapshots, unattached Elastic IPs) and Housekeeping findings no longer appear on the POA&M sheet or in `... - POA&M.csv`; they stay on Operations Checks.
+- **Housekeeping now holds health, capacity and tidy-up checks**, so a POA&M is not padded with items no control is deficient for. Moved in from Reliability & backup: load balancer with no healthy targets, unhealthy Auto Scaling group, EC2 scheduled events, EC2 status checks failing, unhealthy Beanstalk environment, VPN tunnel down, Direct Connect down, Directory Service directory not Active, WorkSpace in an error state, service quota nearly used, subnet running out of IP addresses, Route 53 Resolver endpoint with fewer than 2 IP addresses. From Monitoring: CloudWatch alarm in ALARM, alarm with no actions. From Lifecycle: previous-generation instance type, Redshift DC1 node type, Auto Scaling group on a launch configuration. Moved out to Security: *Secret not rotated* and *ECR repository without scan on push* (a credential not changed and images not checked for vulnerabilities are real weaknesses). Severities are unchanged.
+- **POA&M detection date says what it is.** The column is now *Original Detection Date (first scan)*, and the sheet note explains that it is the first scan in this report's history that saw the finding, so on a new install it is the scan date and *Days Open* starts at 0.
 
 ### Added
 
 - **[Updating without internet](docs/OFFLINE-UPDATE.md).** A how-to for updating where github.com can't be reached: what to download and check on a connected machine, the swap on the offline host (Linux, CloudShell and Windows), the role update, how to confirm the history carried over, rollback, and which folders in the output folder to keep (`.cloudsitrep-history` above all). It also covers moving hosts and keeping history in CloudShell, including VPC environments, which have no persistent storage.
-
-### Changed
-
-- **POA&M lists only security and compliance weaknesses.** Cost findings (savings such as gp2 to gp3, idle instances, old snapshots, unattached Elastic IPs) and Housekeeping findings no longer appear on the POA&M sheet or in `... - POA&M.csv`; they stay on Operations Checks.
-- **Housekeeping now holds health, capacity and tidy-up checks**, so a POA&M is not padded with items no control is deficient for. Moved in from Reliability & backup: load balancer with no healthy targets, unhealthy Auto Scaling group, EC2 scheduled events, EC2 status checks failing, unhealthy Beanstalk environment, VPN tunnel down, Direct Connect down, Directory Service directory not Active, WorkSpace in an error state, service quota nearly used, subnet running out of IP addresses, Route 53 Resolver endpoint with fewer than 2 IP addresses. From Monitoring: CloudWatch alarm in ALARM, alarm with no actions. From Lifecycle: previous-generation instance type, Redshift DC1 node type, Auto Scaling group on a launch configuration. Moved out to Security: *Secret not rotated* and *ECR repository without scan on push* (a credential not changed and images not checked for vulnerabilities are real weaknesses). Severities are unchanged.
-- **POA&M detection date says what it is.** The column is now *Original Detection Date (first scan)*, and the sheet note explains that it is the first scan in this report's history that saw the finding, so on a new install it is the scan date and *Days Open* starts at 0.
 
 ## [0.27.0] - 2026-12-17
 
