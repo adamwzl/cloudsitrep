@@ -14,7 +14,7 @@ git -C ~/cloudsitrep-src pull                                           # later 
 
 It takes about as long as a scan (10-30 minutes). It:
 
-1. builds `~/cloudsitrep` from the checkout (as [`tools/from-git.sh`](../tools/from-git.sh) does);
+1. builds `~/cloudsitrep` from the checkout (or `~/cloudsitrep-bundle`, when `~/cloudsitrep` is the git checkout itself) (as [`tools/from-git.sh`](../tools/from-git.sh) does);
 2. scans every Region in scope into its own folder, `~/cloudsitrep-govcheck` (or the folder you pass as the first argument), so your usual output folder and its history are untouched;
 3. runs `diagnostics` and `update --check`, and checks the Fix Scripts;
 4. writes `~/cloudsitrep-govcheck/govcloud-check-result.txt` and prints it.

@@ -14,11 +14,14 @@ set -uo pipefail
 
 SRC="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 OUT="${1:-$HOME/cloudsitrep-govcheck}"
+# Build into ~/cloudsitrep, unless that folder is something else (such as this git checkout):
+# then into ~/cloudsitrep-bundle. Never replaces a folder that isn't a CloudSitrep bundle.
 APP="$HOME/cloudsitrep"
+if [ -e "$APP" ] && [ ! -f "$APP/SHA256SUMS" ]; then APP="$HOME/cloudsitrep-bundle"; fi
 RESULT="$OUT/govcloud-check-result.txt"
 REGION_RX='[a-z]{2}(-[a-z]+)+-[0-9]'
 
-echo "== 1/4 Building ~/cloudsitrep from this checkout"
+echo "== 1/4 Building $APP from this checkout"
 "$SRC/tools/from-git.sh" "$APP" || { echo "Build failed; nothing was scanned." >&2; exit 1; }
 
 echo "== 2/4 Scanning (read-only; about 10-30 minutes)"
