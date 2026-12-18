@@ -9,6 +9,7 @@ Builds delivered between 0.1.0 and 0.2.0 still reported version 0.1.0; they are 
 ### Added
 
 - **`diagnostics` command.** `./run.sh diagnostics` prints what went wrong in the last scan, from its saved scan data and without calling AWS: one line per failed call with its collector, API, AWS error code and regions, plus the tool version, Python version, partition and scan status. It prints no account IDs, ARNs, resource names or IDs, IP addresses, counts or AWS error messages, so it can be sent when reporting a problem in an account whose report can't be shared. Saved scan data now records the version that made it.
+- **GovCloud check.** `tools/govcloud-check.sh`, run from a git checkout, builds CloudSitrep, scans into its own folder and writes one shareable result: pass/fail for partition, scan status, permissions, Fix Script ARNs and Regions, and the update check, the checks to make in the report by hand, and the diagnostics. See [docs/GOVCLOUD-CHECK.md](docs/GOVCLOUD-CHECK.md).
 
 ## [0.28.0] - 2026-12-17
 

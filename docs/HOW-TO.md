@@ -422,7 +422,7 @@ If an organization policy (SCP) blocks a region, every call there is denied. Clo
 
 ### Scan Errors
 
-Open the Scan Errors workbook. Each row has a service, region, error code and message. To report a problem you can't fix, send the output of `./run.sh diagnostics` instead of the report: it lists each failed call's error code, API and region, and leaves out account IDs, ARNs, resource names and AWS error messages.
+Open the Scan Errors workbook. Each row has a service, region, error code and message. To report a problem you can't fix, send the output of `./run.sh diagnostics` instead of the report: it lists each failed call's error code, API and region, and leaves out account IDs, ARNs, resource names and AWS error messages. To check a GovCloud account end to end and share only the result, see [GOVCLOUD-CHECK.md](GOVCLOUD-CHECK.md).
 
 | Symptom | Cause and fix |
 |---|---|
