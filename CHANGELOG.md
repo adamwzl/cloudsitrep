@@ -8,6 +8,7 @@ Builds delivered between 0.1.0 and 0.2.0 still reported version 0.1.0; they are 
 
 ### Added
 
+- **Free GiB and Total GiB estimated from EBS when the agent doesn't send them.** SSM Quick Setup's basic CloudWatch agent configuration sends only the percentage used. The Disk Space sheet now fills Total GiB with the EBS volume size and Free GiB with size × free %, and a new `GiBSource` column says *Measured (CloudWatch agent)* or *Estimate (EBS volume vol-… size, N GiB)*. Estimates read slightly high, because the file system is a little smaller than the volume. A disk is matched only when the match is certain: the root disk (`/` or `C:`) to the root volume, and otherwise only when one other disk and one other volume remain. The Why text and the EC2 Instances `Disks` column mark estimates with `~` and "(estimate)". Uses `ec2:DescribeVolumes`, already in the scan policies and in AWS's managed read-only policies.
 - **Disk space on the EC2 Instances sheet.** Three new columns, `DiskStatus` (the worst of the instance's disks: Critical, Warning, OK, No agent data, or Not checked), `DiskUsedMaxPct` (its fullest disk) and `Disks` (each disk with its used percentage and free GiB, fullest first), joined from the Disk Space sheet when the scan read it. They work in exports and combined reports too: `./run.sh export -s ec2_instances --where DiskStatus=Critical`.
 
 ### Changed

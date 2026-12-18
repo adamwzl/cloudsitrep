@@ -117,6 +117,9 @@ class _EC2:
     def can_paginate(self, op):
         return False
 
+    def describe_volumes(self, **kw):
+        return {"Volumes": [{"VolumeId": "vol-1", "Size": 40}]}
+
     def describe_instances(self, **kw):
         assert kw["Filters"] == [{"Name": "instance-state-name", "Values": ["running"]}]
         return {"Reservations": [{"Instances": [
@@ -260,3 +263,57 @@ def test_merge_results_joins_and_drill_down_scans_disk_space():
     assert merged.rows["ec2_instances"][0]["DiskStatus"] == "Warning"
     assert ex.scan_services(["ec2_instances"]) == ["ec2_instances", "disk_space"]
     assert ex.scan_services(["os_summary"]) == ["ec2_instances"]
+
+
+# ---- Free / Total GiB estimated from the EBS volume size when the agent sends only the percentage
+
+
+def _inst(root="/dev/xvda", vols=(("/dev/xvda", "vol-r", 40),)):
+    return {"Name": "n", "Platform": "Linux/UNIX", "RootDevice": root, "Volumes": list(vols)}
+
+
+def _est(metrics, values, inst):
+    disks = d.group_disks(metrics, ["i-1"])
+    queries, index = d.build_queries(disks)
+    latest = {qid: (values[(key[1], name)] if (key[1], name) in values else values[name], NOW)
+              for qid, (key, name) in index.items() if name in values or (key[1], name) in values}
+    return d.rows_for(disks, latest, index, {"i-1": inst}, "CWAgent")
+
+
+def test_root_disk_estimated_from_root_volume_and_marked():
+    r = _est(_linux("i-1", "/", names=("disk_used_percent",)), {"disk_used_percent": 75.0}, _inst())[0]
+    assert (r["TotalGiB"], r["FreeGiB"]) == (40.0, 10.0)
+    assert r["GiBSource"] == "Estimate (EBS volume vol-r size, 40 GiB)"
+    assert r["Why"] == "75.0% used, ~10.0 GiB free (estimate)."
+
+
+def test_windows_c_and_one_data_volume_estimated():
+    vols = (("/dev/sda1", "vol-c", 100), ("xvdf", "vol-d", 500))
+    m = _win("i-1", "C:", names=("LogicalDisk % Free Space",)) + _win("i-1", "D:", names=("LogicalDisk % Free Space",))
+    dims_c = tuple(sorted((x["Name"], x["Value"]) for x in m[0]["Dimensions"]))
+    dims_d = tuple(sorted((x["Name"], x["Value"]) for x in m[1]["Dimensions"]))
+    rows = _est(m, {(dims_c, "LogicalDisk % Free Space"): 50.0, (dims_d, "LogicalDisk % Free Space"): 10.0},
+                _inst("/dev/sda1", vols))
+    by = {r["Disk"]: r for r in rows}
+    assert (by["C:"]["TotalGiB"], by["C:"]["FreeGiB"]) == (100.0, 50.0) and "vol-c" in by["C:"]["GiBSource"]
+    assert (by["D:"]["TotalGiB"], by["D:"]["FreeGiB"]) == (500.0, 50.0) and "vol-d" in by["D:"]["GiBSource"]
+
+
+def test_no_estimate_when_the_match_is_not_certain():
+    vols = (("/dev/xvda", "vol-r", 40), ("/dev/sdf", "vol-a", 100), ("/dev/sdg", "vol-b", 200))
+    m = _linux("i-1", "/data1", names=("disk_used_percent",)) + _linux("i-1", "/data2", names=("disk_used_percent",))
+    rows = _est(m, {"disk_used_percent": 50.0}, _inst("/dev/xvda", vols))
+    assert all((r["FreeGiB"], r["TotalGiB"], r["GiBSource"]) == ("", "", "") for r in rows)
+
+
+def test_measured_values_win_over_the_estimate():
+    r = _est(_linux("i-1", "/"), {"disk_used_percent": 50.0, "disk_free": 15 * GIB, "disk_total": 30 * GIB},
+             _inst())[0]
+    assert (r["TotalGiB"], r["FreeGiB"], r["GiBSource"]) == (30.0, 15.0, d.MEASURED)
+    assert "estimate" not in r["Why"]
+
+
+def test_ec2_disks_column_marks_estimates():
+    cols = d._ec2_disk_cols([{"Status": "OK", "Disk": "/", "UsedPct": 75.0, "FreeGiB": 10.0,
+                              "GiBSource": "Estimate (EBS volume vol-r size, 40 GiB)"}], True)
+    assert cols["Disks"] == "/ 75.0% used (~10.0 GiB free (estimate))"

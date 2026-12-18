@@ -9,6 +9,13 @@ One row per disk: Warning at 80% used, Critical at 90% used. Only metrics with d
 (CloudWatch ListMetrics RecentlyActive=PT3H), and only for running EC2 instances. tmpfs-style file systems and the
 Windows "_Total" line are skipped.
 
+Free GiB and Total GiB come from the agent when it sends them (Linux disk_free / disk_total, Windows Free
+Megabytes). When it doesn't (SSM Quick Setup's basic configuration sends only the percentage), they are ESTIMATED
+from the EBS volume size: Total = the volume size, Free = size x free %. The GiBSource column says which. A disk is
+matched to a volume only when that is certain: the root disk ("/" or "C:") to the instance's root volume, and
+otherwise only when the instance has exactly one other EBS volume and one other disk. The file system is a little
+smaller than the volume, so an estimate reads slightly high.
+
 Read-only; works in GovCloud. Cost: GetMetricData bills $0.01 per 1,000 metrics requested; a Linux disk is three
 metrics and a Windows disk two, so a scan of 100 instances with two disks each costs a fraction of a cent. ListMetrics
 is free. One call carries up to 500 metrics.
@@ -95,7 +102,7 @@ def _disk_row(disk: dict, got: dict, inst: dict, ns: str) -> dict:
     row = {"Status": "No recent data", "InstanceId": iid, "Name": inst.get("Name", ""), "Platform": inst.get("Platform", ""),
            "Disk": d.get("path", "") if linux else d.get("instance", ""), "Device": d.get("device", "") if linux else "",
            "FileSystem": d.get("fstype", "") if linux else "", "UsedPct": "", "FreePct": "", "FreeGiB": "",
-           "TotalGiB": "", "LastReported": "", "Why": ""}
+           "TotalGiB": "", "GiBSource": "", "LastReported": "", "Why": ""}
     if not got:
         row["Why"] = f"No disk data in the last {LOOKBACK_HOURS} hours (namespace {ns}); the agent may have stopped."
         return row
@@ -119,18 +126,63 @@ def _disk_row(disk: dict, got: dict, inst: dict, ns: str) -> dict:
                 total_gib = free_gib / (free_pct / 100)
     row.update(UsedPct=_r(used, 1), FreePct=_r(free_pct, 1), FreeGiB=_r(free_gib, 2), TotalGiB=_r(total_gib, 2),
                LastReported=max(v[1] for v in got.values()))
+    if row["FreeGiB"] != "" or row["TotalGiB"] != "":
+        row["GiBSource"] = MEASURED
     if used is None:
         row["Why"] = f"No usable disk figure in the last {LOOKBACK_HOURS} hours (namespace {ns})."
         return row
-    free_txt = f", {row['FreeGiB']} GiB free" if row["FreeGiB"] != "" else ""
-    if used >= CRIT_PCT:
-        row["Status"], tail = "Critical", f" ({CRIT_PCT}% or more is critical)."
-    elif used >= WARN_PCT:
-        row["Status"], tail = "Warning", f" ({WARN_PCT}% or more is a warning)."
-    else:
-        row["Status"], tail = "OK", "."
-    row["Why"] = f"{row['UsedPct']}% used{free_txt}{tail}"
+    row["Status"] = "Critical" if used >= CRIT_PCT else "Warning" if used >= WARN_PCT else "OK"
+    row["Why"] = _why(row)
     return row
+
+
+def _free_text(row: dict) -> str:
+    """'3.1 GiB free', or '~3.1 GiB free (estimate)' when it came from the EBS volume size; '' when unknown."""
+    if row.get("FreeGiB") in ("", None):
+        return ""
+    if str(row.get("GiBSource", "")).startswith("Estimate"):
+        return f"~{row['FreeGiB']} GiB free (estimate)"
+    return f"{row['FreeGiB']} GiB free"
+
+
+def _why(row: dict) -> str:
+    free = _free_text(row)
+    tail = {"Critical": f" ({CRIT_PCT}% or more is critical).", "Warning": f" ({WARN_PCT}% or more is a warning)."}
+    return f"{row['UsedPct']}% used{', ' + free if free else ''}{tail.get(row['Status'], '.')}"
+
+
+MEASURED = "Measured (CloudWatch agent)"
+ROOT_DISKS = ("/", "C:")
+
+
+def estimate_from_ebs(rows: list[dict], inst: dict) -> None:
+    """Fill FreeGiB / TotalGiB from the EBS volume size on one instance's disk rows that lack them, marking
+    GiBSource as an estimate. `inst["Volumes"]` is [(device name, volume id, size GiB)] and `inst["RootDevice"]`
+    the root device name. Only certain matches: the root disk to the root volume, and one remaining disk to one
+    remaining volume."""
+    vols = [v for v in inst.get("Volumes") or [] if isinstance(v[2], (int, float)) and v[2] > 0]
+    if not vols:
+        return
+    root = next((v for v in vols if v[0] == inst.get("RootDevice")), None)
+    match: dict = {}
+    disks = [r for r in rows if isinstance(r.get("FreePct"), (int, float))]
+    root_rows = [r for r in disks if str(r.get("Disk")).upper() in ROOT_DISKS]
+    if root and len(root_rows) == 1:
+        match[id(root_rows[0])] = root
+    other_vols = [v for v in vols if v is not root]
+    other_rows = [r for r in disks if r not in root_rows]
+    if len(other_vols) == 1 and len(other_rows) == 1:
+        match[id(other_rows[0])] = other_vols[0]
+    for r in disks:
+        vol = match.get(id(r))
+        if vol is None or (r["FreeGiB"] != "" and r["TotalGiB"] != ""):
+            continue
+        if r["TotalGiB"] == "":
+            r["TotalGiB"] = _r(vol[2], 2)
+        if r["FreeGiB"] == "":
+            r["FreeGiB"] = _r(r["TotalGiB"] * r["FreePct"] / 100, 2)
+        r["GiBSource"] = f"Estimate (EBS volume {vol[1]} size, {vol[2]} GiB)"
+        r["Why"] = _why(r)
 
 
 def rows_for(disks: dict, latest: dict, index: dict, instances: dict, ns: str | None = None,
@@ -144,12 +196,18 @@ def rows_for(disks: dict, latest: dict, index: dict, instances: dict, ns: str | 
         if qid in latest:
             by_disk.setdefault(key, {})[name] = latest[qid]
     rows = [_disk_row(disk, by_disk.get(key, {}), instances.get(disk["iid"], {}), ns) for key, disk in disks.items()]
+    per_inst: dict = {}
+    for r in rows:
+        per_inst.setdefault(r["InstanceId"], []).append(r)
+    for iid, inst_rows in per_inst.items():
+        estimate_from_ebs(inst_rows, instances.get(iid, {}))
     with_disks = {disk["iid"] for disk in disks.values()}
     for iid, inst in instances.items():
         if iid not in with_disks:
             rows.append({"Status": "Not checked" if unread else "No agent data", "InstanceId": iid, "Name": inst.get("Name", ""),
                          "Platform": inst.get("Platform", ""), "Disk": "", "Device": "", "FileSystem": "",
-                         "UsedPct": "", "FreePct": "", "FreeGiB": "", "TotalGiB": "", "LastReported": "",
+                         "UsedPct": "", "FreePct": "", "FreeGiB": "", "TotalGiB": "", "GiBSource": "",
+                         "LastReported": "",
                          "Why": ("CloudWatch metrics could not be listed (cloudwatch:ListMetrics; see Scan Errors), "
                                  "so disk space was not checked." if unread else
                                  "No disk metrics in CloudWatch for this instance: the CloudWatch agent is not "
@@ -159,7 +217,8 @@ def rows_for(disks: dict, latest: dict, index: dict, instances: dict, ns: str | 
 
 
 @collector("disk_space", "Disk Space", "core", "cloudwatch",
-           actions=["ec2:DescribeInstances", "cloudwatch:ListMetrics", "cloudwatch:GetMetricData"])
+           actions=["ec2:DescribeInstances", "ec2:DescribeVolumes", "cloudwatch:ListMetrics",
+                    "cloudwatch:GetMetricData"])
 def disk_space(ctx):
     """Used and free space per disk on running instances, from the CloudWatch agent's metrics."""
     ec2, cw = ctx.client("ec2"), ctx.client("cloudwatch")
@@ -169,7 +228,10 @@ def disk_space(ctx):
         for i in res.get("Instances", []):
             instances[i["InstanceId"]] = {"Name": tag_dict(i.get("Tags")).get("Name", ""),
                                           "Platform": i.get("PlatformDetails") or i.get("Platform") or "",
-                                          "InstanceType": i.get("InstanceType", "")}
+                                          "InstanceType": i.get("InstanceType", ""),
+                                          "RootDevice": i.get("RootDeviceName", ""),
+                                          "Volumes": [(b.get("DeviceName", ""), b["Ebs"].get("VolumeId", ""), None)
+                                                      for b in i.get("BlockDeviceMappings", []) if b.get("Ebs")]}
     if not instances:
         return []
     ns = namespace()
@@ -183,6 +245,11 @@ def disk_space(ctx):
             unread = True           # denied or failed: noted as a partial error
         found.extend(got or [])
     disks = group_disks(found, instances)
+    if disks:                       # volume sizes, for the Free / Total GiB estimate when the agent doesn't send them
+        sizes = ctx.try_call("ec2:DescribeVolumes (disk space estimate)", lambda: {
+            v["VolumeId"]: v.get("Size") for v in paginate(ec2, "describe_volumes", "Volumes")}) or {}
+        for inst in instances.values():
+            inst["Volumes"] = [(dev, vid, sizes.get(vid)) for dev, vid, _ in inst["Volumes"]]
     queries, index = build_queries(disks)
     end = datetime.now(timezone.utc)
     start = end - timedelta(hours=LOOKBACK_HOURS)
@@ -207,8 +274,8 @@ def _ec2_disk_cols(disks: list[dict], running: bool) -> dict:
     status = min((d.get("Status") for d in disks), key=lambda s: ORDER.get(s, len(ORDER)))
     used = [d for d in disks if isinstance(d.get("UsedPct"), (int, float))]
     used.sort(key=lambda d: -d["UsedPct"])
-    parts = [f"{d.get('Disk') or '?'} {d['UsedPct']}% used"
-             + (f" ({d['FreeGiB']} GiB free)" if isinstance(d.get("FreeGiB"), (int, float)) else "") for d in used]
+    parts = [f"{d.get('Disk') or '?'} {d['UsedPct']}% used" + (f" ({_free_text(d)})" if _free_text(d) else "")
+             for d in used]
     return {"DiskStatus": status, "DiskUsedMaxPct": used[0]["UsedPct"] if used else "", "Disks": "; ".join(parts)}
 
 

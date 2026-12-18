@@ -84,7 +84,8 @@ SHEET_NOTES = {
     "eks_versions": "Kubernetes versions on EKS: end of standard and extended support (from AWS).",
     "ec2_health": "Running instances: status checks and scheduled events (retirement, reboots).",
     "disk_space": "Used and free space per disk, from the CloudWatch agent: 80% used is a warning, 90% is critical. "
-                  "Instances without the agent are listed as No agent data.",
+                  "Instances without the agent are listed as No agent data. FreeGiB and TotalGiB are measured "
+                  "when the agent sends them; otherwise they are an ESTIMATE from the EBS volume size (see GiBSource).",
     "beanstalk_environments": "Elastic Beanstalk: health, platform branch lifecycle, managed platform updates.",
     "vpn_connections": "Site-to-Site VPN connections and how many tunnels are up.",
     "direct_connect": "Direct Connect connections and virtual interfaces, and their state.",
