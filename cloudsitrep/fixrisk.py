@@ -1,7 +1,8 @@
 """Which fix commands are low risk and which need a review first.
 
 The low-risk list is explicit; everything else is "review", so a command added later defaults to the
-careful script. A command that replaces instances (Auto Scaling instance refresh, Elastic Beanstalk
+careful script. Low risk means it interrupts no one, deletes nothing and adds no AWS charges: a fix that
+turns on something billed (backups, logging, Security Hub) is review first, with its cost as the impact. A command that replaces instances (Auto Scaling instance refresh, Elastic Beanstalk
 platform update) or deletes something is "review" whatever its check is called.
 """
 from __future__ import annotations
@@ -9,21 +10,47 @@ from __future__ import annotations
 LOW = "low"
 REVIEW = "review"
 
-# Protection, logging and scanning: nothing here interrupts users or deletes data.
+# Nothing here interrupts users, deletes data or adds AWS charges.
 LOW_CHECKS = frozenset({
     "Never scanned by Patch Manager",
     "SSM agent out of date",
     "Running instance not managed by Systems Manager",
     "Database without deletion protection",
-    "DynamoDB point-in-time recovery off",
-    "KMS key scheduled for deletion",
-    "VPC without flow logs",
     "Network Firewall without delete protection",
-    "Client VPN endpoint without connection logging",
-    "Security Hub not enabled in region",
-    "No IAM Access Analyzer in region",
-    "ECR repository without scan on push",
+    "No IAM Access Analyzer in region",          # an external access analyzer has no charge
+    "ECR repository without scan on push",       # basic scanning
 })
+
+# Fixes that add AWS charges: review first, with the cost spelled out (see the AWS pages in each).
+_COST = {
+    "DynamoDB point-in-time recovery off": {
+        "impact": "Adds a charge: point-in-time recovery is billed for backup storage, by table size, for as "
+                  "long as it is on. Nothing is interrupted.",
+        "before": "Check the cost with the DynamoDB pricing page and confirm the table needs it.",
+        "undo": "aws dynamodb update-continuous-backups --table-name <name> "
+                "--point-in-time-recovery-specification PointInTimeRecoveryEnabled=false"},
+    "VPC without flow logs": {
+        "impact": "Adds a charge: flow logs delivered to S3 are billed as vended logs (ingestion and archival), "
+                  "plus S3 storage, growing with the VPC's traffic. Nothing is interrupted.",
+        "before": "Fill in FLOW_LOG_BUCKET, give it a lifecycle rule, and estimate the volume first.",
+        "undo": "aws ec2 delete-flow-logs --flow-log-ids <id>"},
+    "Client VPN endpoint without connection logging": {
+        "impact": "Adds a charge: connection logs go to CloudWatch Logs, billed for ingestion and storage. "
+                  "Existing VPN connections are not reset.",
+        "before": "Set a retention period on the log group.",
+        "undo": "aws ec2 modify-client-vpn-endpoint --client-vpn-endpoint-id <id> "
+                "--connection-log-options Enabled=false"},
+    "Security Hub not enabled in region": {
+        "impact": "Adds a charge after a 30-day free trial: Security Hub bills per security check and finding "
+                  "in each Region where it is on, including Regions the account doesn't use.",
+        "before": "Turn it on only in the Regions you use, or centrally from a delegated administrator account.",
+        "undo": "aws securityhub disable-security-hub --region <region>"},
+    "KMS key scheduled for deletion": {
+        "impact": "Keeps a key that is billed monthly; it comes back Disabled, so nothing can use it until "
+                  "it is enabled.",
+        "before": "Confirm something still needs the key (data encrypted under it is lost once it is deleted).",
+        "undo": "aws kms schedule-key-deletion --key-id <id> --pending-window-in-days 30"},
+}
 
 # A command with one of these is review first, whatever the check is called.
 _REVIEW_MARKERS = ("start-instance-refresh", "apply-environment-managed-action", " delete-")
@@ -152,6 +179,8 @@ def notes_for(check: str, command: str) -> dict:
     }
     if check in named:
         return dict(named[check])
+    if check in _COST:
+        return dict(_COST[check])
     if check.startswith("Log group never expires"):
         return dict(_LOGS)
     return dict(_OTHER)

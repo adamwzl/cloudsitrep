@@ -90,7 +90,7 @@ def test_detected_by():
 def test_fix_available_low_review_guide():
     res = _res()
     rows = poam_rows(res, _enriched(res, [
-        _f("VPC without flow logs", rid="vpc-1"),
+        _f("No IAM Access Analyzer in region", rid="vpc-1", rtype="Region"),
         _f(PATCH_CHECK, "High", "i-1", "EC2 Instance", cat="Patching"),
         _f("SSM agent offline", "High", "i-2", "EC2 Instance", cat="Patching")]))
     fix = {r["Asset ID"]: r["Fix Available"] for r in rows}

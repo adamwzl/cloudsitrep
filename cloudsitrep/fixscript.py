@@ -622,15 +622,16 @@ def write_fix_script(rows: list[dict], path: Path, title: str, marking: str = ""
     out.append(f"# Generated {generated or date.today().isoformat()}")
     out.append("#")
     if review:
-        out.append("# WARNING: the changes in this script can interrupt users, change running workloads or delete "
-                   "data.")
+        out.append("# WARNING: the changes in this script can interrupt users, change running workloads, delete "
+                   "data or add AWS charges.")
         out.append("# Use a change window and an approval, read every Impact line, and preview first (the default).")
         if other_name:
-            out.append(f"# Low-risk changes (protection, logging, scanning) are in '{_one_line(other_name)}'.")
+            out.append(f"# Low-risk changes (no interruption, no deletes, no added charges) are in "
+                       f"'{_one_line(other_name)}'.")
     else:
-        line = "Low-risk changes only (protection, logging, scanning)."
+        line = "Low-risk changes only: they interrupt no one, delete nothing and add no AWS charges."
         if other_name:
-            line += (f" Changes that can interrupt users or delete data are in '{_one_line(other_name)}'.")
+            line += (f" Changes that can interrupt users, delete data or add charges are in '{_one_line(other_name)}'.")
         out.append(f"# {line}")
     out.append("#")
     usage = _USAGE_REVIEW if review else _USAGE

@@ -15,6 +15,10 @@ Found by the first scan of a real account (simulated AWS in the tests never show
 - **No fix command that can't work.** Patch installs, patch scans and SSM agent updates (Run Command) are left out for instances that are stopped, not managed by Systems Manager, or whose agent is offline; the finding keeps its guide. Where Systems Manager data couldn't be read, the command stays. *Running instance not managed by Systems Manager* no longer offers `associate-iam-instance-profile` for an instance that already has a profile (that call fails): add `AmazonSSMManagedInstanceCore` to its role instead. The POA&M's *Fix Available* follows the same rule.
 - **Yellow zombies get no stop command.** The advice for low utilization is to downsize or schedule the instance; only red (idle every day for 30 days) gets `stop-instances` in the Review First script.
 
+### Changed
+
+- **The Low Risk Fix Script adds no AWS charges.** Fixes that turn on something billed moved to Review First, with the cost as their *Impact* and how to undo it: VPC flow logs (vended log delivery and S3 storage), Client VPN connection logging (CloudWatch Logs), DynamoDB point-in-time recovery (backup storage), Security Hub (charged after its 30-day free trial, in every Region it is turned on in) and cancelling a KMS key deletion (the key stays billed). Low Risk keeps delete protection, the external-access IAM Access Analyzer (no charge), ECR basic scan on push and Systems Manager setup.
+
 ### Added
 
 - **[Updating without internet](docs/OFFLINE-UPDATE.md).** A how-to for updating where github.com can't be reached: what to download and check on a connected machine, the swap on the offline host (Linux, CloudShell and Windows), the role update, how to confirm the history carried over, rollback, and which folders in the output folder to keep (`.cloudsitrep-history` above all). It also covers moving hosts and keeping history in CloudShell, including VPC environments, which have no persistent storage.

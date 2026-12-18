@@ -87,8 +87,8 @@ def test_script_structure(tmp_path):
     assert b"\r" not in raw
     text = raw.decode("utf-8")
     assert text.startswith("#!/usr/bin/env bash\n# Example - Fix Script\n# CUI\n# Generated 2026-12-17\n")
-    assert "# Low-risk changes only (protection, logging, scanning). Changes that can interrupt users or " \
-           "delete data are in 'Other.sh'." in text
+    assert "# Low-risk changes only: they interrupt no one, delete nothing and add no AWS charges. Changes that " \
+           "can interrupt users, delete data or add charges are in 'Other.sh'." in text
     assert "set -u" in text and "set -e" not in text
     assert text.count("\ng1() {") == 1 and "\ng7() {" in text and "GROUP_COUNT=7" in text
     # settings only when some group needs them
@@ -374,12 +374,14 @@ def test_write_all_writes_both_scripts_and_cross_references(tmp_path, monkeypatc
     assert not any(p.name.endswith(" - Fix Script.sh") for p in out)
     lt, rt = low.read_text(encoding="utf-8"), rev.read_text(encoding="utf-8")
     assert f"are in '{rev.name}'" in lt and f"are in '{low.name}'" in rt
-    assert "GROUP_COUNT=7" in lt and "GROUP_COUNT=3" in rt
+    # low: deletion protection x2, instance profile; review: the 3 review rows + flow logs, Security Hub,
+    # point-in-time recovery and the KMS key (they add charges)
+    assert "GROUP_COUNT=3" in lt and "GROUP_COUNT=7" in rt
     assert "delete-network-interface" not in lt and "delete-network-interface" in rt
 
 
 def test_write_all_only_one_script_when_only_one_kind(tmp_path, monkeypatch):
-    out = _split_write(tmp_path, monkeypatch, _rows())
+    out = _split_write(tmp_path, monkeypatch, _rows()[:3])
     names = [p.name for p in out]
     assert any(n.endswith("Fix Script - Low Risk.sh") for n in names)
     assert not any("Review First" in n or n.endswith(" - Fix Script.sh") for n in names)
@@ -407,10 +409,17 @@ def test_fix_files_carry_no_tool_name(tmp_path):
 
 LOW_NAMES = ["Never scanned by Patch Manager", "SSM agent out of date",
              "Running instance not managed by Systems Manager", "Database without deletion protection",
-             "DynamoDB point-in-time recovery off", "KMS key scheduled for deletion", "VPC without flow logs",
-             "Network Firewall without delete protection", "Client VPN endpoint without connection logging",
-             "Security Hub not enabled in region", "No IAM Access Analyzer in region",
+             "Network Firewall without delete protection", "No IAM Access Analyzer in region",
              "ECR repository without scan on push"]
+
+# Fixes that add AWS charges: never low risk (user's rule, 12.2026)
+COST_CASES = [
+    ("DynamoDB point-in-time recovery off", "DynamoDB table", ["tbl-1"]),
+    ("KMS key scheduled for deletion", "KMS key", ["key-1"]),
+    ("VPC without flow logs", "VPC", ["vpc-1"]),
+    ("Client VPN endpoint without connection logging", "Client VPN endpoint", ["cvpn-endpoint-1"]),
+    ("Security Hub not enabled in region", "Account", ["acct"]),
+]
 
 # (check, rtype, ids)
 REVIEW_CASES = [
@@ -419,6 +428,7 @@ REVIEW_CASES = [
     ("Inspector finds critical/high CVEs that Patch Manager calls compliant", "EC2 Instance", ["i-1"]),
     ("Patched but reboot pending", "EC2 instance", ["i-1"]),
     ("EC2 instance idle for 30 days (zombie)", "EC2 instance", ["i-1"]),
+    *COST_CASES,
     ("Instance allows IMDSv1", "EC2 instance", ["i-1"]),
     ("Auto Scaling launches from a stale or deprecated image", "Auto Scaling group", ["asg"]),
     ("RDS automated backups off", "RDS DB instance", ["db"]),
@@ -476,7 +486,8 @@ def test_unknown_check_is_review_and_markers_win():
     assert n == {"impact": "Changes a running resource; this command isn't on the low-risk list.",
                  "before": "Read the command and test it on one resource first.", "undo": "Depends on the command."}
     assert risk_for("VPC without flow logs", "aws ec2 delete-flow-logs --flow-log-ids fl-1") == "review"
-    assert risk_for("VPC without flow logs", "aws ec2 create-flow-logs") == "low"
+    assert risk_for("Database without deletion protection", "aws rds modify-db-instance --deletion-protection") == "low"
+    assert risk_for("VPC without flow logs", "aws ec2 create-flow-logs") == "review"          # adds charges
     assert risk_for("Never scanned by Patch Manager", "aws autoscaling start-instance-refresh") == "review"
     assert risk_label("low") == "Low risk" and risk_label("review") == "Review first"
 
@@ -492,7 +503,7 @@ def test_fix_command_rows_carry_risk_and_impact():
         fs.append(f)
     rows = {r["Check"]: r for r in fix_command_rows(fs)}
     assert rows["Instance allows IMDSv1"]["Risk"] == "Review first" and "IMDSv1" in rows["Instance allows IMDSv1"]["Impact"]
-    assert rows["VPC without flow logs"]["Risk"] == "Low risk" and rows["VPC without flow logs"]["Impact"] == ""
+    assert rows["VPC without flow logs"]["Risk"] == "Review first" and "charge" in rows["VPC without flow logs"]["Impact"]
 
 
 # ---- the Review First script -----------------------------------------------------------------------
@@ -526,7 +537,8 @@ def _env(**kw):
 
 def test_review_script_structure(tmp_path):
     text = _review(tmp_path).read_text(encoding="utf-8")
-    assert "# WARNING: the changes in this script can interrupt users, change running workloads or delete data." in text
+    assert "# WARNING: the changes in this script can interrupt users, change running workloads, delete data or " \
+           "add AWS charges." in text
     assert "change window" in text and "'Low.sh'" in text
     assert "G_IMPACT[1]=" in text and "G_BEFORE[1]=" in text and "G_UNDO[1]=" in text
     assert "G_DEL[2]=1" in text and "G_DEL[1]=0" in text
@@ -708,3 +720,11 @@ def test_review_filters_and_other_account(tmp_path):
             answers=f"{ACCT}\nyes\nyes\n", bin_dir=_stub(tmp_path), extra_env=_env())
     assert "run with credentials for account 999999999999" in r.stdout
     assert "Checks selected:  2" in r.stdout
+
+
+@pytest.mark.parametrize("check,rtype,ids", COST_CASES)
+def test_fixes_that_add_charges_say_so(check, rtype, ids):
+    cmd = command_for(check, rtype, ids, REGION)
+    assert risk_for(check, cmd) == "review"
+    impact = notes_for(check, cmd)["impact"]
+    assert "charge" in impact or "billed" in impact
