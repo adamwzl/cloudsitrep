@@ -58,6 +58,7 @@
                     "cloudtrail:GetTrailStatus",
                     "cloudwatch:DescribeAlarms",
                     "cloudwatch:GetMetricData",
+                    "cloudwatch:ListMetrics",
                     "compute-optimizer:GetAutoScalingGroupRecommendations",
                     "compute-optimizer:GetEBSVolumeRecommendations",
                     "compute-optimizer:GetEC2InstanceRecommendations",

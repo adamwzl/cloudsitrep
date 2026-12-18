@@ -19,7 +19,7 @@ SECTIONS = [
      ["cost_by_service", "cost_forecast", "cost_optimization_hub", "compute_optimizer", "zombie_instances", "reservations",
       "savings_plans"]),
     ("Compute", "2E75B6", ["OS Summary", "Software Summary"],
-     ["ec2_instances", "__IP Address History", "ec2_health", "software_inventory", "autoscaling_groups", "beanstalk_environments",
+     ["ec2_instances", "__IP Address History", "ec2_health", "disk_space", "software_inventory", "autoscaling_groups", "beanstalk_environments",
       "lambda_functions", "ecs_clusters", "ecr_repositories", "eks_clusters", "workspaces", "appstream",
       "emr_clusters", "sagemaker_notebooks"]),
     ("Network", "00B0F0", ["Network Diagram"],
@@ -83,6 +83,8 @@ SHEET_NOTES = {
     "rds_engine_lifecycle": "RDS and Aurora major versions: end of standard and Extended Support (from AWS).",
     "eks_versions": "Kubernetes versions on EKS: end of standard and extended support (from AWS).",
     "ec2_health": "Running instances: status checks and scheduled events (retirement, reboots).",
+    "disk_space": "Used and free space per disk, from the CloudWatch agent: 80% used is a warning, 90% is critical. "
+                  "Instances without the agent are listed as No agent data.",
     "beanstalk_environments": "Elastic Beanstalk: health, platform branch lifecycle, managed platform updates.",
     "vpn_connections": "Site-to-Site VPN connections and how many tunnels are up.",
     "direct_connect": "Direct Connect connections and virtual interfaces, and their state.",
@@ -203,7 +205,8 @@ def section_of(key: str) -> str:
 
 
 NOT_RESOURCES = ("software_inventory", "patch_compliance", "patch_details", "ssm_managed_nodes", "cost_by_service",
-                 "cost_forecast", "cost_optimization_hub", "compute_optimizer", "zombie_instances")  # rows about instances
+                 "cost_forecast", "cost_optimization_hub", "compute_optimizer", "zombie_instances",
+                 "disk_space")  # rows about instances
 
 
 # Sections whose sheets stay even when empty: patching comes first, and "no missing patches" or "nothing past

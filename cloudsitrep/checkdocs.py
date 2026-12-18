@@ -117,6 +117,7 @@ REFERENCES: tuple[tuple[str, str], ...] = (
     (r"Secret not read for \d+ days", D + "secretsmanager/latest/userguide/manage_delete-secret.html"),
     (r"ECR repository without scan on push", D + "AmazonECR/latest/userguide/image-scanning.html"),
     (r"SQS queue without a dead-letter queue", D + "AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-dead-letter-queues.html"),
+    (r"EC2 disk 90% or more full", D + "ebs/latest/userguide/recognize-expanded-volume-linux.html"),
     (r"Unattached network interface", D + "AWSEC2/latest/UserGuide/delete_eni.html"),
     (r"Security group not used", D + "vpc/latest/userguide/deleting-security-groups.html"),
     # ---- Security

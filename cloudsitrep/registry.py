@@ -57,7 +57,7 @@ def collector(key: str, title: str, group: str, service: str, *, is_global: bool
 def load_all() -> dict[str, Collector]:
     """Import every collector module so they register themselves."""
     from .collectors import compute, network, storage, database, iam, platform, software, operations, cost  # noqa: F401
-    from .collectors import patchops, health, lifecycle, endusers, datasvc, security, netextras, zombie  # noqa: F401
+    from .collectors import patchops, health, lifecycle, endusers, datasvc, security, netextras, zombie, diskspace  # noqa: F401
     return COLLECTORS
 
 

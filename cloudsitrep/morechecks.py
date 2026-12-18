@@ -471,6 +471,7 @@ def run_more(res, check, add, R, instances) -> None:
 
     _end_user_checks(res, check, add, R, now, acct_of)
     _zombie_check(check, add, R, now, acct_of)
+    _disk_space_check(check, add, R, acct_of)
     _data_service_checks(check, add, R, acct_of)
     _security_service_checks(check, add, R, acct_of)
     _network_extra_checks(check, add, R, acct_of)
@@ -504,6 +505,20 @@ def _zombie_check(check, add, R, now, acct_of) -> None:
             cost = f" About ${z['EstMonthlyCost']:,.2f}/month at list price." if z.get("EstMonthlyCost") not in ("", None) else ""
             add(cr, severity, "EC2 Instance", z["InstanceId"], z.get("Name"), z.get("Region"),
                 f"{z['Why']} Running {z['DaysRunning']} days.{who}{cost}", action, acct=acct_of(z))
+
+
+def _disk_space_check(check, add, R, acct_of) -> None:
+    """Critical disks (disk_space): 90% or more used, from the CloudWatch agent. Warning rows stay on the sheet."""
+    rows = R.get("disk_space", [])
+    cr = check("EC2 disk 90% or more full", "Housekeeping", ("disk_space",))
+    cr.checked = sum(1 for r in rows if r.get("UsedPct") not in ("", None))
+    for r in rows:
+        if r.get("Status") != "Critical":
+            continue
+        add(cr, "Medium", "EC2 Instance", r["InstanceId"], r.get("Name"), r.get("Region"),
+            f"{r['Why']} Disk: {r.get('Disk') or '?'}.",
+            "Free space or grow the volume (EBS volumes can be enlarged online, then extend the file system in the "
+            "OS) before the disk fills and the server stops working.", acct=acct_of(r))
 
 
 def _end_user_checks(res, check, add, R, now, acct_of) -> None:

@@ -4,6 +4,12 @@ All notable changes to CloudSitrep (named CloudCensus before 0.6.0). Dates are U
 
 Builds delivered between 0.1.0 and 0.2.0 still reported version 0.1.0; they are grouped here as 0.1.1.
 
+## [0.31.0] - 2026-12-18
+
+### Added
+
+- **Disk Space sheet (EC2 only).** New `disk_space` collector (Core group, Compute section): used and free space per disk on running EC2 instances, read from the metrics the CloudWatch agent sends (`CWAgent` namespace; `CLOUDSITREP_CWAGENT_NAMESPACE` changes it). Status is *Warning* at 80% used and *Critical* at 90%; instances with no disk metrics are listed as *No agent data* (or *Not checked* when the scan may not call `cloudwatch:ListMetrics`). SSM Quick Setup's basic agent configuration is enough; it sends only the used percentage, so Free GiB and Total GiB stay blank. A new Operations Check, *EC2 disk 90% or more full*, lists the critical disks. Read-only, works in GovCloud, costs about $0.01 per 1,000 metrics read. The scan policies now include `cloudwatch:ListMetrics`.
+
 ## [0.30.0] - 2026-12-18
 
 ### Added
