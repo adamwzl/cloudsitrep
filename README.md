@@ -4,6 +4,14 @@
 
 One run, from AWS CloudShell or a Linux or Windows machine, scans every account and region in scope and writes a single situation report. Admins get a ranked list of what to fix and the command or guide to fix it. Managers, ISSOs and auditors get a marked, dated report they can accept as it is, without console access and without anyone reworking it in a spreadsheet. Nothing is installed in the accounts and nothing is changed: every AWS call is a read-only Describe, List or Get.
 
+## See a sample report
+
+[Open the sample report](https://adamwzl.github.io/cloudsitrep/sample/sample-report.html) (HTML, opens in the browser) or [download the Excel workbook](https://adamwzl.github.io/cloudsitrep/sample/sample-report.xlsx). It covers a fictional organization and was made by the real report writer from invented data (`tools/make_sample.py`). **Sample data only: no real AWS account was scanned.**
+
+<a href="https://adamwzl.github.io/cloudsitrep/sample/sample-report.html"><img src="site/img/sample-dashboard.jpg" alt="Dashboard of the sample report" width="32%"></a>
+<a href="https://adamwzl.github.io/cloudsitrep/sample/sample-report.html#sheet=Briefing"><img src="site/img/sample-briefing.jpg" alt="Briefing sheet of the sample report" width="32%"></a>
+<a href="https://adamwzl.github.io/cloudsitrep/sample/sample-report.html#sheet=Disk%20Space"><img src="site/img/sample-disk-space.jpg" alt="Disk Space sheet of the sample report" width="32%"></a>
+
 ## Who it's for
 
 - **Cloud and system administrators and IT operations teams** who keep AWS workloads patched, supported and secure across many accounts, in commercial AWS and GovCloud (US).

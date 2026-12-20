@@ -18,6 +18,7 @@
     <nav aria-label="Main">
       <ul>
         <li><a href="#features">Features</a></li>
+        <li><a href="#sample">Sample report</a></li>
         <li><a href="#quick-start">Quick start</a></li>
         <li><a href="https://github.com/adamwzl/cloudsitrep/blob/main/docs/HOW-TO.md" rel="noopener">Docs</a></li>
         <li><a href="https://github.com/adamwzl/cloudsitrep" rel="noopener">GitHub</a></li>
@@ -103,7 +104,32 @@
     </div>
   </section>
 
-  <section aria-labelledby="not">
+  <section id="sample" aria-labelledby="sample-h">
+    <div class="wrap">
+      <h2 id="sample-h">See a sample report</h2>
+      <p>A full report for a fictional organization, made by the real report writer from invented data: two Regions, nine instances, a server past end of support, a nearly full disk and an idle instance. <strong>Sample data only: no real AWS account was scanned.</strong></p>
+      <div class="actions">
+        <a class="btn" href="sample/sample-report.html">Open the sample report (HTML)</a>
+        <a class="btn secondary" href="sample/sample-report.xlsx" download>Download the Excel workbook</a>
+      </div>
+      <div class="shots">
+        <figure>
+          <a href="sample/sample-report.html"><img src="img/sample-dashboard.jpg" alt="Dashboard of the sample report: patch compliance, exploited CVEs, end of support, full disks, cost and the top 5 to fix" width="1265" height="800" loading="lazy"></a>
+          <figcaption>Dashboard: the figures that matter, and what to fix first.</figcaption>
+        </figure>
+        <figure>
+          <a href="sample/sample-report.html#sheet=Briefing"><img src="img/sample-briefing.jpg" alt="Briefing sheet of the sample report: verdict Needs action, in plain sentences, with the ranked fix list" width="1265" height="800" loading="lazy"></a>
+          <figcaption>Briefing: one page for managers and auditors, with a verdict in plain sentences.</figcaption>
+        </figure>
+        <figure>
+          <a href="sample/sample-report.html#sheet=Disk%20Space"><img src="img/sample-disk-space.jpg" alt="Disk Space sheet of the sample report: one Critical disk at 94 percent, one Warning at 84 percent, the rest OK or without agent data" width="1265" height="800" loading="lazy"></a>
+          <figcaption>Disk Space: every EC2 disk from the CloudWatch agent, worst first.</figcaption>
+        </figure>
+      </div>
+    </div>
+  </section>
+
+  <section class="alt" aria-labelledby="not">
     <div class="wrap">
       <h2 id="not">What it is not</h2>
       <ul class="list">
@@ -116,7 +142,7 @@
     </div>
   </section>
 
-  <section class="alt" id="quick-start" aria-labelledby="qs">
+  <section id="quick-start" aria-labelledby="qs">
     <div class="wrap">
       <h2 id="qs">Quick start</h2>
       <p>In AWS CloudShell or on a locked-down machine, with nothing to install: download <code>cloudsitrep-portable.zip</code> from the <a href="https://github.com/adamwzl/cloudsitrep/releases/latest" rel="noopener">latest release</a>. It holds the whole tool and its two dependencies.</p>

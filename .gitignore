@@ -10,3 +10,7 @@ output/
 *.xlsx
 cloudsitrep_*_csv/
 cloudsitrep_*.json
+# Scratch output of tools/make_sample.py
+_sample_out/
+# ... but the published sample workbook is part of the website
+!site/sample/sample-report.xlsx

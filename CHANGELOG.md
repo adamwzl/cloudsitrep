@@ -6,6 +6,10 @@ Builds delivered between 0.1.0 and 0.2.0 still reported version 0.1.0; they are 
 
 ## [Unreleased]
 
+### Added
+
+- **Sample report on the website and README.** A full HTML report and Excel workbook for a fictional organization, plus screenshots, at https://adamwzl.github.io/cloudsitrep/ (section *See a sample report*). `tools/make_sample.py OUTDIR` builds them with the real report writer from invented data in a mocked AWS (moto, from the dev extra); it never reaches real AWS, and a test checks the output stays unbranded and fictional.
+
 ### Changed
 
 - **Open Ports (Inspector) always has a sheet, and says why it is empty.** It used to be left out when Inspector returned nothing, with no reason given. Now the sheet stays and names the Regions where Inspector EC2 scanning is off (open-port findings exist only for EC2, so an account where Inspector scans only container images has none) or where Inspector is not activated, and points to the Security Group Rules sheet's `OpenToWorld` column meanwhile.
