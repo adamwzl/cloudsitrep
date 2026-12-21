@@ -56,8 +56,41 @@ def _kev_due(detail: str) -> str:
 
 # ---- fix commands -------------------------------------------------------------------------------
 
+_PLAIN = re.compile(r"[A-Za-z0-9._:/@+=,-]*")
+_OPEN, _CLOSE = "\x02", "\x03"      # wrap a quoted value that is only safe in bash; flag_commands() resolves them
+_FLAG = "# check first: a name has special characters - bash only: "
+BASH_ONLY = "Bash only (CloudShell, Linux). Do not paste these into PowerShell or cmd.exe."
+
+
 def _q(v) -> str:
-    return shlex.quote(str(v))
+    """shlex.quote for a value that came from AWS. Quoting is right for bash only: a value outside the plain
+    set is marked, and flag_commands() then comments out the command line that holds it."""
+    text = str(v if v is not None else "")
+    quoted = shlex.quote(text.replace(_OPEN, "").replace(_CLOSE, ""))
+    return quoted if _PLAIN.fullmatch(text) else _OPEN + quoted + _CLOSE
+
+
+def q_text(v) -> str:
+    """A value inside a sentence of advice (not a command line): quoted when plain, else a pointer to the column."""
+    text = str(v if v is not None else "")
+    return shlex.quote(text) if _PLAIN.fullmatch(text) else "<ID from the Resource column: it has special characters>"
+
+
+def _printable(text: str) -> str:
+    return "".join(ch if ch.isprintable() else (f"\\u{ord(ch):04x}" if ord(ch) < 0x10000 else f"\\U{ord(ch):08x}")
+                   for ch in text)
+
+
+def flag_commands(cmd: str, raw: bool = False) -> str:
+    """Resolve the markers _q() leaves. raw=True: the bash command exactly as written (for the bash fix script).
+    Otherwise every line that holds a value outside the plain set is commented out with a reason, so it cannot
+    be pasted by mistake into PowerShell or cmd.exe, where quoting works differently."""
+    if _OPEN not in cmd:
+        return cmd
+    if raw:
+        return cmd.replace(_OPEN, "").replace(_CLOSE, "")
+    cmd = re.sub(_OPEN + "(.*?)" + _CLOSE, lambda m: _OPEN + _printable(m.group(1)), cmd, flags=re.S)
+    return "\n".join(_FLAG + line.replace(_OPEN, "").strip() if _OPEN in line else line for line in cmd.split("\n"))
 
 
 def _one_line(text) -> str:
@@ -79,10 +112,14 @@ def _run_patch(ids, region, operation="Install") -> str:
     return ("aws ssm send-command --document-name AWS-RunPatchBaseline "
             f"--parameters Operation={operation},RebootOption={reboot} "
             f"--targets Key=InstanceIds,Values={_q(','.join(ids))} --region {_q(region)} "
-            f"--comment {_q('Patch fix: ' + operation.lower())}")
+            f"--comment {shlex.quote('Patch fix: ' + operation.lower())}")
 
 
-def replacement_command(replaced_by: str, region: str) -> str:
+def replacement_command(replaced_by: str, region: str, raw: bool = False) -> str:
+    return flag_commands(_replacement_command(replaced_by, region), raw)
+
+
+def _replacement_command(replaced_by: str, region: str) -> str:
     """For instances an Auto Scaling group or Beanstalk environment replaces: fix the source, not the copy."""
     kind, _, name = replaced_by.partition(":")
     if kind == "asg":
@@ -97,7 +134,11 @@ def replacement_command(replaced_by: str, region: str) -> str:
     return ""
 
 
-def command_for(check: str, rtype: str, ids: list[str], region: str, name: str = "") -> str:
+def command_for(check: str, rtype: str, ids: list[str], region: str, name: str = "", raw: bool = False) -> str:
+    return flag_commands(_command_for(check, rtype, ids, region, name), raw)
+
+
+def _command_for(check: str, rtype: str, ids: list[str], region: str, name: str = "") -> str:
     """The CLI command that fixes `check` for these resources ('' when there is no safe one-liner)."""
     if not ids:
         return ""
@@ -274,11 +315,12 @@ def fix_command_rows(findings) -> list[dict]:
         ids = sorted(dict.fromkeys(g["ids"]))
         batches = [ids[n:n + 50] for n in range(0, len(ids), 50)] if not rb else [ids]
         for b in batches:
-            cmd = replacement_command(rb, region) if rb else command_for(check, rtype, b, region)
-            level = risk_for(check, cmd)
+            marked = _replacement_command(rb, region) if rb else _command_for(check, rtype, b, region)
+            cmd, raw = flag_commands(marked), flag_commands(marked, raw=True)
+            level = risk_for(check, raw)
             rows.append({"Severity": g["severity"], "Risk": risk_label(level),
                          "Due": g["due"], "Check": check, "Account": acct,
-                         "Region": region, "Resources": len(b), "Command": cmd,
+                         "Region": region, "Resources": len(b), "Command": cmd, "_raw": raw,
                          "Impact": notes_for(check, cmd).get("impact", ""),
                          "ResourceIds": ", ".join(b), "_ids": list(b), "FindingIds": ", ".join(sorted(set(g["fids"])))[:2000]})
     sev = {"High": 0, "Medium": 1, "Low": 2}
@@ -288,6 +330,7 @@ def fix_command_rows(findings) -> list[dict]:
 
 def write_fix_commands_txt(rows: list[dict], path: Path, title: str) -> Path:
     lines = [f"# {title}",
+             f"# {BASH_ONLY}",
              "# Commands that fix the findings in this report. Nothing here has been run.",
              "# Review each one, run it with an operator role, and re-run the scan to confirm.",
              "# Commands marked 'Risk: Review first' can interrupt users or delete data: use a change window.", ""]
@@ -346,16 +389,31 @@ def _snow_env(name: str, default: str = "") -> str:
     return os.environ.get(f"CLOUDSITREP_SNOW_{name}", default).strip()
 
 
-def _description(f, plain: bool = True) -> str:
-    parts = [f"Check: {f.check}", f"Resource: {f.resource_type} {f.resource}" + (f" ({f.name})" if f.name else ""),
-             f"Account: {f.account}  Region: {f.region}", f"Detail: {f.detail}", f"Action: {f.action}",
-             f"First seen: {f.first_seen}  Due: {f.due} ({f.due_basis})"]
+_JIRA_WIKI = re.compile(r"([\\\[\]{}!|*_^~+?])")
+
+
+def _jira_escape(text) -> str:
+    """Text for a Jira Description, which Jira renders as wiki markup: a backslash before each markup character
+    (links [..], images !..!, macros {..}, tables |, bold *, emphasis _ and the like) shows it literally."""
+    return _JIRA_WIKI.sub(r"\\\1", _one_line(text))
+
+
+def _description(f, plain: bool = True, jira: bool = False) -> str:
+    e = _jira_escape if jira else _one_line
+    parts = [f"Check: {e(f.check)}",
+             f"Resource: {e(f.resource_type)} {e(f.resource)}" + (f" ({e(f.name)})" if f.name else ""),
+             f"Account: {e(f.account)}  Region: {e(f.region)}", f"Detail: {e(f.detail)}", f"Action: {e(f.action)}",
+             f"First seen: {e(f.first_seen)}  Due: {e(f.due)} ({e(f.due_basis)})"]
     if getattr(f, "fix", ""):
-        parts.append("Fix command (review before running):\n" + f.fix)
+        if jira:     # a literal block: wiki markup inside is not interpreted, only its own closing tag could end it
+            parts.append("Fix command (review before running):\n{noformat}\n"
+                         + str(f.fix).replace("{noformat", "{ noformat") + "\n{noformat}")
+        else:
+            parts.append("Fix command (review before running):\n" + f.fix)
     from .checkdocs import reference_for
     if reference_for(f.check):
-        parts.append(f"Reference: {reference_for(f.check)}")
-    parts.append(f"CloudSitrep finding ID: {f.finding_id}")
+        parts.append(f"Reference: {reference_for(f.check)}")     # our own fixed URL: escaping would break the link
+    parts.append(f"CloudSitrep finding ID: {e(f.finding_id)}")
     return "\n".join(parts)
 
 
@@ -413,15 +471,19 @@ def read_jira_export(path: Path) -> dict[str, dict]:
     if key_i is None:
         raise ValueError(f"{path}: no 'Issue key' column - export the issues from a Jira search as CSV")
     label_i = [n for n, h in enumerate(head) if h in ("labels", "label")]
+    summ_i = next((n for n, h in enumerate(head) if h == "summary"), None)
     stat_i = next((n for n, h in enumerate(head) if h == "status"), None)
     prio_i = next((n for n, h in enumerate(head) if h == "priority"), None)
     for r in rows[1:]:
         if len(r) <= key_i or not r[key_i].strip():
             continue
-        text = " ".join(r[n] for n in label_i if n < len(r)) or " ".join(r)
+        # the Labels column; with none, only the Summary (never descriptions or comments, where anyone can type a CS- ID)
+        text = " ".join(r[n] for n in label_i if n < len(r)) if label_i else (
+            r[summ_i] if summ_i is not None and summ_i < len(r) else "")
         for fid in _CS_ID.findall(text):
-            out[fid] = {"key": r[key_i].strip(), "status": r[stat_i].strip() if stat_i is not None and stat_i < len(r)
-                        else "", "priority": r[prio_i].strip() if prio_i is not None and prio_i < len(r) else ""}
+            out[fid] = {"key": _safe(r[key_i].strip()),
+                        "status": _safe(r[stat_i].strip()) if stat_i is not None and stat_i < len(r) else "",
+                        "priority": _safe(r[prio_i].strip()) if prio_i is not None and prio_i < len(r) else ""}
     return out
 
 
@@ -466,14 +528,14 @@ def write_jira(res: ScanResult, findings, resolved, folder: Path, base: str) -> 
             if not hit:
                 n_new += 1
                 wn.writerow([summary(f), itype, _JIRA_PRIORITY.get(f.severity, "Medium"), f.due, *labels,
-                             _safe(_description(f))])
+                             _safe(_description(f, jira=True))])
                 continue
             was_done = hit["status"].lower() in done_words
             n_reopen += was_done
             n_upd += 1
             wu.writerow([hit["key"], summary(f), hit["priority"] or _JIRA_PRIORITY.get(f.severity, "Medium"), f.due,
                          reopen if was_done else hit["status"], "",
-                         *labels, _safe(_description(f))])
+                         *labels, _safe(_description(f, jira=True))])
         for f in resolved:
             hit = known.get(f.finding_id)
             if not hit:

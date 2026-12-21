@@ -405,7 +405,8 @@ def _rebuild(src: Path, dest: Path) -> int:
         print(f"  Cannot rebuild: {'bash' if not bash else str(script)} not found.")
         return 127
     env = dict(os.environ, PYTHON=sys.executable)
-    return subprocess.run([bash, str(script), str(dest)], env=env).returncode  # nosec B603
+    # fixed working folder (the checkout, not wherever the user ran this from); the script runs python with -I
+    return subprocess.run([bash, str(script), str(dest)], env=env, cwd=str(src)).returncode  # nosec B603
 
 
 def _verify_bundle(folder: Path) -> tuple:

@@ -24,12 +24,17 @@ if sys.version_info < (3, 9):
 
 import atexit  # noqa: E402 - after the version check, so old Pythons get a clear message
 import hashlib  # noqa: E402
+import importlib.machinery  # noqa: E402
 import os  # noqa: E402
 import shutil  # noqa: E402
 import tempfile  # noqa: E402
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-CODE = (".py", ".sh", ".cmd", ".bat", ".ps1", ".pth", ".so", ".pyd", ".dll", ".pyc")
+# Every file name ending that is code, or can start code: all the suffixes this Python imports (.py, .pyc,
+# .so / .pyd extension modules incl. tagged ones like .cpython-312-x86_64-linux-gnu.so; .pyw only on Windows,
+# so it is named too) plus scripts and .pth files. Taken from importlib so the list can't fall behind.
+CODE = tuple(sorted({s.lower() for s in importlib.machinery.all_suffixes()} |
+                    {".py", ".pyw", ".pyc", ".pyd", ".so", ".dll", ".pth", ".sh", ".cmd", ".bat", ".ps1"}))
 
 
 def private_bytecode_cache() -> str:
@@ -112,10 +117,15 @@ def _has(module: str, paths) -> bool:
     return any(os.path.isdir(os.path.join(p, module)) for p in paths if p)
 
 
+LATE: list = []     # import_path() puts the user site here: main() appends it after the standard library
+
+
 def import_path() -> list:
     """The tool, the bundled openpyxl, and boto3: the one already installed for this Python if
-    there is one (CloudShell keeps it current), otherwise the bundled, pinned copy."""
+    there is one (CloudShell keeps it current), otherwise the bundled, pinned copy. The user site, when
+    that is where boto3 is, is not in the returned list but in LATE, to go after everything else."""
     paths = [HERE, os.path.join(HERE, "vendor")]
+    del LATE[:]
     system = [p for p in sys.path if p and os.path.isdir(p)]
     user = ""
     try:
@@ -128,7 +138,9 @@ def import_path() -> list:
     elif _has("boto3", system):
         installed = True
     elif user and _has("boto3", [user]):
-        paths.append(user)
+        # LATE, not `paths`: the user site goes after the standard library, so a json.py or ssl.py that is
+        # sitting in it can never shadow the real module (boto3 is still found there)
+        LATE.append(user)
         installed = True
     else:
         installed = False
@@ -187,7 +199,8 @@ def main(argv) -> int:
     if rc:
         return rc
     os.umask(0o077)       # reports describe the whole account: every file written is private
-    sys.path[:] = import_path() + [p for p in sys.path if p not in ("", ".", HERE)]
+    front = import_path()
+    sys.path[:] = front + [p for p in sys.path if p not in ("", ".", HERE)] + LATE
     import warnings
     warnings.filterwarnings("ignore", message=".*Boto3 will no longer support Python.*")
     from cloudsitrep.cli import main as cli

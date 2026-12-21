@@ -21,6 +21,8 @@ Some read-only actions return more than CloudSitrep reports. The tool keeps only
 - `lambda:ListFunctions` returns each function's **environment variables**.
 - `ec2:DescribeLaunchTemplateVersions` and `autoscaling:DescribeLaunchConfigurations` return **user data**.
 - `elasticbeanstalk:DescribeConfigurationSettings` returns environment properties, which often hold settings and keys.
+- `ssm:ListCommands` returns Run Command **parameters** (inline scripts can hold passwords), and `ssm:ListCommandInvocations` with details returns command **output**. CloudSitrep reads only the operation and status.
+- `ssm:GetMaintenanceWindowTask` returns task invocation parameters. CloudSitrep reads only the operation and status.
 
 So keep secrets in Secrets Manager or Parameter Store, not in environment variables, user data or environment properties, and treat the scan role's credentials (and the hub identity that can assume the member role) as sensitive. The member role trusts only the named hub role (`HubRoleName`), not every principal in the hub account.
 
@@ -30,6 +32,10 @@ So keep secrets in Secrets Manager or Parameter Store, not in environment variab
 - **`update` installs only a release GitHub marks immutable.** If the flag is missing or false it stops before downloading anything and changes nothing.
 - Each zip is signed with Sigstore in GitHub Actions. `gh release verify vX.Y.Z --repo adamwzl/cloudsitrep` and `gh release verify-asset vX.Y.Z cloudsitrep-portable.zip --repo adamwzl/cloudsitrep` check a release and the zip against GitHub's record of it; the Sigstore steps are in [docs/OFFLINE-UPDATE.md](docs/OFFLINE-UPDATE.md) and `CLOUDSHELL.md`.
 - The bundled third-party packages are pinned by SHA-256 (`tools/requirements/`) and fetched only from PyPI.
+
+## Git / pip install
+
+`pip install .` from a git clone uses the current `main` branch and resolves boto3 and openpyxl from PyPI unpinned, so it has none of the release zip's checks: no immutable signed release, no SHA-256 manifest, no pinned and hashed packages, no launcher isolation. `tools/from-git.sh` does pin and hash the packages and writes a manifest, but builds whatever the checkout holds, unsigned. Both are fine for trying CloudSitrep or a lab. Use the release zip in production. `git clone --branch vX.Y.Z` pins the source to a release tag.
 
 ## Findings and fixes
 

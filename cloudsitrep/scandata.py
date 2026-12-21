@@ -23,12 +23,18 @@ SUFFIX = " - Scan Data.json.gz"
 FIRST_VERSION = "0.30.0"      # the first release whose report zips carry scan data
 KEEP_EXTRAS = ("resumed",)
 # Files come from other people (combine), so they are limited and checked, never trusted. A big scan's data is
-# tens of MB; 1 GiB leaves a wide margin and still stops a decompression bomb.
-MAX_BYTES = 1 << 30
+# tens of MB; 256 MiB leaves a wide margin and still stops a decompression bomb.
+MAX_BYTES = 256 << 20
 _PARTITION = re.compile(r"aws(-[a-z]+)*")
 _ACCOUNT = re.compile(r"[0-9]{12}")
 _MULTI = re.compile(r"[0-9]{1,6} accounts")        # runner/combine name a multi-account result "N accounts"
-_CONTROL = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")   # keeps tab, LF and CR
+# control characters (keeps tab, LF and CR), C1 controls, lone surrogates (a later utf-8 write would raise on them),
+# and bidi controls (they reorder text on screen)
+_CONTROL = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\ud800-\udfff\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]")
+# resource IDs and Regions end up in generated commands: check their shape (lenient, any partition)
+_REGION = re.compile(r"[a-z]{2}(-[a-z]+)+-\d{1,2}")
+_ID_FIELDS = {"InstanceId": re.compile(r"(i|mi)-[0-9a-f]{1,17}"), "VolumeId": re.compile(r"vol-[0-9a-f]{1,17}"),
+              "SnapshotId": re.compile(r"snap-[0-9a-f]{1,17}"), "AllocationId": re.compile(r"eipalloc-[0-9a-f]{1,17}")}   # ImageId is left out: launch templates can hold resolve:ssm:..., and it never reaches a command
 
 
 class ScanDataError(Exception):
@@ -172,6 +178,17 @@ def _read_bytes(path: Path) -> bytes:
         raise ScanDataError(f"could not read {path}: {exc}") from None
 
 
+def _check_row(row: dict, bad) -> None:
+    """Refuse a row whose Region or resource ID is not shaped like AWS's (empty is fine)."""
+    for field, pat in _ID_FIELDS.items():
+        v = row.get(field)
+        if v not in (None, "") and (not isinstance(v, str) or not pat.fullmatch(v)):
+            bad(field, v)
+    v = row.get("Region")
+    if v not in (None, "", "global") and (not isinstance(v, str) or not _REGION.fullmatch(v)):
+        bad("Region", v)
+
+
 def _check(r: dict, name: str) -> None:
     """Refuse a result whose partition, accounts or shape would be unsafe to use in file names and commands."""
     def bad(what, v):
@@ -193,6 +210,13 @@ def _check(r: dict, name: str) -> None:
             bad(key, type(r[key]).__name__)
     if not all(isinstance(k, str) for k in r.get("collectors") or []):
         bad("collectors", "")
+    for rows in (r.get("rows") or {}).values():
+        for row in rows if isinstance(rows, list) else []:
+            if isinstance(row, dict):
+                _check_row(row, bad)
+    for row in r.get("errors") or []:
+        if isinstance(row, dict):
+            _check_row({"Region": row.get("Region")}, bad)
     if not isinstance(r.get("started"), datetime) or (r.get("finished") is not None
                                                       and not isinstance(r["finished"], datetime)):
         bad("start/finish time", r.get("started"))

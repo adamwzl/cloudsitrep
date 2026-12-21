@@ -70,7 +70,9 @@ def pip(*args: str) -> None:
     # --isolated: pip ignores every PIP_* variable (PIP_INDEX_URL, PIP_EXTRA_INDEX_URL, PIP_FIND_LINKS ...) and
     # its config files, so no other index can supply a package; proxy variables (HTTPS_PROXY) still work
     env = {k: v for k, v in os.environ.items() if not k.startswith("PIP_")}
-    subprocess.run([sys.executable, "-m", "pip", "--isolated", *args], check=True, env=env)  # nosec B603
+    # -I and a fixed working folder: a pip.py or similar in the folder you ran from is never imported
+    subprocess.run([sys.executable, "-I", "-m", "pip", "--isolated", *args], check=True, env=env,  # nosec B603
+                   cwd=str(ROOT))
 
 
 def git_info(source: Path) -> dict:

@@ -160,7 +160,7 @@ def fit(s, px: float) -> str:
 
 
 def _name(row, id_key) -> str:
-    n, i = row.get("Name") or "", row.get(id_key) or ""
+    n, i = clean(row.get("Name") or ""), clean(row.get(id_key) or "")
     return f"{n} ({i})" if n and i else (n or i)
 
 

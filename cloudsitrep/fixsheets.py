@@ -93,8 +93,12 @@ def write_fix_commands(wb, ops, kit) -> None:
         row[impact_col - 1].alignment = Alignment(wrap_text=True, vertical="top")
         if row[risk_col - 1].value == "Review first":
             row[risk_col - 1].fill = review_fill
+    from .tickets import BASH_ONLY
+    cmd_col = cols.index("Command") + 1
+    sh.cell(row=1, column=cmd_col).value = BASH_ONLY        # row 1 is the navigation bar's row; its links stop at D
+    sh.cell(row=1, column=cmd_col).font = Font(bold=True, color="C00000")
     sh.append(())
-    sh.append(("", "", "These are never run automatically. Review each command, run it with an operator role, "
+    sh.append(("", "", BASH_ONLY + " These are never run automatically. Review each command, run it with an operator role, "
                        "then re-run the scan to confirm. Also saved as '... - Fix Commands.txt', and as two scripts "
                        "that preview and run them check by check: '... - Fix Script - Low Risk.sh' (protection, "
                        "logging, scanning) and '... - Fix Script - Review First.sh' (changes that can interrupt "

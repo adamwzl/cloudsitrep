@@ -87,10 +87,26 @@ def handling_note(marking: str) -> str:
     return HANDLING.get(marking, "Handle according to the marking above.")
 
 
+HEADER_MAX = 255   # Excel's limit for one header/footer section
+
+
+def header_text(marking: str) -> str:
+    """The banner as print header/footer text: '&' starts a code there (&T time, &P page...), so it is doubled;
+    the result is cut to Excel's 255-character limit without splitting a '&&' pair."""
+    text = " ".join(str(marking).split()).replace("&", "&&")
+    if len(text) > HEADER_MAX:
+        text = text[:HEADER_MAX]
+        trailing = len(text) - len(text.rstrip("&"))
+        if trailing % 2:
+            text = text[:-1]
+    return text
+
+
 def apply_print_marking(wb, marking: str) -> None:
     """Banner at the top and bottom of every printed page of every sheet."""
     if not marking:
         return
+    marking = header_text(marking)
     for ws in wb.worksheets:
         for hf in (ws.oddHeader, ws.oddFooter, ws.evenHeader, ws.evenFooter, ws.firstHeader, ws.firstFooter):
             hf.center.text = marking

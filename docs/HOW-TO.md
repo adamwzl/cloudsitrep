@@ -80,6 +80,8 @@ Every run also checks each bundled file against its manifest and refuses to star
 
 ### Option B: git, in CloudShell or on Linux
 
+**Note:** This path builds the current `main` branch (or the tag you clone). The packages are pinned and hashed, but nothing is signed and there is no immutable release behind it. Fine for trying it out or a lab; use the [release zip](#option-a-the-release-zip-recommended-and-the-only-option-for-production) in production. To pin to a release, clone it with `git clone --branch v0.34.0 https://github.com/adamwzl/cloudsitrep ~/cloudsitrep-src`.
+
 This builds the same bundle a release holds (pinned packages, SBOM, integrity manifest), locally and unsigned. It takes about a minute and needs internet access to PyPI.
 
 ```bash
@@ -218,6 +220,8 @@ cd ~/cloudsitrep-src && python3 -m pip install --user .
 cloudsitrep              # opens the menu
 ```
 
+**Note:** This path installs the current `main` branch and takes boto3 and openpyxl from PyPI unpinned, so it has none of the release zip's checks (immutable signed release, SHA-256 manifest, pinned and hashed packages, launcher isolation). Fine for trying it out or a lab; use the [release zip](#option-a-the-release-zip-recommended-and-the-only-option-for-production) in production. To pin to a release, clone it with `git clone --branch v0.34.0 https://github.com/adamwzl/cloudsitrep.git ~/cloudsitrep-src`.
+
 If `cloudsitrep` isn't found, use `python3 -m cloudsitrep`. To update later: `cd ~/cloudsitrep-src && git pull && python3 -m pip install --user .` (menu **7** does the pull, then reminds you to reinstall). The commands you can give it instead of the menu are listed in the [README's quick start](../README.md#quick-start) and in [The command line](#the-command-line) below (`cloudsitrep <command>` and `./run.sh <command>` are the same).
 
 **Second option: the portable release zip.** Nothing to install; pinned, signed and checksummed, and the build to use in production (see [Option A](#option-a-the-release-zip-recommended-and-the-only-option-for-production)):
@@ -300,7 +304,7 @@ It remembers every answer (never credentials) in `~/cloudsitrep-output/.cloudsit
 
 The groups for `-s` are `core`, `ssm`, `patching`, `ops`, `iam`, `stack` and `cost`. You can also pass resource-type keys such as `ec2_instances`. Formats for `-f` are `xlsx`, `html`, `csv` and `json` (default `xlsx,html`).
 
-`./run.sh` on its own opens the menu; with options (`./run.sh -s ...`) it scans, the same as `./run.sh scan -s ...`. With no terminal, as in cron or a scheduled task, a bare `./run.sh` runs a full scan, so a scheduled job doesn't wait at the menu. See `./run.sh scan --help` for every option.
+`./run.sh` on its own opens the menu; with options (`./run.sh -s ...`) it scans, the same as `./run.sh scan -s ...`. With no terminal, as in cron or a scheduled task, a bare `./run.sh` runs a full scan, but a schedule should call `./run.sh scan` explicitly: a bare `./run.sh` opens the menu whenever it has a terminal (for example under `ssh -t` or tmux). See `./run.sh scan --help` for every option.
 
 The exit code tells a scheduler how it went: 0 complete, 3 partial (some data couldn't be read; the report is still written), 4 failed, 2 usage or credentials error, 5 integrity check failed.
 

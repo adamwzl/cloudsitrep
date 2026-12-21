@@ -50,7 +50,7 @@ def api_of(message: str) -> str:
 
 def _safe(value: str, pattern: re.Pattern, fallback: str = "?") -> str:
     v = scrub(str(value or "")).strip()
-    return v if pattern.match(v) else fallback
+    return v if pattern.fullmatch(v) else fallback
 
 
 def problem_lines(errors: list[dict]) -> list[str]:
@@ -84,7 +84,7 @@ def report(doc: dict) -> str:
         f"Scan made by:        {_safe(doc.get('tool_version'), re.compile(r'^[0-9A-Za-z.+-]{1,40}$'), 'unknown (before 0.29)')}",
         f"Python / platform:   {platform.python_version()} / {platform.system()}",
         f"Partition:           {partition}",
-        f"Regions scanned:     {len(regions)} ({', '.join(r for r in regions if _REGION.match(str(r)))})",
+        f"Regions scanned:     {len(regions)} ({', '.join(r for r in regions if _REGION.fullmatch(str(r)))})",
         f"Scan started (UTC):  {str(doc.get('started') or '')[:16]}",
         f"Scan status:         {_safe(doc.get('status'), re.compile(r'^(Complete|Partial|Failed)$'))}",
         f"Problems:            {sev.get('error', 0)} error, {sev.get('partial', 0)} partial, "

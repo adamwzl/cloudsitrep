@@ -4,6 +4,24 @@ All notable changes to CloudSitrep (named CloudCensus before 0.6.0). Dates are U
 
 Builds delivered between 0.1.0 and 0.2.0 still reported version 0.1.0; they are grouped here as 0.1.1.
 
+## [Unreleased]
+
+### Security
+
+From a security review of 0.34.0 (no finding lets a scan change anything in AWS).
+
+- **A resource name can no longer blow up the HTML report.** A VPC or subnet named `{{DATA}}` copied the whole report into every row of the network diagram's "Not drawn" table (a regression in 0.33.0; a test made a 1.6 GB file). The page is now filled in one pass, so text from AWS is never read as a placeholder, and diagram names are cleaned.
+- **Fix commands are marked as bash-only.** They are quoted for bash (CloudShell, Linux); pasted into PowerShell or cmd.exe, a crafted name could break out of the quotes. The Fix Commands sheet and the .txt now say so, and a command holding a name with unusual characters is shown commented out (`# check first: ...`) so it can't be pasted by mistake. The bash fix scripts are unchanged.
+- **`combine` checks more of what it reads.** Instance, volume, snapshot and Elastic IP IDs and Regions must look like AWS's, or the file is refused. Lone surrogates, C1 control characters and text-direction controls are removed. The size limit is 256 MiB (was 1 GiB). CSV header cells are made safe like the values. A marking taken from the input files is checked like `--marking` is.
+- **The portable zip's integrity check covers `.pyw` files**, which Python on Windows imports like `.py`; the list now comes from Python itself.
+- **Code in the folder you run from is never imported:** `python3 -m cloudsitrep`, the git build (`tools/from-git.sh`) and `update`'s rebuild no longer pick up a `boto3.py` or `pip/` lying there. The launcher puts the user site-packages after the standard library.
+- **The release workflow runs pip-audit in its own read-only job**, not in the job that signs and uploads the release.
+- Jira ticket text escapes Jira markup, so a resource name can't become a link or an image; a Jira export is matched on Labels (or the Summary), never on free text. Excel print headers show an `&` in the marking literally. Cells longer than Excel's 32,767-character limit are cut with a marker.
+
+### Changed
+
+- The quick start and SECURITY.md say plainly that the git and pip install paths don't have the release zip's checks, and how to pin a release with `git clone --branch`. SECURITY.md lists three more Systems Manager reads the read-only role allows (CloudSitrep doesn't keep their contents). Schedules should call `./run.sh scan` explicitly.
+
 ## [0.34.0] - 2026-12-21
 
 ### Changed

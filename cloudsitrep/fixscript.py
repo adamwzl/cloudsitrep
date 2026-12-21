@@ -607,11 +607,12 @@ def write_fix_script(rows: list[dict], path: Path, title: str, marking: str = ""
     review = risk == "review"
     groups = []
     for r in rows:
-        body, needs, manual = _build(r["Command"], review)
+        cmd = r.get("_raw", r["Command"])     # the bash command itself, not the flagged copy-paste text
+        body, needs, manual = _build(cmd, review)
         ids = r.get("_ids") or [i for i in str(r.get("ResourceIds", "")).split(", ") if i]
         groups.append({"row": r, "body": body, "needs": sorted(needs), "manual": manual, "ids": ids,
-                       "deletes": bool(_DELETES.search(r["Command"])),
-                       "notes": notes_for(r["Check"], r["Command"]) or notes_for("", "unknown")})
+                       "deletes": bool(_DELETES.search(cmd)),
+                       "notes": notes_for(r["Check"], cmd) or notes_for("", "unknown")})
     used = {}
     for g in groups:
         for var in g["needs"]:

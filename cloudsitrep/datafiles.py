@@ -57,7 +57,7 @@ def write_csv(res: ScanResult, directory: Path, ops=None) -> Path:
         cols = _columns(rows)
         with open(directory / f"{safe_filename(col.title)}.csv", "w", newline="", encoding="utf-8") as fh:
             w = csv.DictWriter(fh, fieldnames=cols)
-            w.writeheader()
+            w.writerow({c: _csv_safe(c) for c in cols})     # the header, neutralised like the values
             for r in rows:
                 w.writerow({c: _csv_safe(r.get(c, "")) for c in cols})
     for title, rows in extra:

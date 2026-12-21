@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import ipaddress
 from datetime import date, datetime, timezone
-from shlex import quote as _q
+from .tickets import q_text as _q
 
 
 PENDING_MAINT_DAYS = 30      # RDS pending maintenance applied automatically within this many days

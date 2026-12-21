@@ -113,7 +113,7 @@ def cmd_combine(args) -> int:
 
 
 def _marking(args, results: list) -> tuple[str, str]:
-    from .marking import MarkingRequired, clean_org, resolve
+    from .marking import MarkingRequired, _check_allowed, clean_org, resolve
     if args.marking is not None and args.marking.strip():
         try:
             mark = resolve(results[0].partition, args.marking, args.organization)
@@ -135,4 +135,9 @@ def _marking(args, results: list) -> tuple[str, str]:
         raise CombineError(f"these scans have different markings or CUI designations ({shown}); "
                            f"pass --marking to choose the one for the combined report")
     mark, designation = pairs.pop()
+    if mark:     # a marking read from the input files gets the same check as one typed in
+        try:
+            _check_allowed(results[0].partition, mark)
+        except ValueError as exc:
+            raise CombineError(str(exc)) from None
     return mark, (args.cui_designation or designation)

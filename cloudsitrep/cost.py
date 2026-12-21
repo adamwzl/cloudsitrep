@@ -22,12 +22,15 @@ from functools import lru_cache
 from pathlib import Path
 
 from .runner import ScanResult
+from .tickets import flag_commands
 from .util import days_since
 
 
 def _q(v) -> str:
-    """Shell-quote a value that came from AWS (or from a scan data file someone sent) before it goes into a command."""
-    return shlex.quote(str(v if v is not None else ""))
+    """Shell-quote a value that came from AWS (or from a scan data file someone sent) before it goes into a command.
+    A value outside the plain set is marked; est() and _co_fix() comment out the command line that holds it."""
+    from .tickets import _q as quote
+    return quote(v)
 
 HOURS_PER_MONTH = 730
 DATA = Path(__file__).parent / "data" / "prices.json"
@@ -130,7 +133,7 @@ def _estimates(res: ScanResult) -> list[dict]:
                     "Account": acct or res.account, "Region": region or "", "Current": current,
                     "Recommended": recommended, "MonthlySavings": round(monthly, 2), "Basis": basis,
                     "Source": "This scan", "Why": why,
-                    "Effort": effort, "Fix": fix})
+                    "Effort": effort, "Fix": flag_commands(fix)})
     for v in vols:
         size, vt = _n(v.get("SizeGiB")), str(v.get("VolumeType") or "gp3")
         rate = ebs.get(vt, ebs["gp3"])
@@ -287,7 +290,7 @@ def _instance_moves(res: ScanResult, est) -> None:
             f"aws ec2 wait instance-stopped --instance-ids {_q(iid)} --region {_q(region)}\n"
             + (f"aws ec2 modify-instance-attribute --instance-id {_q(iid)} --ena-support --region {_q(region)}\n"
                if i.get("_ena") is False else "") +
-            f"aws ec2 modify-instance-attribute --instance-id {_q(iid)} --instance-type {_q(value_arg)} "
+            f"aws ec2 modify-instance-attribute --instance-id {_q(iid)} --instance-type {shlex.quote(value_arg)} "
             f"--region {_q(region)}\n"
             f"aws ec2 start-instances --instance-ids {_q(iid)} --region {_q(region)}",
             basis=f"Estimate ({T['source']}, {T['as_of']}; on-demand)", effort="Medium")
@@ -341,6 +344,10 @@ def savings_rows(res: ScanResult) -> list[dict]:
 
 
 def _co_fix(r: dict) -> str:
+    return flag_commands(_co_fix_marked(r))
+
+
+def _co_fix_marked(r: dict) -> str:
     rid, region, rec = r.get("ResourceId", ""), r.get("Region", ""), str(r.get("Recommended", ""))
     if r.get("ResourceType") == "EC2 Instance" and rec and "idle" not in rec:
         return (f"# needs a stop/start (downtime):\naws ec2 stop-instances --instance-ids {_q(rid)} --region {_q(region)}\n"

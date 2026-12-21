@@ -22,8 +22,19 @@ def _cell(v: Any) -> Any:
     if v is None:
         return ""
     if isinstance(v, str):
-        return strip_illegal(v)
+        return _cap(strip_illegal(v))
     return v
+
+
+MAX_CELL = 32767          # Excel's limit per cell; longer text makes Excel offer to repair the file
+
+
+def _cap(text: str) -> str:
+    """`text` cut to Excel's cell limit, with a marker."""
+    if len(text) <= MAX_CELL:
+        return text
+    mark = "...(truncated)"
+    return text[:MAX_CELL - len(mark)] + mark
 
 
 def strip_illegal(text: str) -> str:
@@ -58,7 +69,7 @@ def guard_cells() -> None:
 
     def check_string(self, value):
         if isinstance(value, str):
-            value = ILLEGAL_CHARACTERS_RE.sub("", value)
+            value = _cap(ILLEGAL_CHARACTERS_RE.sub("", value))
         return original(self, value)
 
     check_string._clean = True

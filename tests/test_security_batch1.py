@@ -46,6 +46,8 @@ def _write(tmp_path, doc, name="x - Scan Data.json.gz"):
 def _commands_ok(text, hostile):
     """Every command line holding `hostile` splits (as a shell would) into one argument carrying all of it."""
     n = 0
+    text = text.replace("\x02", "").replace("# check first: a name has special characters - bash only: ", "")
+    hostile = hostile.replace("\n", "\\u000a")      # the flagged copy-paste text shows a newline escaped
     lines = [ln for ln in _logical(text) if ln.startswith("aws ")]
     assert lines
     for ln in lines:
@@ -69,14 +71,15 @@ def test_ticket_commands_quote_ids(bad):
     ids = [bad, "i-2"]
     for check in ("Missing other patches", "Never scanned by Patch Manager", "Patched but reboot pending",
                   "SSM agent out of date", "EC2 instance idle for 30 days (zombie)"):
-        cmd = tickets.command_for(check, "EC2 Instance", ids, "us-east-1")
+        cmd = tickets.command_for(check, "EC2 Instance", ids, "us-east-1", raw=True)   # the bash command (the copy-paste text is flagged)
         toks = [t for ln in _logical(cmd) for t in shlex.split(ln)]
         assert any(bad in t for t in toks), (check, cmd)
         assert not {"touch", "id", "rm"} & set(toks), (check, cmd)
 
 
 def test_patch_targets_are_one_argument():
-    cmd = tickets.command_for("Missing other patches", "EC2 Instance", ["i-1;touch /tmp/x;#", "i-1$(id)"], "us-east-1")
+    cmd = tickets.command_for("Missing other patches", "EC2 Instance", ["i-1;touch /tmp/x;#", "i-1$(id)"], "us-east-1",
+                              raw=True)
     assert "Key=InstanceIds,Values=i-1;touch /tmp/x;#,i-1$(id)" in shlex.split(cmd)
 
 

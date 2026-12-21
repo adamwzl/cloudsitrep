@@ -50,6 +50,8 @@ cd ~/cloudsitrep-src && python3 -m pip install --user .
 cloudsitrep              # opens the menu
 ```
 
+**Note:** This path installs the current `main` branch and takes boto3 and openpyxl from PyPI unpinned, so it has none of the release zip's checks (immutable signed release, SHA-256 manifest, pinned and hashed packages, launcher isolation). Fine for trying it out or a lab; use the [release zip](#2-portable-release-zip-no-install-signed) in production. To pin to a release, clone it with `git clone --branch v0.34.0 https://github.com/adamwzl/cloudsitrep.git ~/cloudsitrep-src`.
+
 Next time: `cd ~/cloudsitrep-src && git pull && python3 -m pip install --user .` (menu **7** does the pull and then reminds you to reinstall). If `cloudsitrep` isn't found, use `python3 -m cloudsitrep` instead. The report zip lands in `~/cloudsitrep-output`; download it with **Actions > Download file**.
 
 `cloudsitrep` with no arguments opens this menu:
@@ -95,7 +97,7 @@ unzip -o cloudsitrep-portable.zip && cd cloudsitrep
 ./run.sh                 # the menu (Windows: run.cmd)
 ```
 
-`./run.sh` shows the same menu as above (1 Full report ... 8 Combine scans, q Quit). `./run.sh scan` starts a full scan with no questions, and every `cloudsitrep <command>` above works as `./run.sh <command>`. Run with no terminal (cron, a scheduled job), a bare `./run.sh` still does a full scan, so existing schedules keep working.
+`./run.sh` shows the same menu as above (1 Full report ... 8 Combine scans, q Quit). `./run.sh scan` starts a full scan with no questions, and every `cloudsitrep <command>` above works as `./run.sh <command>`. Run with no terminal (cron, a scheduled job), a bare `./run.sh` still does a full scan, but schedules should call `./run.sh scan` explicitly: a bare `./run.sh` opens the menu whenever it has a terminal (for example under `ssh -t` or tmux).
 
 It also runs on networks with no internet, through VPC endpoints (`./run.sh preflight` lists the ones you need). See [CLOUDSHELL.md](CLOUDSHELL.md) and [docs/PORTABLE.md](docs/PORTABLE.md); to update there, see [docs/OFFLINE-UPDATE.md](docs/OFFLINE-UPDATE.md).
 

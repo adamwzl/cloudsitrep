@@ -540,17 +540,20 @@ def write_html(res: ScanResult, path: Path, account_name: str, ops, xlsx: Path |
     banner = (f'<div class="marking top" role="note">{_e(marking)}'
               + (f'<span class="desig">{_e(res.designation)}</span>' if res.designation else "") + "</div>"
               + f'<div class="marking bottom" role="note">{_e(marking)}</div>') if marking else ""
-    doc = PAGE.replace("{{TITLE}}", _e(title)).replace("{{BANNER}}", banner).replace("{{DASH}}", dash)
-    doc = doc.replace("{{META}}", _e(f"Generated {meta['generated']} - partition {res.partition}, "
+    meta_text = _e(f"Generated {meta['generated']} - partition {res.partition}, "
                                      f"{len(res.regions)} region(s), FIPS {'on' if res.fips else 'off'} - "
                                      f"Version {__version__} - CISA KEV {meta['kev']}"
-                                     + (f" - Resumed data: {resumed_text(res)}" if resumed_text(res) else "")))
-    doc = doc.replace("{{HASMARK}}", "marked" if marking else "")
+                                     + (f" - Resumed data: {resumed_text(res)}" if resumed_text(res) else ""))
     payload = _json_for_script({"meta": meta, "sheets": sheets, "sections": sections})
-    doc = doc.replace("{{DATA}}", payload)
+    # one pass: text inserted for one placeholder is never scanned again (a "{{DATA}}" in a name can't copy the payload)
+    vals = {"TITLE": _e(title), "BANNER": banner, "DASH": dash, "META": meta_text,
+            "HASMARK": "marked" if marking else "", "DATA": payload}
+    doc = _PLACEHOLDER.sub(lambda m: vals[m.group(1)], PAGE)
     path.write_text(doc, encoding="utf-8")
     return path
 
+
+_PLACEHOLDER = re.compile(r"\{\{(TITLE|BANNER|DASH|META|HASMARK|DATA)\}\}")
 
 PAGE = r"""<!DOCTYPE html>
 <html lang="en">

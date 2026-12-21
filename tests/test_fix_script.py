@@ -34,7 +34,8 @@ needs_bash = pytest.mark.skipif(BASH is None, reason="bash not available")
 
 def _row(sev, check, rtype, ids, acct=ACCT, region=REGION, due="2027-01-15", command=None):
     cmd = command if command is not None else command_for(check, rtype, ids, region)
-    return {"Severity": sev, "Risk": risk_label(risk_for(check, cmd)), "Due": due, "Check": check, "Account": acct,
+    raw = command if command is not None else command_for(check, rtype, ids, region, raw=True)
+    return {"_raw": raw, "Severity": sev, "Risk": risk_label(risk_for(check, cmd)), "Due": due, "Check": check, "Account": acct,
             "Region": region, "Resources": len(ids), "Command": cmd,
             "Impact": notes_for(check, cmd).get("impact", ""),
             "ResourceIds": ", ".join(ids), "_ids": list(ids), "FindingIds": "f-1"}

@@ -774,7 +774,7 @@ def write_csvs(snap: Snapshot, parts: list[Part], directory: Path) -> Path:
         with open(directory / f"{safe_filename(view_title(part.view))}.csv", "w", newline="",
                   encoding="utf-8") as fh:
             w = csv.DictWriter(fh, fieldnames=part.columns or ["(no rows)"], extrasaction="ignore")
-            w.writeheader()
+            w.writerow({c: _csv_safe(c) for c in (part.columns or ["(no rows)"])})   # header, neutralised
             for r in part.rows:
                 w.writerow({c: _csv_safe(r.get(c, "")) for c in part.columns})
     owner_only(directory)
