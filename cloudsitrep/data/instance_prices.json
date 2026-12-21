@@ -1,6 +1,6 @@
 {
- "_about": "On-demand hourly list prices (USD) used ONLY for CloudSitrep's own 'move to a current-generation instance' estimates in AWS GovCloud, where Cost Optimization Hub is not offered. Source: Vantage instance pricing (a third-party copy of AWS public prices), retrieved 2026-12-16; on 2026-12-17 every price was checked against AWS's own Price List bulk file (tools/govcloud_prices.py) and all 224 matched. us-gov-east-1 is absent: it offers none of the old families below. Reserved Instances and Savings Plans change the real saving.",
- "as_of": "2026-12-17",
+ "_about": "On-demand hourly list prices (USD) used ONLY for CloudSitrep's own 'move to a current-generation instance' estimates in AWS GovCloud, where Cost Optimization Hub is not offered. Source: Vantage instance pricing (a third-party copy of AWS public prices), retrieved 2026-12-16; on 2026-12-17 and again on 2026-12-21 every price was checked against AWS's own Price List bulk file (tools/govcloud_prices.py) and all matched. us-gov-east-1 is absent: it offers none of the old families below. Reserved Instances and Savings Plans change the real saving.",
+ "as_of": "2026-12-21",
  "source": "Vantage instance pricing (copy of AWS public on-demand prices)",
  "moves": {
   "t2": "t3",

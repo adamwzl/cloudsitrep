@@ -1,6 +1,6 @@
 {
-"_about":"On-demand hourly list prices (USD per instance-hour) and EBS prices (USD per GB-month) for AWS GovCloud (US), used ONLY for the labelled monthly run-rate ESTIMATE in GovCloud reports, where Cost Explorer is not offered. Source: AWS Price List bulk API, EC2 offer file, retrieved 2026-12-17. Shared tenancy, no pre-installed software; Windows includes its licence. Reserved Instances, Savings Plans, discounts, data transfer and support change the real bill. Rebuild with tools/govcloud_prices.py.",
-"as_of":"2026-12-17",
+"_about":"On-demand hourly list prices (USD per instance-hour) and EBS prices (USD per GB-month) for AWS GovCloud (US), used ONLY for the labelled monthly run-rate ESTIMATE in GovCloud reports, where Cost Explorer is not offered. Source: AWS Price List bulk API, EC2 offer file, retrieved 2026-12-21. Shared tenancy, no pre-installed software; Windows includes its licence. Reserved Instances, Savings Plans, discounts, data transfer and support change the real bill. Rebuild with tools/govcloud_prices.py.",
+"as_of":"2026-12-21",
 "source":"AWS Price List bulk API (EC2 offer file)",
 "regions":{
 "us-gov-west-1":{
@@ -986,6 +986,42 @@
 "linux":1.0144,
 "sles":1.0707,
 "rhel":1.072
+},
+"g7.12xlarge":{
+"rhel":9.50319,
+"linux":8.98479,
+"windows":11.19279,
+"sles":9.10979
+},
+"g7.24xlarge":{
+"windows":22.38559,
+"sles":18.09459,
+"rhel":19.00639,
+"linux":17.96959
+},
+"g7.2xlarge":{
+"windows":3.5443,
+"linux":3.1763,
+"sles":3.3013,
+"rhel":3.2915
+},
+"g7.48xlarge":{
+"linux":35.93918,
+"rhel":37.78238,
+"windows":44.77118,
+"sles":36.06418
+},
+"g7.4xlarge":{
+"sles":3.95935,
+"windows":4.57035,
+"rhel":4.00715,
+"linux":3.83435
+},
+"g7.8xlarge":{
+"rhel":5.49605,
+"sles":5.27545,
+"windows":6.62245,
+"linux":5.15045
 },
 "gr6.4xlarge":{
 "rhel":2.1129,
