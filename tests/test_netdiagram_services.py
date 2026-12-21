@@ -61,7 +61,7 @@ def test_services_go_through_the_per_subnet_cap():
                             for n in range(MAX_ITEMS + 4)]}
     (d,) = build(_result(extra))
     assert sum(b.label.startswith("MQ ") and b.dot != "" for b in d.shapes if isinstance(b, Box)) == MAX_ITEMS
-    assert any(isinstance(b, Box) and b.label == "+4 more" for b in d.shapes)
+    assert any(isinstance(b, Box) and b.label == "+4 more (listed below)" for b in d.shapes)
 
 
 def test_renderers_handle_services():

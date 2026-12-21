@@ -31,14 +31,14 @@ def png_image(data: bytes, width: int, height: int):
 
 def write_network_sheet(ws, res, diagrams: list, account_name: str, Font, notes: list | None = None) -> None:
     from openpyxl.worksheet.properties import PageSetupProperties
-    from .netdiagram import clean
+    from .netdiagram import HIDDEN_COLUMNS, clean
     from .xlsxutil import banner
     banner(ws, res)
     ws.append((f"{account_name.strip()} - {SHEET}" if account_name.strip() else SHEET,))
     ws.cell(row=ws.max_row, column=1).font = Font(bold=True, size=14)
     ws.append((NOTE,))
     ws.cell(row=ws.max_row, column=1).font = Font(italic=True, color="666666")
-    row, widest = ws.max_row + 2, 0
+    row, widest, last_col = ws.max_row + 2, 0, 1
     for d in diagrams:
         ws.cell(row=row, column=1, value=clean(f"{d.account} {d.region}")).font = Font(bold=True, size=12)
         w, h = canvas_size(d, res.marking)
@@ -46,8 +46,21 @@ def write_network_sheet(ws, res, diagrams: list, account_name: str, Font, notes:
         ws.add_image(png_image(to_png(d, 2, res.marking, notes), w, h), f"A{row + 1}")
         row += 2 + -(-h // ROW_PX)
         widest = max(widest, w)
+        if d.hidden:
+            ws.cell(row=row, column=1, value=clean(f"Not drawn on the diagram ({len(d.hidden)})")).font = Font(bold=True)
+            for c, name in enumerate(HIDDEN_COLUMNS, 1):
+                ws.cell(row=row + 1, column=c, value=name).font = Font(bold=True)
+            for r, vals in enumerate(d.hidden, row + 2):
+                for c, v in enumerate(vals, 1):
+                    ws.cell(row=r, column=c, value=clean(v))
+            row += 3 + len(d.hidden)
+            last_col = max(last_col, len(HIDDEN_COLUMNS))
+    if last_col > 1:     # room for names in the 'Not drawn' tables; the pictures are sized in pixels, not by columns
+        from openpyxl.utils import get_column_letter
+        for c, width in enumerate((30, 14, 30, 40, 16, 12, 34), 1):
+            ws.column_dimensions[get_column_letter(c)].width = width
     # touch the last row and column so the printed area (and the nav bar's width) covers the pictures
-    ws.cell(row=row, column=max(1, -(-widest // 64)))
+    ws.cell(row=row, column=max(last_col, -(-widest // 64)))
     ws.page_setup.orientation = "landscape"
     ws.sheet_properties.pageSetUpPr = PageSetupProperties(fitToPage=True)
     ws.page_setup.fitToHeight = 0

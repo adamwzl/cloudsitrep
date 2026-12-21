@@ -479,7 +479,7 @@ NET_NOTE = ("One diagram per account and region, drawn from the scan: VPCs, avai
 
 def network_html(res: ScanResult, account_name: str = "") -> tuple[str, int]:
     """The 'Network diagram' section (inline SVG per account and region) and how many diagrams it holds."""
-    from .netdiagram import build, clean, to_svg
+    from .netdiagram import HIDDEN_COLUMNS, build, clean, to_svg
     diagrams = build(res)
     if not diagrams:
         return "", 0
@@ -489,6 +489,11 @@ def network_html(res: ScanResult, account_name: str = "") -> tuple[str, int]:
         if account_name and single:
             d.title = f"{clean(account_name)} ({d.account}) {d.region}"
         parts.append(f'<h4>{_e(d.title)}</h4><div class="netscroll">{to_svg(d)}</div>')
+        if d.hidden:
+            head = "".join(f"<th>{_e(c)}</th>" for c in HIDDEN_COLUMNS)
+            body = "".join("<tr>" + "".join(f"<td>{_e(v)}</td>" for v in r) + "</tr>" for r in d.hidden)
+            parts.append(f'<p class="small"><b>Not drawn on the diagram ({len(d.hidden)})</b></p>'
+                         f'<table class="mini nethidden"><thead><tr>{head}</tr></thead><tbody>{body}</tbody></table>')
     return (f'<section class="netdiag" id="network"><h3>Network diagram</h3><p class="muted small">{_e(NET_NOTE)}</p>'
             f'{"".join(parts)}</section>'), len(diagrams)
 
@@ -605,7 +610,7 @@ svg .axis{stroke:var(--axis);stroke-width:1}svg .grid{stroke:var(--hair);stroke-
 .key b{color:var(--ink)}
 .netdiag{margin-top:16px;background:var(--surface);border:1px solid var(--hair);border-radius:10px;padding:14px 16px}
 .netdiag h3{margin:0 0 6px;font-size:14px}.netdiag h4{margin:14px 0 6px;font-size:13px}
-.netscroll{overflow:auto;border:1px solid var(--hair);border-radius:8px;max-height:85vh;background:#fff}.netscroll svg{display:block}
+.netscroll{overflow:auto;border:1px solid var(--hair);border-radius:8px;max-height:85vh;background:#fff}.netscroll svg{display:block}.nethidden{font-size:12px;margin-bottom:8px}
 .muted{color:var(--ink2)}.small{font-size:12px}
 table.mini{border-collapse:collapse;width:100%;font-size:13px}
 table.mini th{text-align:left;color:var(--ink2);font-weight:600;border-bottom:1px solid var(--axis);padding:4px 8px}

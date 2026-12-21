@@ -127,6 +127,19 @@ class Diagram:
     height: int = 0
     shapes: list = field(default_factory=list)
     notes: list = field(default_factory=list)   # plain-text caveats (also drawn at the bottom)
+    # everything the size caps left out of the picture: (VPC, AZ, Subnet, Resource, Type, State, Detail) strings
+    hidden: list = field(default_factory=list)
+
+
+HIDDEN_COLUMNS = ("VPC", "AZ", "Subnet", "Resource", "Type", "State", "Detail")
+KIND_WORD = {"instance": "EC2 instance", "lb": "Load balancer", "rds": "RDS database", "nat": "NAT gateway",
+             "endpoint": "Endpoint", "service": "Service"}
+
+
+def _more_tip(names) -> str:
+    """Hover text for a '+N more' box: the first 40 hidden names, then a count."""
+    names = [clean(n) for n in names]
+    return ", ".join(names[:40]) + (f" and {len(names) - 40} more" if len(names) > 40 else "")
 
 
 # ---- text ---------------------------------------------------------------------------------------
@@ -241,6 +254,14 @@ def _dot(state, good=("running", "available", "active", "operational")) -> str:
     if s in ("failed", "deleting", "deleted"):
         return STATE_DOT["bad"]
     return STATE_DOT["warn"]
+
+
+def _hidden_row(vpc, az, subnet, it):
+    """(sort key, row) for one item the caps left out; `it` is an entry of `items`."""
+    order, low, label, kind, state, tip, _icon = it
+    vname, sname = _name(vpc, "VpcId"), _name(subnet, "SubnetId")
+    return ((vname, az, sname, order, low),
+            (vname, clean(az), sname, clean(label), KIND_WORD.get(kind, "Resource"), clean(state), clean(tip)))
 
 
 def _scope(account, region, d) -> Diagram:
@@ -415,6 +436,7 @@ def _scope(account, region, d) -> Diagram:
     vpc_w = max(560, LEFT_PAD + azmax * (AZ_W + 8) + 10)
 
     shapes = []
+    hidden = []      # (sort key..., row) for everything left out by the caps
     y = 56
     port_y = {}      # (vpc id, key) -> y on the left edge; key = "igw" | "vgw:<id>" | "tgw:<id>"
     right_y = {}     # vpc id -> next free y on the right edge
@@ -424,6 +446,9 @@ def _scope(account, region, d) -> Diagram:
         vidv = v["VpcId"]
         notes_here = peer_notes.get(vidv, [])
         shown_notes = notes_here[:3]
+        for t in notes_here[3:]:
+            hidden.append(((_name(v, "VpcId"), "", "", 9, t.lower()),
+                           (_name(v, "VpcId"), "", "", clean(t), "VPC peering", "", "")))
         head = HEAD + 14 * (len(shown_notes) + (len(notes_here) > 3))
         # AZ columns
         az_h = 0
@@ -434,10 +459,24 @@ def _scope(account, region, d) -> Diagram:
                 its = sorted(items.get(s["SubnetId"], []))
                 shown = its[:MAX_ITEMS]
                 h = 38 + len(shown) * (ITEM_H + 3) + (ITEM_H + 3 if len(its) > MAX_ITEMS else 0) + 4
-                col.append((s, shown, len(its) - len(shown), cy, h))
+                col.append((s, shown, len(its) - len(shown), cy, h, its[MAX_ITEMS:]))
+                for it in its[MAX_ITEMS:]:
+                    hidden.append(_hidden_row(v, azn, s, it))
                 cy += h + 8
             if len(subs) > MAX_SUBNETS_PER_AZ:
-                col.append((None, [], len(subs) - MAX_SUBNETS_PER_AZ, cy, ITEM_H + 4))
+                over = subs[MAX_SUBNETS_PER_AZ:]
+                names_over = []
+                for s in over:
+                    its = sorted(items.get(s["SubnetId"], []))
+                    names_over.append(_name(s, "SubnetId") + (f" {s['CidrBlock']}" if s.get("CidrBlock") else ""))
+                    for it in its:
+                        hidden.append(_hidden_row(v, azn, s, it))
+                    if not its:
+                        hidden.append(((_name(v, "VpcId"), azn, _name(s, "SubnetId"), -1, ""),
+                                       (_name(v, "VpcId"), azn, _name(s, "SubnetId"),
+                                        clean(f"{_name(s, 'SubnetId')} {s.get('CidrBlock') or ''}".strip()),
+                                        "Subnet", "", clean(cls[s["SubnetId"]][1]))))
+                col.append((None, [], len(over), cy, ITEM_H + 4, names_over))
                 cy += ITEM_H + 12
             az_h = max(az_h, cy)
             col_layout.append((azn, col))
@@ -455,7 +494,8 @@ def _scope(account, region, d) -> Diagram:
         for n, t in enumerate(shown_notes):
             shapes.append(Text(x0 + LEFT_PAD, y + 42 + 14 * n, fit(t, vpc_w - LEFT_PAD - 8), "note"))
         if len(notes_here) > 3:
-            shapes.append(Text(x0 + LEFT_PAD, y + 42 + 42, f"+{len(notes_here) - 3} more peering(s)", "note"))
+            shapes.append(Text(x0 + LEFT_PAD, y + 42 + 42, f"+{len(notes_here) - 3} more peering(s) (listed below)",
+                               "note"))
         for n, key in enumerate(ports):
             port_y[(vidv, key)] = y + 36 + n * PORT + 14
             kind, label, sub = (("igw", vtab[vidv]["igw"], "Internet gateway") if key == "igw" else
@@ -467,9 +507,10 @@ def _scope(account, region, d) -> Diagram:
         for n, (azn, col) in enumerate(col_layout):
             ax = x0 + LEFT_PAD + n * (AZ_W + 8)
             shapes.append(Box(ax, y + head, AZ_W, az_h, "az", fit(azn, AZ_W - 16), style="dashed", bold=True))
-            for s, shown, more, cy, h in col:
+            for s, shown, more, cy, h, rest in col:
                 if s is None:
-                    shapes.append(Box(ax + 8, y + head + cy, AZ_W - 16, ITEM_H + 4, "more", f"+{more} more subnets"))
+                    shapes.append(Box(ax + 8, y + head + cy, AZ_W - 16, ITEM_H + 4, "more",
+                                      fit(f"+{more} more subnets (listed below)", AZ_W - 16 - 16), tip=_more_tip(rest)))
                     continue
                 kind, label, target = cls[s["SubnetId"]]
                 sx, sy, sw = ax + 8, y + head + cy, AZ_W - 16
@@ -482,7 +523,8 @@ def _scope(account, region, d) -> Diagram:
                                       dot=_dot(st), tip=clean(f"{lab} {st} {tip}"), icon=icon))
                 if more:
                     shapes.append(Box(sx + 6, sy + 36 + len(shown) * (ITEM_H + 3), sw - 12, ITEM_H, "more",
-                                      f"+{more} more"))
+                                      fit(f"+{more} more (listed below)", sw - 12 - 16),
+                                      tip=_more_tip(it[2] for it in rest)))
         if ep.get(vidv):
             names = ", ".join(eps)
             shapes.append(Box(x0 + LEFT_PAD, y + vh - ep_h - 4, vpc_w - LEFT_PAD - 10, ep_h - 4, "endpoint",
@@ -550,6 +592,10 @@ def _scope(account, region, d) -> Diagram:
     title = f"{account} {region}"
     head_shapes = [Text(MARGIN, 28, title, "title"),
                    Text(MARGIN, 44, f"{len(vpcs_all)} VPC(s), {len(d['subnets'])} subnet(s), {ninst} instance(s)", "muted")]
+    hidden.sort(key=lambda h: h[0])
+    out_hidden = [h[1] for h in hidden]
+    if out_hidden:
+        notes.append(f"{len(out_hidden)} item(s) did not fit on the diagram; they are listed under it.")
     foot, fy = [], height + 4
     for n_ in notes:
         foot.append(Text(MARGIN, fy + 10, clean(n_), "note"))
@@ -571,7 +617,7 @@ def _scope(account, region, d) -> Diagram:
         foot.append(Text(lx + 26, fy + 10, text, "legend"))
         lx += need
     height = int(fy + 28)
-    return Diagram(title, account, region, width, height, head_shapes + shapes + foot, notes)
+    return Diagram(title, account, region, width, height, head_shapes + shapes + foot, notes, out_hidden)
 
 
 # ---- SVG ----------------------------------------------------------------------------------------

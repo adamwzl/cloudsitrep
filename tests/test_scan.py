@@ -3764,7 +3764,7 @@ def test_network_diagram_is_bounded_and_skips_empty_scans():
     (d,) = build(res)
     assert sum(b.kind == "vpc" for b in d.shapes if isinstance(b, Box)) == MAX_VPCS
     assert sum(b.kind == "instance" and b.dot != "" for b in d.shapes if isinstance(b, Box)) == MAX_ITEMS   # not the legend swatch
-    assert any(isinstance(b, Box) and b.label == "+25 more" for b in d.shapes)
+    assert any(isinstance(b, Box) and b.label == "+25 more (listed below)" for b in d.shapes)
     assert any("more VPC" in n for n in d.notes)
     assert "..." in to_svg(d)                       # the 90-character names were shortened
 

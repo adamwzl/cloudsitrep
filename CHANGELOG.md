@@ -6,6 +6,10 @@ Builds delivered between 0.1.0 and 0.2.0 still reported version 0.1.0; they are 
 
 ## [Unreleased]
 
+### Changed
+
+- **The network diagram lists what it could not draw.** A subnet shows up to 8 resources and an Availability Zone up to 12 subnets; the rest used to be only a "+43 more" box, so a printed report never named them. Each diagram now has a "Not drawn on the diagram" table under it (VPC, AZ, subnet, resource, type, state, detail) on the Network Diagram sheet and in the HTML report, the "+N" boxes say "(listed below)" and name the hidden items on hover, and the diagram's footer gives the count.
+
 ### Fixed
 
 - **`update` works behind HTTPS inspection with Python 3.13 or newer.** Python 3.13 made the default certificate check stricter, and it rejects the certificate authority many company proxies and antivirus web shields install (*"Basic Constraints of CA cert not marked critical"*), even though Windows trusts it. `update` now clears only that extra rule, as Python 3.12 and the AWS library already do: the certificate chain must still end in a trusted root and match the host name, and every file is still checked against its SHA-256 and the release's immutable flag. A certificate failure now also says how to trust an inspecting proxy's certificate authority.
