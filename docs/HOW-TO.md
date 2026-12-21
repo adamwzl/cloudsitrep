@@ -80,18 +80,18 @@ Every run also checks each bundled file against its manifest and refuses to star
 
 ### Option B: git, in CloudShell or on Linux
 
-**Note:** This path builds the current `main` branch (or the tag you clone). The packages are pinned and hashed, but nothing is signed and there is no immutable release behind it. Fine for trying it out or a lab; use the [release zip](#option-a-the-release-zip-recommended-and-the-only-option-for-production) in production. To pin to a release, clone it with `git clone --branch v0.35.0 https://github.com/adamwzl/cloudsitrep ~/cloudsitrep-src`.
+**Note:** This path builds the current `main` branch (or the tag you clone). The packages are pinned and hashed, but nothing is signed and there is no immutable release behind it. Fine for trying it out or a lab; use the [release zip](#option-a-the-release-zip-recommended-and-the-only-option-for-production) in production. To pin to a release, clone it with `git clone --branch v0.35.0 https://github.com/adamwzl/cloudsitrep.git`.
 
 This builds the same bundle a release holds (pinned packages, SBOM, integrity manifest), locally and unsigned. It takes about a minute and needs internet access to PyPI.
 
 ```bash
-git clone https://github.com/adamwzl/cloudsitrep ~/cloudsitrep-src     # first time
-cd ~/cloudsitrep-src && git pull                                       # every time after that
-./tools/from-git.sh                                                    # builds and unpacks into ~/cloudsitrep
-cd ~/cloudsitrep && ./run.sh menu
+git clone https://github.com/adamwzl/cloudsitrep.git                    # first time
+cd cloudsitrep && git pull                                             # every time after that
+./tools/from-git.sh                                                    # builds and unpacks into ~/cloudsitrep-bundle
+cd ~/cloudsitrep-bundle && ./run.sh
 ```
 
-To try an unmerged branch, run `git fetch && git checkout <branch>`, then `./tools/from-git.sh` again. Reports and resume data stay in `~/cloudsitrep-output`.
+To try an unmerged branch, run `git fetch && git checkout <branch>`, then `./tools/from-git.sh` again. Reports and resume data stay in `~/cloudsitrep-output`. The clone is `~/cloudsitrep`; the built bundle is `~/cloudsitrep-bundle`.
 
 ### Option C: pip
 
@@ -110,20 +110,20 @@ Where you check depends on how you got CloudSitrep:
 | You have | Run | Prints |
 |---|---|---|
 | The release zip | `./run.sh --version` | `cloudsitrep 0.35.0` |
-| `~/cloudsitrep` built by `./tools/from-git.sh` | `./run.sh --version` | `cloudsitrep 0.35.0+git.abc1234`: the last release, plus the commit it was built from |
+| `~/cloudsitrep-bundle` built by `./tools/from-git.sh` | `./run.sh --version` | `cloudsitrep 0.35.0+git.abc1234`: the last release, plus the commit it was built from |
 | A pip install (Option C) | `cloudsitrep --version` | `cloudsitrep 0.35.0` |
 | The git checkout, after `git pull` | `python3 -c "import cloudsitrep; print(cloudsitrep.__version__)"` | `0.35.0` |
 | The git checkout, against release tags | `git describe --tags` | `v0.35.0`, or `v0.35.0-2-gabc1234` when you are 2 commits past it. If it names an older release, run `git fetch --tags` first |
 
-`./run.sh` works only in a built bundle (the release zip, or `~/cloudsitrep` after `./tools/from-git.sh`). In the source checkout itself it stops with `integrity: SHA256SUMS manifest is missing - refusing to run`: the checkout has no integrity manifest and no bundled packages, so the launcher won't start there. That is expected; run it from `~/cloudsitrep` instead.
+`./run.sh` works only in a built bundle (the release zip, or `~/cloudsitrep-bundle` after `./tools/from-git.sh`). In the source checkout itself (`~/cloudsitrep`) it stops with `integrity: SHA256SUMS manifest is missing - refusing to run`: the checkout has no integrity manifest and no bundled packages, so the launcher won't start there. That is expected; run it from `~/cloudsitrep-bundle` instead.
 
-After `git pull`, run `./tools/from-git.sh` again so `~/cloudsitrep` gets the new code, then `./run.sh --version` there.
+After `git pull`, run `./tools/from-git.sh` again so `~/cloudsitrep-bundle` gets the new code, then `./run.sh --version` there.
 
 ### Update
 
 Menu choice **7. Check for updates** (or `./run.sh update`; `./run.sh update --check` only reports, exit 10 = newer release exists, 4 = GitHub not reachable) does the manual steps for you:
 
-- **A copy built from git** (`~/cloudsitrep` from `./tools/from-git.sh`): shows the incoming commits, asks, runs `git pull --ff-only` in `~/cloudsitrep-src` and rebuilds `~/cloudsitrep`. It won't pull a checkout with uncommitted changes or local commits.
+- **A copy built from git** (`~/cloudsitrep-bundle` from `./tools/from-git.sh`): shows the incoming commits, asks, runs `git pull --ff-only` in the checkout (`~/cloudsitrep`) and rebuilds `~/cloudsitrep-bundle`. It won't pull a checkout with uncommitted changes or local commits.
 - **The release zip**: downloads the new zip and `DIGESTS.txt` from github.com/adamwzl/cloudsitrep, checks the SHA-256, unpacks it beside the current folder, runs its integrity check, then swaps the folders and keeps the old one as `cloudsitrep.old`.
 - **A pip install from a git clone** (Option C): pulls the clone the same way, then tells you to run `pip install .` again in it (`pip install -e .` if you installed it editable). pip runs its own copy of the code, so the update isn't used until you do. `cloudsitrep --version` then shows the new version.
 
@@ -215,14 +215,15 @@ Open CloudShell from the console, in the account you want to scan (or in the hub
 **Primary: git.** Install from the source and run the `cloudsitrep` command:
 
 ```bash
-git clone https://github.com/adamwzl/cloudsitrep.git ~/cloudsitrep-src
-cd ~/cloudsitrep-src && python3 -m pip install --user .
-cloudsitrep              # opens the menu
+git clone https://github.com/adamwzl/cloudsitrep.git
+cd cloudsitrep
+pip install .            # or: pip install -e ".[dev]" for tests
+cloudsitrep              # menu
 ```
 
-**Note:** This path installs the current `main` branch and takes boto3 and openpyxl from PyPI unpinned, so it has none of the release zip's checks (immutable signed release, SHA-256 manifest, pinned and hashed packages, launcher isolation). Fine for trying it out or a lab; use the [release zip](#option-a-the-release-zip-recommended-and-the-only-option-for-production) in production. To pin to a release, clone it with `git clone --branch v0.35.0 https://github.com/adamwzl/cloudsitrep.git ~/cloudsitrep-src`.
+**Note:** This path installs the current `main` branch and takes boto3 and openpyxl from PyPI unpinned, so it has none of the release zip's checks (immutable signed release, SHA-256 manifest, pinned and hashed packages, launcher isolation). Fine for trying it out or a lab; use the [release zip](#option-a-the-release-zip-recommended-and-the-only-option-for-production) in production. To pin to a release, clone it with `git clone --branch v0.35.0 https://github.com/adamwzl/cloudsitrep.git`.
 
-If `cloudsitrep` isn't found, use `python3 -m cloudsitrep`. To update later: `cd ~/cloudsitrep-src && git pull && python3 -m pip install --user .` (menu **7** does the pull, then reminds you to reinstall). The commands you can give it instead of the menu are listed in the [README's quick start](../README.md#quick-start) and in [The command line](#the-command-line) below (`cloudsitrep <command>` and `./run.sh <command>` are the same).
+If `cloudsitrep` isn't found, use `python3 -m cloudsitrep`. If `pip` isn't found or refuses, use `python3 -m pip install --user .`. To update later: `cd cloudsitrep && git pull && pip install .` (menu **7** does the pull, then reminds you to reinstall). The commands you can give it instead of the menu are listed in the [README's quick start](../README.md#quick-start) and in [The command line](#the-command-line) below (`cloudsitrep <command>` and `./run.sh <command>` are the same).
 
 **Second option: the portable release zip.** Nothing to install; pinned, signed and checksummed, and the build to use in production (see [Option A](#option-a-the-release-zip-recommended-and-the-only-option-for-production)):
 
@@ -491,7 +492,7 @@ Open the Scan Errors workbook. Each row has a service, region, error code and me
 | `NoNetworkRoute` in Scan Errors | The message gives the reason and the VPC endpoint to create. With internet access, rerun with `CLOUDSITREP_PROBE=off` |
 | Region listed as denied by SCP | An organization policy blocks the region. It's shown separately and doesn't make the run Partial |
 | Account can't be assumed (multi-account) | The member role is missing, has a different name (`--role-name`), or doesn't trust the hub account. The other accounts are still scanned |
-| `integrity: SHA256SUMS manifest is missing`, exit code 5 | You ran `./run.sh` in the git source checkout. Build the bundle with `./tools/from-git.sh` and run it from `~/cloudsitrep`. See [Check which version you have](#check-which-version-you-have) |
+| `integrity: SHA256SUMS manifest is missing`, exit code 5 | You ran `./run.sh` in the git source checkout. Build the bundle with `./tools/from-git.sh` and run it from `~/cloudsitrep-bundle`. See [Check which version you have](#check-which-version-you-have) |
 | `integrity: CHECK FAILED`, exit code 5 | A bundle file changed. Unzip or rebuild it fresh, and extract it as-is (no line-ending conversion) |
 | Throttling errors | Lower parallel calls with `-w 4`, or scan fewer groups with `-s` |
 | Cost sheet empty | Turn on Cost Explorer and give the role billing access; in GovCloud only right-sizing is shown |

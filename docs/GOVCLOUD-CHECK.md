@@ -7,14 +7,14 @@ A way to check that CloudSitrep works in a GovCloud account and to report what d
 In GovCloud CloudShell, or on any Linux host with read-only credentials for the account:
 
 ```bash
-git clone https://github.com/adamwzl/cloudsitrep ~/cloudsitrep-src     # first time
-git -C ~/cloudsitrep-src pull                                           # later times
-~/cloudsitrep-src/tools/govcloud-check.sh
+cd ~ && git clone https://github.com/adamwzl/cloudsitrep.git          # first time (from the home folder)
+git -C ~/cloudsitrep pull                                              # later times
+~/cloudsitrep/tools/govcloud-check.sh
 ```
 
 It takes about as long as a scan (10-30 minutes). To rebuild from a newer checkout and re-check the last scan without scanning again, add `--reuse`. It:
 
-1. builds `~/cloudsitrep` from the checkout (or `~/cloudsitrep-bundle`, when `~/cloudsitrep` is the git checkout itself) (as [`tools/from-git.sh`](../tools/from-git.sh) does);
+1. builds `~/cloudsitrep-bundle` from the checkout (as [`tools/from-git.sh`](../tools/from-git.sh) does);
 2. scans every Region in scope into its own folder, `~/cloudsitrep-govcheck` (or the folder you pass as the first argument), so your usual output folder and its history are untouched;
 3. runs `diagnostics` and `update --check`, and checks the Fix Scripts;
 4. writes `~/cloudsitrep-govcheck/govcloud-check-result.txt` and prints it.

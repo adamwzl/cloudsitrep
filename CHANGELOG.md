@@ -4,6 +4,14 @@ All notable changes to CloudSitrep (named CloudCensus before 0.6.0). Dates are U
 
 Builds delivered between 0.1.0 and 0.2.0 still reported version 0.1.0; they are grouped here as 0.1.1.
 
+## [Unreleased]
+
+### Changed
+
+- **Price tables refreshed (as of 2026-12-21)** from AWS's Price List bulk API: 82 new commercial instance types and the new G7 types in GovCloud (US-West); no existing price changed. The hand-kept US East storage, snapshot, public IPv4 and load balancer prices, and the old-generation GovCloud prices, were all checked against AWS's Price List and still match.
+- **The git quick start is four lines:** `git clone https://github.com/adamwzl/cloudsitrep.git`, `cd cloudsitrep`, `pip install .`, `cloudsitrep`. The clone now lives in `~/cloudsitrep` (no more `~/cloudsitrep-src`), so `tools/from-git.sh` builds its bundle into `~/cloudsitrep-bundle` by default (pass a folder to choose another), and `tools/govcloud-check.sh` uses the same. An existing build in `~/cloudsitrep` keeps working and updates itself as before. The release zip still unpacks to a `cloudsitrep` folder: if the clone is already there, unzip it somewhere else.
+- **README: "What 1.0 means"**, the compatibility promise for 1.x: what stays the same (commands and options, sheet names and filterable columns, combinable scan data, read-only permissions, platforms) and what may still change (layout, estimates, fix-command text, and the experimental Jira and ServiceNow import files).
+
 ## [0.35.0] - 2026-12-21
 
 ### Security

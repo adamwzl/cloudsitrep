@@ -147,10 +147,11 @@
       <h2 id="qs">Quick start</h2>
       <h3>1. AWS CloudShell, with git</h3>
       <p>Open CloudShell in the account you want to scan, then:</p>
-<pre><code>git clone https://github.com/adamwzl/cloudsitrep.git ~/cloudsitrep-src
-cd ~/cloudsitrep-src &amp;&amp; python3 -m pip install --user .
-cloudsitrep              # opens the menu</code></pre>
-      <p>If <code>cloudsitrep</code> isn't found, use <code>python3 -m cloudsitrep</code>. The menu:</p>
+<pre><code>git clone https://github.com/adamwzl/cloudsitrep.git
+cd cloudsitrep
+pip install .            # or: pip install -e &quot;.[dev]&quot; for tests
+cloudsitrep              # menu</code></pre>
+      <p>If <code>cloudsitrep</code> isn't found, use <code>python3 -m cloudsitrep</code>. If <code>pip</code> isn't found or refuses, use <code>python3 -m pip install --user .</code>. The menu:</p>
       <div class="tablewrap"><table class="qs"><thead><tr><th>Choice</th><th>What it does</th></tr></thead><tbody><tr><td>1. Full report</td><td>Every service group: patching, end of support, security, inventory and cost</td></tr><tr><td>2. Patching report</td><td>EC2, Systems Manager and Patch Manager only; the quickest scan</td></tr><tr><td>3. Repeat last scan</td><td>Your previous answers again; also resumes a cut-short scan</td></tr><tr><td>4. Custom scan</td><td>Service groups, resource types, regions, formats and folder you choose</td></tr><tr><td>5. Network check</td><td>Scans nothing; tests that every AWS endpoint can be reached</td></tr><tr><td>6. Export / drill-down</td><td>One sheet on its own, filtered</td></tr><tr><td>7. Check for updates</td><td>Compares with the latest release and updates if you say yes</td></tr><tr><td>8. Combine scans</td><td>One report from several accounts&#x27; report zips</td></tr></tbody></table></div>
       <p>Or skip the menu and give a command:</p>
       <div class="tablewrap"><table class="qs"><thead><tr><th>Command</th><th>What it does</th></tr></thead><tbody><tr><td><code>cloudsitrep</code></td><td>Opens the menu</td></tr><tr><td><code>cloudsitrep scan</code></td><td>Full scan of every enabled region, no questions</td></tr><tr><td><code>cloudsitrep scan -s patching,ec2_instances</code></td><td>Only some service groups or resource types</td></tr><tr><td><code>cloudsitrep scan -r us-east-1 -n &quot;PROD&quot;</code></td><td>Only these regions; friendly account name</td></tr><tr><td><code>cloudsitrep scan --fips --marking CUI</code></td><td>FIPS endpoints; handling banner</td></tr><tr><td><code>cloudsitrep export -s ec2_instances --state stopped</code></td><td>One sheet, filtered, from the last scan</td></tr><tr><td><code>cloudsitrep combine A.zip B.zip</code></td><td>One report from several accounts</td></tr><tr><td><code>cloudsitrep preflight</code></td><td>Can every AWS endpoint be reached?</td></tr><tr><td><code>cloudsitrep diagnostics</code></td><td>What went wrong in the last scan</td></tr><tr><td><code>cloudsitrep update</code></td><td>Pull the latest commits, then reinstall</td></tr><tr><td><code>cloudsitrep scan --help</code></td><td>Every scan option</td></tr></tbody></table></div>
@@ -159,6 +160,7 @@ cloudsitrep              # opens the menu</code></pre>
 <pre><code>unzip -o cloudsitrep-portable.zip &amp;&amp; cd cloudsitrep
 ./run.sh verify        # check every file against the bundle's SHA256SUMS
 ./run.sh               # the same menu (Windows: run.cmd)</code></pre>
+      <p>The zip unpacks to a <code>cloudsitrep</code> folder, so if the git clone is already in that folder, unzip it somewhere else (for example <code>mkdir ~/zip &amp;&amp; cd ~/zip</code> first).</p>
       <p><code>./run.sh scan</code> starts a full scan with no questions, and every <code>cloudsitrep &lt;command&gt;</code> above works as <code>./run.sh &lt;command&gt;</code>.</p>
       <p><strong>Permissions:</strong> read-only. The scan identity needs <code>ReadOnlyAccess</code>, or the least-privilege policy in <a href="https://github.com/adamwzl/cloudsitrep/tree/main/policies" rel="noopener"><code>policies/</code></a>.</p>
       <p>More detail: <a href="https://github.com/adamwzl/cloudsitrep/blob/main/CLOUDSHELL.md" rel="noopener">CLOUDSHELL.md</a> and <a href="https://github.com/adamwzl/cloudsitrep/blob/main/docs/PORTABLE.md" rel="noopener">docs/PORTABLE.md</a>.</p>

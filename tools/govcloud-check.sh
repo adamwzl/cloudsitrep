@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # GovCloud check: build from this git checkout, scan, and write one file you can share.
 #
-#   git clone https://github.com/adamwzl/cloudsitrep ~/cloudsitrep-src     # or: git -C ~/cloudsitrep-src pull
-#   ~/cloudsitrep-src/tools/govcloud-check.sh
-#   ~/cloudsitrep-src/tools/govcloud-check.sh --reuse    # rebuild and re-check the last scan, no new scan
+#   git clone https://github.com/adamwzl/cloudsitrep.git ~/cloudsitrep     # or: git -C ~/cloudsitrep pull
+#   ~/cloudsitrep/tools/govcloud-check.sh
+#   ~/cloudsitrep/tools/govcloud-check.sh --reuse    # rebuild and re-check the last scan, no new scan
 #
 # Read-only in AWS: it runs a normal scan, never a Fix Script. The report goes to its own folder
 # (~/cloudsitrep-govcheck, or $1), so your usual output folder and its history are not touched.
@@ -17,10 +17,8 @@ REUSE=0
 if [ "${1:-}" = "--reuse" ]; then REUSE=1; shift; fi
 SRC="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 OUT="${1:-$HOME/cloudsitrep-govcheck}"
-# Build into ~/cloudsitrep, unless that folder is something else (such as this git checkout):
-# then into ~/cloudsitrep-bundle. Never replaces a folder that isn't a CloudSitrep bundle.
-APP="$HOME/cloudsitrep"
-if [ -e "$APP" ] && [ ! -f "$APP/SHA256SUMS" ]; then APP="$HOME/cloudsitrep-bundle"; fi
+# Build into ~/cloudsitrep-bundle. from-git.sh never replaces a folder that isn't a CloudSitrep bundle.
+APP="$HOME/cloudsitrep-bundle"
 RESULT="$OUT/govcloud-check-result.txt"
 REGION_RX='[a-z]{2}(-[a-z]+)+-[0-9]'
 

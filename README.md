@@ -45,14 +45,15 @@ You get **one Excel workbook** and **the same report as a single HTML page** wit
 Open CloudShell in the account you want to scan, then:
 
 ```bash
-git clone https://github.com/adamwzl/cloudsitrep.git ~/cloudsitrep-src
-cd ~/cloudsitrep-src && python3 -m pip install --user .
-cloudsitrep              # opens the menu
+git clone https://github.com/adamwzl/cloudsitrep.git
+cd cloudsitrep
+pip install .            # or: pip install -e ".[dev]" for tests
+cloudsitrep              # menu
 ```
 
-**Note:** This path installs the current `main` branch and takes boto3 and openpyxl from PyPI unpinned, so it has none of the release zip's checks (immutable signed release, SHA-256 manifest, pinned and hashed packages, launcher isolation). Fine for trying it out or a lab; use the [release zip](#2-portable-release-zip-no-install-signed) in production. To pin to a release, clone it with `git clone --branch v0.35.0 https://github.com/adamwzl/cloudsitrep.git ~/cloudsitrep-src`.
+**Note:** This path installs the current `main` branch and takes boto3 and openpyxl from PyPI unpinned, so it has none of the release zip's checks (immutable signed release, SHA-256 manifest, pinned and hashed packages, launcher isolation). Fine for trying it out or a lab; use the [release zip](#2-portable-release-zip-no-install-signed) in production. To pin to a release, clone it with `git clone --branch v0.35.0 https://github.com/adamwzl/cloudsitrep.git`.
 
-Next time: `cd ~/cloudsitrep-src && git pull && python3 -m pip install --user .` (menu **7** does the pull and then reminds you to reinstall). If `cloudsitrep` isn't found, use `python3 -m cloudsitrep` instead. The report zip lands in `~/cloudsitrep-output`; download it with **Actions > Download file**.
+Next time: `cd cloudsitrep && git pull && pip install .` (menu **7** does the pull and then reminds you to reinstall). If `cloudsitrep` isn't found, use `python3 -m cloudsitrep` instead. If `pip` isn't found or refuses, use `python3 -m pip install --user .`. The report zip lands in `~/cloudsitrep-output`; download it with **Actions > Download file**.
 
 `cloudsitrep` with no arguments opens this menu:
 
@@ -96,6 +97,8 @@ unzip -o cloudsitrep-portable.zip && cd cloudsitrep
 ./run.sh verify          # check every file against the bundle's SHA256SUMS
 ./run.sh                 # the menu (Windows: run.cmd)
 ```
+
+The zip unpacks to a `cloudsitrep` folder, so if the git clone is already in that folder, unzip it somewhere else (for example `mkdir ~/zip && cd ~/zip` first).
 
 `./run.sh` shows the same menu as above (1 Full report ... 8 Combine scans, q Quit). `./run.sh scan` starts a full scan with no questions, and every `cloudsitrep <command>` above works as `./run.sh <command>`. Run with no terminal (cron, a scheduled job), a bare `./run.sh` still does a full scan, but schedules should call `./run.sh scan` explicitly: a bare `./run.sh` opens the menu whenever it has a terminal (for example under `ssh -t` or tmux).
 
@@ -512,6 +515,18 @@ cloudsitrep export --list                                           # every shee
 - **Running or stopped:** `--state running|stopped` keeps only those rows on every chosen sheet that has a run state: EC2 Instances, EC2 Health and Events, RDS DB Instances, RDS / Aurora Clusters (`Status`; `available` counts as running), and the patching/SSM sheets that carry the instance state (SSM Managed, SSM Not Managed, Patch Compliance, Patch Coverage). Running = running, pending, starting, available, rebooting; stopped = stopped, stopping; other states (terminated, shutting-down) show only under All. It is an error if no chosen sheet has one.
 - **The menu** lists the sheets with rows and their counts (search by word, `m` shows all), then for each sheet that has a run state asks first `1. All / 2. Running only / 3. Stopped only` (with counts; `--where` in the printed command line). Then it offers the columns with a short list of values (State, Region, Severity, Engine...) with each value's count, so you pick `stopped (3)` rather than type it (ids and names that differ on every row are left out), and accepts typed rules such as `Name~web` or `LaunchTime>30d`; `u` undoes the last filter. Each screen has an example. Before writing it shows the review and the same export as a command line, and asks `Export now?`.
 - Exports go to `<output>/exports/<name> - Export - <sheet> - <filter> - <date time>.xlsx`, owner-only.
+
+## What 1.0 means
+
+From version 1.0, these stay the same for every 1.x release, so scripts, schedules and saved reports keep working. A change that would break one of them waits for 2.0 and is announced in the CHANGELOG first.
+
+- **Commands and options**: every `cloudsitrep` / `./run.sh` / `run.cmd` command and flag, the menu's numbered choices, and the exit codes. New ones may be added.
+- **Sheet names, and the columns `export --where` and `--columns` work on.** Columns and sheets may be added; none is renamed or removed.
+- **Scan data**: a report zip from any 1.x release, and from 0.30.0 on, can still be combined.
+- **Permissions**: the tool never needs a write action. A new check may need a new read-only action; until your policy has it, that check shows as not checked and the rest of the report is unchanged.
+- **Platforms**: Linux (including AWS CloudShell) and Windows, with Python 3.10 or newer. The Python minimum only rises when the AWS SDK requires it, and the CHANGELOG says so first.
+
+Not covered, and free to improve in any 1.x release: the report's layout and wording, the HTML report, cost estimates and their price tables, fix-command text, the diagnostics output, and the **Jira and ServiceNow import files**. Those import files are experimental: they haven't been tested against a live Jira or ServiceNow yet, so their columns may change.
 
 ## Releases, signatures and DoD approval
 

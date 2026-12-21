@@ -2,20 +2,20 @@
 # Build the portable CloudSitrep bundle from this git checkout and unpack it, ready to run.
 # For AWS CloudShell (or any Linux host with Python 3.10+ and internet access to PyPI):
 #
-#   git clone https://github.com/adamwzl/cloudsitrep ~/cloudsitrep-src     # first time
-#   cd ~/cloudsitrep-src && git pull                                       # later (any branch: git checkout <name>)
-#   ./tools/from-git.sh                                                    # builds into ~/cloudsitrep
-#   cd ~/cloudsitrep && ./run.sh menu
+#   git clone https://github.com/adamwzl/cloudsitrep.git                   # first time
+#   cd cloudsitrep && git pull                                             # later (any branch: git checkout <name>)
+#   ./tools/from-git.sh                                                    # builds into ~/cloudsitrep-bundle
+#   cd ~/cloudsitrep-bundle && ./run.sh
 #
 # The bundle is built exactly as a release is (pinned packages, SBOM, SHA256SUMS), but locally and
 # unsigned; for production use the signed release zip. Reports still go to ~/cloudsitrep-output.
 # The bundle records this checkout (build-info.json), so its menu's "Check for updates" can
 # `git pull` here and run this script again.
-# Optional argument: where to unpack (default ~/cloudsitrep).
+# Optional argument: where to unpack (default ~/cloudsitrep-bundle).
 set -euo pipefail
 
 SRC="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-DEST="${1:-$HOME/cloudsitrep}"
+DEST="${1:-$HOME/cloudsitrep-bundle}"
 PY="${PYTHON:-python3}"
 case "$DEST" in /*) ;; *) DEST="$PWD/$DEST" ;; esac     # absolute, because the script changes folder below
 
@@ -49,4 +49,4 @@ mkdir -p "$(dirname "$DEST")"
 mv "$BUILD/x/cloudsitrep" "$DEST"
 "$DEST/run.sh" verify | tail -1
 echo
-echo "Ready: cd $DEST && ./run.sh menu      (${branch} @ ${commit}, unsigned local build)"
+echo "Ready: cd $DEST && ./run.sh      (${branch} @ ${commit}, unsigned local build)"

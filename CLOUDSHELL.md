@@ -18,28 +18,28 @@ bundle from the checkout. It is built exactly as a release is (pinned packages, 
 just locally and unsigned (the checkout is whatever `main` is today, so use this for trying it out or a lab, and the release zip in production; `git clone --branch v0.35.0 ...` pins it to a release):
 
 ```
-git clone https://github.com/adamwzl/cloudsitrep ~/cloudsitrep-src      # first time
-cd ~/cloudsitrep-src && git pull                                        # after that
-./tools/from-git.sh                                                     # builds and unpacks into ~/cloudsitrep
-cd ~/cloudsitrep && ./run.sh menu
+cd ~ && git clone https://github.com/adamwzl/cloudsitrep.git          # first time
+cd ~/cloudsitrep && git pull                                           # after that
+./tools/from-git.sh                                                    # builds and unpacks into ~/cloudsitrep-bundle
+cd ~/cloudsitrep-bundle && ./run.sh
 ```
 
 To try a branch before it's merged: `git fetch && git checkout <branch>`, then `./tools/from-git.sh`
-again. It replaces the previous build in `~/cloudsitrep` (and refuses to touch a folder that isn't one);
+again. It replaces the previous build in `~/cloudsitrep-bundle` (and refuses to touch a folder that isn't one);
 reports and resume data stay in `~/cloudsitrep-output`. For production runs, prefer the signed release
 zip (`curl -fsSLO https://github.com/adamwzl/cloudsitrep/releases/latest/download/cloudsitrep-portable.zip`).
 
 **Check the version.** After `git pull` and `./tools/from-git.sh`:
 
 ```
-cd ~/cloudsitrep && ./run.sh --version                                  # the bundle you run: cloudsitrep 0.35.0 (0.35.0+git.<commit> if built from git)
-cd ~/cloudsitrep-src && git fetch --tags && git describe --tags        # the checkout: v0.35.0 (or v0.35.0-2-g... if past it)
-python3 -c "import cloudsitrep; print(cloudsitrep.__version__)"          # in ~/cloudsitrep-src, without building
+cd ~/cloudsitrep-bundle && ./run.sh --version                           # the bundle you run: cloudsitrep 0.35.0 (0.35.0+git.<commit> if built from git)
+cd ~/cloudsitrep && git fetch --tags && git describe --tags            # the checkout: v0.35.0 (or v0.35.0-2-g... if past it)
+python3 -c "import cloudsitrep; print(cloudsitrep.__version__)"          # in ~/cloudsitrep, without building
 ```
 
-`./run.sh` works only in a built bundle (the release zip, or `~/cloudsitrep` after `./tools/from-git.sh`). In the source checkout itself it stops with `integrity: SHA256SUMS manifest is missing - refusing to run`: the checkout has no integrity manifest and no bundled packages, so the launcher won't start there. That is expected; run it from `~/cloudsitrep` instead.
+`./run.sh` works only in a built bundle (the release zip, or `~/cloudsitrep-bundle` after `./tools/from-git.sh`). In the source checkout itself (`~/cloudsitrep`) it stops with `integrity: SHA256SUMS manifest is missing - refusing to run`: the checkout has no integrity manifest and no bundled packages, so the launcher won't start there. That is expected; run it from `~/cloudsitrep-bundle` instead.
 
-**Update.** Menu choice **7. Check for updates** (or `./run.sh update`; `--check` only reports). A copy built with `./tools/from-git.sh` shows the incoming commits, asks, then runs `git pull --ff-only` in `~/cloudsitrep-src` and rebuilds `~/cloudsitrep` for you. A release-zip copy downloads the new zip and `DIGESTS.txt` from github.com/adamwzl/cloudsitrep, checks the SHA-256 and the bundle's `SHA256SUMS`, then swaps the folder (the old one stays as `~/cloudsitrep.old`). The program exits afterwards; start the menu again. Reports in `~/cloudsitrep-output` are not touched. The manual steps above still work, and the Sigstore signature check applies to a downloaded zip as before. A VPC-only CloudShell has no route to GitHub: the command says so and prints the manual steps.
+**Update.** Menu choice **7. Check for updates** (or `./run.sh update`; `--check` only reports). A copy built with `./tools/from-git.sh` shows the incoming commits, asks, then runs `git pull --ff-only` in the checkout (`~/cloudsitrep`) and rebuilds `~/cloudsitrep-bundle` for you. A release-zip copy downloads the new zip and `DIGESTS.txt` from github.com/adamwzl/cloudsitrep, checks the SHA-256 and the bundle's `SHA256SUMS`, then swaps the folder (the old one stays as `~/cloudsitrep.old`). The program exits afterwards; start the menu again. Reports in `~/cloudsitrep-output` are not touched. The manual steps above still work, and the Sigstore signature check applies to a downloaded zip as before. A VPC-only CloudShell has no route to GitHub: the command says so and prints the manual steps.
 
 ## 2. Run
 
