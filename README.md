@@ -403,7 +403,7 @@ Each run saves a small snapshot per account set in `<output>/.cloudsitrep-histor
 
 `--org` (from the management or a delegated administrator account) or `--accounts` scans each account by assuming a read-only role and writes one combined sitrep. Set it up once:
 
-1. Deploy `policies/cloudsitrep-member-role.cfn.json` to every member account, for example as a CloudFormation StackSet, with `HubAccountId` = the account you run CloudSitrep from. It creates `CloudSitrepReadOnly` with the same read-only policy.
+1. Deploy `policies/cloudsitrep-member-role.cfn.json` to every member account, for example as a CloudFormation StackSet, with `HubAccountId` = the account you run CloudSitrep from and `HubRoleName` = the role you run it as (default `CloudSitrepHub`). It creates `CloudSitrepReadOnly` with the same read-only policy, and only that hub role can assume it.
 2. Give the identity that runs CloudSitrep `policies/cloudsitrep-hub.json` (the read-only policy plus `sts:AssumeRole` on that role name and `organizations:ListAccounts`).
 
 An account whose role can't be assumed is listed in Scan Errors and the rest are still scanned. Regions are resolved per account, and a `--boundary` file with account IDs refuses any account not listed.

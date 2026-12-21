@@ -78,6 +78,7 @@ class Release:
     version: str
     published: str
     url: str
+    immutable: bool = False        # GitHub's own flag: published files and the tag can never be replaced
 
 
 @dataclass
@@ -342,7 +343,20 @@ def fetch_latest() -> Release:
     version = tag_version(tag)
     if not version:
         raise UpdateError(f"the latest release has an unexpected tag: {str(tag)[:40]!r}")
-    return Release(tag, version, str(data.get("published_at") or "")[:10], PAGE_URL.format(tag=tag))
+    # exactly true: a string, 1 or a missing field must not pass
+    return Release(tag, version, str(data.get("published_at") or "")[:10], PAGE_URL.format(tag=tag),
+                   data.get("immutable") is True)
+
+
+def require_immutable(rel: Release) -> None:
+    """Only a release GitHub marks immutable is installed: with `Enable release immutability` on, its
+    files and tag cannot be replaced after publishing, so the zip and its DIGESTS.txt (served from the same
+    release) can't both be swapped by someone who gained write access to the repository."""
+    if not rel.immutable:
+        raise UpdateError(
+            f"GitHub does not mark release {rel.tag} immutable, so its files could have been replaced after "
+            f"publishing. Nothing was changed. Check it with `gh release verify {rel.tag} --repo {REPO}` or "
+            "follow docs/OFFLINE-UPDATE.md.")
 
 
 def _git(src: Path, *args: str, timeout: int = 120) -> tuple:
@@ -395,25 +409,35 @@ def _manual_steps(say: Say, reason: str) -> None:
     say(f"    curl -fsSLO https://github.com/{REPO}/releases/latest/download/{ZIP_NAME}")
     say(f"    curl -fsSLO https://github.com/{REPO}/releases/latest/download/{DIGESTS_NAME}")
     say(f"    sha256sum {ZIP_NAME}      (Windows: certutil -hashfile {ZIP_NAME} SHA256)")
+    say(f"    gh release verify-asset <tag> {ZIP_NAME} --repo {REPO}   (<tag> = the release, e.g. v1.2.3)")
     say(f"    unzip {ZIP_NAME}")
-    say(f"The sha256sum must equal the '{ZIP_NAME} SHA-256' line in {DIGESTS_NAME}. Unzipping makes a new "
+    say(f"The sha256sum must equal the '{ZIP_NAME} SHA-256' line in {DIGESTS_NAME}, and verify-asset confirms "
+        "the zip came from the immutable release. Unzipping makes a new "
         "cloudsitrep folder; reports in ~/cloudsitrep-output stay where they are.")
     say("Copy it across however your site allows. HTTPS_PROXY is honoured here if a proxy is needed.")
 
 
 def _rmtree(path: Path) -> None:
+    """Remove a folder. A symlink in its place is unlinked, never followed (the staging and .old folders
+    sit in a parent that other users may write to)."""
+    if os.path.islink(path):
+        os.unlink(path)
+        return
+
     def fix(func, p, _exc):                      # Windows: read-only files
-        os.chmod(p, stat.S_IWRITE)
+        if not os.path.islink(p):                # chmod would follow the link
+            os.chmod(p, stat.S_IWRITE)
         func(p)
     shutil.rmtree(path, onerror=fix)
 
 
 def install_release(inst: Install, rel: Release, say: Say) -> Outcome:
     root = inst.root
-    staged = root.parent / f"{root.name}.new-{rel.version}"
     old = root.parent / f"{root.name}.old"
+    staged = None            # set once the fresh staging folder exists (never the install itself)
     tmp = Path(tempfile.mkdtemp(prefix="cloudsitrep-update-"))
     try:
+        require_immutable(rel)                    # before anything is downloaded
         zpath, dpath = tmp / ZIP_NAME, tmp / DIGESTS_NAME
         download(DOWNLOAD_URL.format(tag=rel.tag, name=DIGESTS_NAME), dpath, MAX_DIGESTS, say)
         digests = dpath.read_text(encoding="utf-8", errors="replace")
@@ -429,15 +453,19 @@ def install_release(inst: Install, rel: Release, say: Say) -> Outcome:
             raise UpdateError(f"SHA-256 of the download ({got[:16]}...) does not match {DIGESTS_NAME} "
                               f"({want[:16]}...) - nothing was changed")
         say(f"  SHA-256 matches {DIGESTS_NAME}.")
-        if staged.exists():
-            _rmtree(staged)
+        # a fresh folder with an unpredictable name, created by us (mode 0700) in the same parent so the
+        # final rename stays on one filesystem; nobody can pre-create or redirect it
+        try:
+            staged = Path(tempfile.mkdtemp(prefix=f"{root.name}.new-", dir=root.parent))
+        except OSError as e:
+            raise UpdateError(f"could not create a staging folder next to {root.name}: {e}") from None
         try:
             n = safe_extract(zpath, staged)
         except (zipfile.BadZipFile, OSError) as e:
+            _rmtree(staged)
             raise UpdateError(f"the zip could not be unpacked: {e}") from None
         except UpdateError:
-            if staged.exists():
-                _rmtree(staged)
+            _rmtree(staged)
             raise
         say(f"  Unpacked {n} files to {staged}")
         if package_version(staged / "cloudsitrep" / "__init__.py") != rel.version:
@@ -457,7 +485,7 @@ def install_release(inst: Install, rel: Release, say: Say) -> Outcome:
 
     moved = False
     try:
-        if old.exists():
+        if old.exists() or os.path.islink(old):
             _rmtree(old)
         os.rename(root, old)
         moved = True
@@ -477,8 +505,9 @@ def install_release(inst: Install, rel: Release, say: Say) -> Outcome:
     say("")
     say(f"Updated to {rel.version} (old copy kept at {old}).")
     say(f"Start again: {_start_hint(root)}")
-    say("Reports and settings (the output folder) were not touched. The Sigstore signature check is still "
-        "available, see CLOUDSHELL.md.")
+    say("Reports and settings (the output folder) were not touched. To check the release yourself: "
+        f"`gh release verify-asset {rel.tag} {ZIP_NAME} --repo {REPO}`, or the Sigstore signature check "
+        "in CLOUDSHELL.md.")
     return Outcome(EXIT_OK, stop=True)
 
 
@@ -607,7 +636,14 @@ def run_update(check_only: bool = False, confirm: Optional[Confirm] = None, say:
         return Outcome(EXIT_AVAILABLE if check_only else EXIT_OK)
     if check_only:
         say(f"An update is available: {__version__} -> {latest.version}. Run without --check to install it.")
+        if not latest.immutable:
+            say(f"  (GitHub does not mark {latest.tag} immutable, so the update would be refused.)")
         return Outcome(EXIT_AVAILABLE)
+    try:
+        require_immutable(latest)
+    except UpdateError as e:
+        say(f"Update stopped: {e}")
+        return Outcome(EXIT_FAILED)
     say(f"Update available: {__version__} -> {latest.version}. It is downloaded from github.com/{REPO}, "
         "checked against the published SHA-256 and the bundle's SHA256SUMS, then swapped in; the old copy is kept.")
     if not (confirm and confirm(f"Download and install {latest.version}?")):

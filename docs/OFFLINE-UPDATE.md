@@ -54,8 +54,22 @@ python3 -m sigstore verify github cloudsitrep-portable.zip \
   --cert-identity https://github.com/adamwzl/cloudsitrep/.github/workflows/release.yml@refs/tags/vX.Y.Z
 ```
 
+The simpler option, with the [GitHub CLI](https://cli.github.com/): it checks that the zip is the one in
+the immutable release (published files can never be replaced) and matches GitHub's own record of it.
+
+```bash
+gh release verify vX.Y.Z --repo adamwzl/cloudsitrep
+gh release verify-asset vX.Y.Z cloudsitrep-portable.zip --repo adamwzl/cloudsitrep
+```
+
 On Windows, use `Get-FileHash cloudsitrep-portable.zip` for the hash. Replace `vX.Y.Z` with the release
-tag. Read the release notes (or `CHANGELOG.md` in the zip) for anything that changes what you do,
+tag.
+
+**Write down the value to compare against on the offline host.** Once the zip has passed the checks above,
+note the zip's SHA-256 (the `sha256sum` output) and the `SHA256SUMS digest (./run.sh verify)` line from
+`DIGESTS.txt`, on paper or by another channel (a phone call, a ticket), not on the media that carries the
+zip. `DIGESTS.txt` travels with the zip, so anyone who can change the zip on the way can change that
+file too. Read the release notes (or `CHANGELOG.md` in the zip) for anything that changes what you do,
 for example a check that moved category.
 
 Move the zip and `DIGESTS.txt` across by whatever your site allows: S3 through a VPC endpoint, a file
@@ -73,7 +87,7 @@ The examples assume the program is in `~/cloudsitrep` and the zip is in your hom
 tar -czpf ~/cloudsitrep-output-backup-$(date +%Y%m%d).tgz -C ~ cloudsitrep-output
 
 # 2. Check the zip again on this side
-sha256sum ~/cloudsitrep-portable.zip     # same value as in DIGESTS.txt
+sha256sum ~/cloudsitrep-portable.zip     # same as the SHA-256 you wrote down in section 2, not just as DIGESTS.txt
 
 # 3. Unpack beside the current copy, then check the new copy
 mkdir ~/cloudsitrep-new && cd ~/cloudsitrep-new && unzip -q ~/cloudsitrep-portable.zip
@@ -89,7 +103,7 @@ cd ~ && rm -rf cloudsitrep.old && mv cloudsitrep cloudsitrep.old && mv cloudsitr
 # 1. Back up the output folder
 Compress-Archive "$env:USERPROFILE\cloudsitrep-output" "$env:USERPROFILE\cloudsitrep-output-backup-$(Get-Date -Format yyyyMMdd).zip"
 
-# 2. Check the zip again on this side
+# 2. Check the zip again on this side (compare with the SHA-256 you wrote down in section 2)
 Get-FileHash "$env:USERPROFILE\cloudsitrep-portable.zip"
 
 # 3. Unpack beside the current copy, then check the new copy
@@ -103,8 +117,11 @@ Rename-Item cloudsitrep cloudsitrep.old
 Move-Item cloudsitrep-new\cloudsitrep cloudsitrep; Remove-Item cloudsitrep-new
 ```
 
-`verify` must print `integrity: OK`. `--version` must print the version you downloaded. If either fails,
-stop and delete the new folder; the current copy is unchanged.
+`verify` must print `integrity: OK`, and its `SHA256SUMS digest` line must equal the one you wrote down on
+the connected machine. Don't compare it with `DIGESTS.txt` or any other file that came on the same media:
+`SHA256SUMS` sits inside the zip, so a changed zip carries a matching manifest, and only a value kept
+apart from it shows the change. `--version` must print the version you downloaded. If any of these
+fails, stop and delete the new folder; the current copy is unchanged.
 
 The output folder isn't touched by any of this. It sits outside the program folder.
 

@@ -8,8 +8,10 @@ CLOUDSITREP_SCANDATA=off turns the file off.
 from __future__ import annotations
 
 import gzip
+import io
 import json
 import os
+import re
 import sys
 import zipfile
 from datetime import date, datetime
@@ -20,6 +22,13 @@ VERSION = 1
 SUFFIX = " - Scan Data.json.gz"
 FIRST_VERSION = "0.30.0"      # the first release whose report zips carry scan data
 KEEP_EXTRAS = ("resumed",)
+# Files come from other people (combine), so they are limited and checked, never trusted. A big scan's data is
+# tens of MB; 1 GiB leaves a wide margin and still stops a decompression bomb.
+MAX_BYTES = 1 << 30
+_PARTITION = re.compile(r"aws(-[a-z]+)*")
+_ACCOUNT = re.compile(r"[0-9]{12}")
+_MULTI = re.compile(r"[0-9]{1,6} accounts")        # runner/combine name a multi-account result "N accounts"
+_CONTROL = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")   # keeps tab, LF and CR
 
 
 class ScanDataError(Exception):
@@ -82,10 +91,47 @@ def write(data: bytes, path: Path) -> Path:
     return path
 
 
+def strip_control(doc):
+    """Remove control characters from every string in a loaded document, keys included (in place; no recursion,
+    so a deeply nested file can't overflow the stack). A control character in a name or tag is never wanted:
+    it can break out of a report line, a file name or a generated command."""
+    stack = [doc]
+    while stack:
+        o = stack.pop()
+        items = list(o.items()) if isinstance(o, dict) else list(enumerate(o))
+        for k, v in items:
+            if isinstance(v, str):
+                v = _CONTROL.sub("", v)
+            elif isinstance(v, (dict, list)):
+                stack.append(v)
+            if isinstance(o, dict):
+                nk = _CONTROL.sub("", k) if isinstance(k, str) else k
+                if nk != k:
+                    del o[k]
+                o[nk] = v
+            else:
+                o[k] = v
+    return doc
+
+
+def _inflate(raw: bytes, label: str) -> bytes:
+    """gzip bytes -> bytes, refusing more than MAX_BYTES (a few KB can expand to terabytes)."""
+    with gzip.GzipFile(fileobj=io.BytesIO(raw)) as gz:
+        out = gz.read(MAX_BYTES + 1)
+    if len(out) > MAX_BYTES:
+        raise ScanDataError(f"{label} is not a valid scan data file: it expands to more than "
+                            f"{MAX_BYTES >> 20} MiB")
+    return out
+
+
 def _parse(raw: bytes, label: str):
     try:
-        doc = json.loads(gzip.decompress(raw).decode("utf-8"), object_hook=_decode)
-    except (OSError, EOFError, ValueError, UnicodeDecodeError) as exc:
+        doc = json.loads(_inflate(raw, label).decode("utf-8"), object_hook=_decode)
+        if isinstance(doc, dict):
+            strip_control(doc)
+    except ScanDataError:
+        raise
+    except (OSError, EOFError, ValueError, TypeError, RecursionError, UnicodeDecodeError, MemoryError) as exc:
         raise ScanDataError(f"could not read {label}: {exc}") from None
     if not isinstance(doc, dict) or doc.get("format") != FORMAT:
         raise ScanDataError(f"{label} is not a scan data file")
@@ -108,10 +154,48 @@ def _read_bytes(path: Path) -> bytes:
                         f"CLOUDSITREP_SCANDATA=off; scan that account again")
                 if len(found) > 1:
                     raise ScanDataError(f"{path.name} holds {len(found)} scan data files; expected one")
-                return z.read(found[0])
+                info = z.getinfo(found[0])
+                if info.file_size > MAX_BYTES:
+                    raise ScanDataError(f"{path.name} is not a valid scan data file: its scan data member is "
+                                        f"{info.file_size >> 20} MiB (limit {MAX_BYTES >> 20} MiB)")
+                with z.open(info) as fh:
+                    data = fh.read(MAX_BYTES + 1)     # the declared size can lie: read bounded
+                if len(data) > MAX_BYTES:
+                    raise ScanDataError(f"{path.name} is not a valid scan data file: its scan data member is "
+                                        f"larger than {MAX_BYTES >> 20} MiB")
+                return data
+        if path.stat().st_size > MAX_BYTES:
+            raise ScanDataError(f"{path.name} is not a valid scan data file: it is larger than "
+                                f"{MAX_BYTES >> 20} MiB")
         return path.read_bytes()
     except (OSError, zipfile.BadZipFile) as exc:
         raise ScanDataError(f"could not read {path}: {exc}") from None
+
+
+def _check(r: dict, name: str) -> None:
+    """Refuse a result whose partition, accounts or shape would be unsafe to use in file names and commands."""
+    def bad(what, v):
+        raise ScanDataError(f"{name} is not a valid scan data file: bad {what} {str(v)[:40]!r}")
+    p = r.get("partition")
+    if not isinstance(p, str) or not _PARTITION.fullmatch(p):
+        bad("partition", p)
+    a = r.get("account")
+    if not isinstance(a, str) or not (_ACCOUNT.fullmatch(a) or _MULTI.fullmatch(a)):
+        bad("account", a)
+    accts = r.get("accounts") or []
+    if not isinstance(accts, list):
+        bad("accounts", accts)
+    for x in accts:
+        if not isinstance(x, str) or not _ACCOUNT.fullmatch(x):
+            bad("account in accounts", x)
+    for key, kind in (("rows", dict), ("errors", list), ("regions", list), ("collectors", list), ("extras", dict)):
+        if r.get(key) is not None and not isinstance(r[key], kind):
+            bad(key, type(r[key]).__name__)
+    if not all(isinstance(k, str) for k in r.get("collectors") or []):
+        bad("collectors", "")
+    if not isinstance(r.get("started"), datetime) or (r.get("finished") is not None
+                                                      and not isinstance(r["finished"], datetime)):
+        bad("start/finish time", r.get("started"))
 
 
 def load(path: Path):
@@ -120,6 +204,10 @@ def load(path: Path):
     from .runner import ScanResult
     doc = _parse(_read_bytes(path), Path(path).name)
     r = doc.get("result")
+    name = Path(path).name
+    if not isinstance(r, dict):
+        raise ScanDataError(f"{name} is not a valid scan data file: no scan result")
+    _check(r, name)
     try:
         load_all()
         keys = list(r.get("collectors") or [])
@@ -127,12 +215,12 @@ def load(path: Path):
         if unknown:
             print(f"  note: {Path(path).name}: skipping unknown collector(s) {', '.join(unknown)} "
                   f"(made by another version?)", file=sys.stderr)
-        res = ScanResult(account=str(r["account"]), partition=r["partition"], arn=r.get("arn", ""),
+        res = ScanResult(account=r["account"], partition=r["partition"], arn=r.get("arn", ""),
                          regions=list(r.get("regions") or []), started=r["started"], finished=r.get("finished"),
                          rows=r.get("rows") or {}, errors=r.get("errors") or [],
                          collectors=[COLLECTORS[k] for k in keys if k in COLLECTORS],
                          fips=bool(r.get("fips")), boundary=r.get("boundary", ""),
-                         accounts=[str(a) for a in r.get("accounts") or []],
+                         accounts=list(r.get("accounts") or []),
                          marking=r.get("marking", ""), designation=r.get("designation", ""),
                          extras=dict(r.get("extras") or {}))
     except (KeyError, AttributeError, TypeError) as exc:

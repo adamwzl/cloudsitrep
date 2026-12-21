@@ -60,6 +60,11 @@ def _q(v) -> str:
     return shlex.quote(str(v))
 
 
+def _one_line(text) -> str:
+    """Whitespace (a CR/LF in data) collapsed, so a value can't start a new line in a '#' comment."""
+    return " ".join(str(text).split())
+
+
 _PATCH_INSTALL = ("Missing critical or security patches", "Missing patch fixes a known-exploited CVE (CISA KEV)",
                   "Missing other patches", "Failed patch installs", "Non-compliant patches not counted as missing",
                   "Missing patches and no schedule installs them", "Critical or security patch missing over 30 days")
@@ -73,7 +78,7 @@ def _run_patch(ids, region, operation="Install") -> str:
     reboot = "RebootIfNeeded" if operation == "Install" else "NoReboot"
     return ("aws ssm send-command --document-name AWS-RunPatchBaseline "
             f"--parameters Operation={operation},RebootOption={reboot} "
-            f"--targets Key=InstanceIds,Values={','.join(ids)} --region {_q(region)} "
+            f"--targets Key=InstanceIds,Values={_q(','.join(ids))} --region {_q(region)} "
             f"--comment {_q('Patch fix: ' + operation.lower())}")
 
 
@@ -102,14 +107,14 @@ def command_for(check: str, rtype: str, ids: list[str], region: str, name: str =
     if check == "Never scanned by Patch Manager":
         return _run_patch(ids, region, "Scan")
     if check == "Patched but reboot pending":
-        return f"aws ec2 reboot-instances --instance-ids {' '.join(ids)} --region {_q(region)}"
+        return f"aws ec2 reboot-instances --instance-ids {' '.join(_q(i) for i in ids)} --region {_q(region)}"
     if check == "EC2 instance idle for 30 days (zombie)":
         # red only: stop, never terminate (a stopped instance keeps its volumes and can be started again).
         # Yellow (low utilization) is "downsize or schedule it": no stop command.
         return f"aws ec2 stop-instances --instance-ids {' '.join(_q(i) for i in ids)} --region {_q(region)}"
     if check == "SSM agent out of date":
         return (f"aws ssm send-command --document-name AWS-UpdateSSMAgent "
-                f"--targets Key=InstanceIds,Values={','.join(ids)} --region {_q(region)}")
+                f"--targets Key=InstanceIds,Values={_q(','.join(ids))} --region {_q(region)}")
     if check == "Running instance not managed by Systems Manager":
         return "\n".join(f"aws ec2 associate-iam-instance-profile --instance-id {_q(i)} "
                          f"--iam-instance-profile Name=<PROFILE-WITH-AmazonSSMManagedInstanceCore> "
@@ -287,8 +292,8 @@ def write_fix_commands_txt(rows: list[dict], path: Path, title: str) -> Path:
              "# Review each one, run it with an operator role, and re-run the scan to confirm.",
              "# Commands marked 'Risk: Review first' can interrupt users or delete data: use a change window.", ""]
     for r in rows:
-        lines += [f"# [{r['Severity']}] {r['Check']} - {r['Resources']} resource(s), account {r['Account']}, "
-                  f"{r['Region']}, due {r['Due']}"]
+        lines += [f"# [{r['Severity']}] {r['Check']} - {r['Resources']} resource(s), account {_one_line(r['Account'])}, "
+                  f"{_one_line(r['Region'])}, due {r['Due']}"]
         if r.get("Risk") == "Review first":
             lines.append(" ".join(f"# Risk: Review first - {r.get('Impact', '')}".split()))
         lines += [r["Command"], ""]
@@ -457,7 +462,7 @@ def write_jira(res: ScanResult, findings, resolved, folder: Path, base: str) -> 
         wu.writerow(JIRA_UPDATE_COLUMNS)
         for f in findings:
             hit = known.get(f.finding_id)
-            labels = ["cloudsitrep", f.finding_id, f"cloudsitrep-{f.severity.lower()}"]
+            labels = ["cloudsitrep", f.finding_id, _safe(f"cloudsitrep-{f.severity.lower()}")]
             if not hit:
                 n_new += 1
                 wn.writerow([summary(f), itype, _JIRA_PRIORITY.get(f.severity, "Medium"), f.due, *labels,
@@ -478,7 +483,7 @@ def write_jira(res: ScanResult, findings, resolved, folder: Path, base: str) -> 
                 continue
             n_res += 1
             wu.writerow([hit["key"], summary(f), hit["priority"] or _JIRA_PRIORITY.get(f.severity, "Medium"), "",
-                         done, "Done", "cloudsitrep", f.finding_id, f"cloudsitrep-{(f.severity or 'low').lower()}",
+                         done, "Done", "cloudsitrep", f.finding_id, _safe(f"cloudsitrep-{(f.severity or 'low').lower()}"),
                          _safe(f"Resolved: no longer found by CloudSitrep on {res.started.date()}.")])
     howto = folder / "Jira - how to import.txt"
     howto.write_text(JIRA_HOWTO.format(new=new_path.name, upd=upd_path.name, note=note, n_new=n_new, n_upd=n_upd,
@@ -548,22 +553,22 @@ def write_servicenow(res: ScanResult, findings, resolved, folder: Path, base: st
                 "correlation_id": f.finding_id, "correlation_display": "CloudSitrep",
                 "short_description": _safe(f"[{f.severity}] {f.check}: {f.name or f.resource}")[:160],
                 "description": _safe(_description(f)), "impact": impact, "urgency": urgency,
-                "due_date": f"{f.due} 23:59:59" if f.due else "", "category": category,
+                "due_date": _safe(f"{f.due} 23:59:59") if f.due else "", "category": category,
                 "assignment_group": group, "caller_id": caller,
                 "state": "",                        # blank: new incidents start New, open ones keep their state
                 "close_code": "", "close_notes": "",
-                "cloudsitrep_status": "Open", "cloudsitrep_severity": f.severity, "cloudsitrep_check": f.check,
-                "cloudsitrep_resource": _safe(str(f.resource)), "cloudsitrep_account": f.account,
-                "cloudsitrep_region": f.region})
+                "cloudsitrep_status": "Open", "cloudsitrep_severity": _safe(f.severity),
+                "cloudsitrep_check": _safe(f.check), "cloudsitrep_resource": _safe(str(f.resource)),
+                "cloudsitrep_account": _safe(f.account), "cloudsitrep_region": _safe(f.region)})
         for f in resolved:
             w.writerow({
                 "correlation_id": f.finding_id, "correlation_display": "CloudSitrep",
                 "short_description": _safe(f"[{f.severity}] {f.check}: {f.name or f.resource}")[:160],
                 "state": "6", "close_code": close_code,
                 "close_notes": f"No longer found by CloudSitrep on {taken}.",
-                "cloudsitrep_status": "Resolved", "cloudsitrep_severity": f.severity, "cloudsitrep_check": f.check,
-                "cloudsitrep_resource": _safe(str(f.resource)), "cloudsitrep_account": f.account,
-                "cloudsitrep_region": f.region})
+                "cloudsitrep_status": "Resolved", "cloudsitrep_severity": _safe(f.severity),
+                "cloudsitrep_check": _safe(f.check), "cloudsitrep_resource": _safe(str(f.resource)),
+                "cloudsitrep_account": _safe(f.account), "cloudsitrep_region": _safe(f.region)})
     script = folder / "ServiceNow - transform script (onBefore).js"
     script.write_text(SNOW_TRANSFORM_SCRIPT, encoding="utf-8")
     howto = folder / "ServiceNow - how to import.txt"

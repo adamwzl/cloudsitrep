@@ -152,7 +152,7 @@ Create an IAM policy from `cloudsitrep-readonly.json`, attach it to the user or 
 
 One run can scan every account in an Organization and write one combined report. You run it from a **hub** account and it assumes a read-only role in each **member** account.
 
-1. **Deploy the member role** to every member account. The template creates a role named `CloudSitrepReadOnly` that trusts your hub account. Print it, then deploy it as a CloudFormation StackSet (or a stack per account) and set the `HubAccountId` parameter to the hub account's ID:
+1. **Deploy the member role** to every member account. The template creates a role named `CloudSitrepReadOnly` that trusts one role in your hub account, not every principal there. Print it, then deploy it as a CloudFormation StackSet (or a stack per account) and set the `HubAccountId` parameter to the hub account's ID and `HubRoleName` to the name of the role that runs CloudSitrep (default `CloudSitrepHub`; `*` and `?` match any characters, for example `*/AWSReservedSSO_Admin_*` for an SSO role). The trust policy is limited with `aws:PrincipalArn`, so run CloudSitrep from an IAM role, not an IAM user:
 
    ```bash
    ./run.sh policy --member-role-template > cloudsitrep-member-role.cfn.json

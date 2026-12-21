@@ -3,7 +3,7 @@
 Started by run.sh / run.cmd as `python -I -B -X utf8 launch.py [command] [options]`:
   -I    isolated: no PYTHON* variables, no user site, neither this folder nor the current
         directory on the import path, so a stray boto3.py or zipfile.py can't be imported
-  -B    no .pyc files written into the bundle
+  -B    no .pyc files written into the bundle (and none read: see private_bytecode_cache)
   -X utf8  UTF-8 for files and the console on every OS (Windows consoles default to cp1252)
 
 Steps: check Python >= 3.9; verify every bundle file against SHA256SUMS (SI-7); put the tool
@@ -21,20 +21,40 @@ if sys.version_info < (3, 9):
     sys.stderr.write("CloudSitrep needs Python 3.9 or newer (this is %d.%d).\n" % sys.version_info[:2])
     sys.exit(1)
 
-import hashlib  # noqa: E402 - after the version check, so old Pythons get a clear message
+import atexit  # noqa: E402 - after the version check, so old Pythons get a clear message
+import hashlib  # noqa: E402
 import os  # noqa: E402
+import shutil  # noqa: E402
+import tempfile  # noqa: E402
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 CODE = (".py", ".sh", ".cmd", ".bat", ".ps1", ".pth", ".so", ".pyd", ".dll", ".pyc")
 
 
+def private_bytecode_cache() -> str:
+    """Never load compiled code from a __pycache__ folder next to the sources. -B only stops WRITING .pyc files:
+    Python still READS them, and an unchecked-hash .pyc is run without looking at its source, so one planted
+    beside a bundled module would bypass the SHA256SUMS check (which skips __pycache__). Pointing
+    sys.pycache_prefix (3.8+) at a fresh empty folder makes Python look for bytecode only there, so every
+    module is compiled from the source file that was verified. The folder is removed at exit."""
+    d = tempfile.mkdtemp(prefix="cloudsitrep-pyc-")
+    sys.pycache_prefix = d
+    atexit.register(shutil.rmtree, d, True)
+    return d
+
+
+def _is_link(path: str) -> bool:
+    """A symlink, or on Windows a junction (islink() is false for those before Python 3.12)."""
+    return os.path.islink(path) or getattr(os.path, "isjunction", lambda p: False)(path)
+
+
 def verify(verbose: bool = False) -> int:
-    """0 when every file listed in SHA256SUMS matches and no unlisted code file exists."""
+    """0 when every file listed in SHA256SUMS matches and there is no unlisted code file, link or build-info.json."""
     man = os.path.join(HERE, "SHA256SUMS")
     if not os.path.isfile(man):
         print("integrity: SHA256SUMS manifest is missing - refusing to run", file=sys.stderr)
         return 5
-    listed, bad = {}, []
+    listed, bad, compiled = {}, [], 0
     with open(man, encoding="utf-8") as fh:
         for line in fh:
             digest, _, rel = line.rstrip("\r\n").partition("  ")
@@ -52,11 +72,23 @@ def verify(verbose: bool = False) -> int:
         if h.hexdigest() != digest:
             bad.append("modified: " + rel)
     for d, dirs, files in os.walk(HERE):
+        # os.walk lists a symlinked folder in `dirs` but does not enter it, while an import would: a link to
+        # elsewhere would bring in code that was never hashed. Any link in the bundle fails.
+        for name in dirs + files:
+            if _is_link(os.path.join(d, name)):
+                bad.append("unexpected link: " + os.path.relpath(os.path.join(d, name), HERE).replace(os.sep, "/"))
+        if "__pycache__" in dirs and not _is_link(os.path.join(d, "__pycache__")):
+            # not walked (never loaded), only counted for the note
+            compiled += sum(f.lower().endswith(".pyc") for f in os.listdir(os.path.join(d, "__pycache__")))
         dirs[:] = [x for x in dirs if x != "__pycache__"]
         for f in files:
             rel = os.path.relpath(os.path.join(d, f), HERE).replace(os.sep, "/")
             if rel != "SHA256SUMS" and rel not in listed and f.lower().endswith(CODE):
                 bad.append("unexpected code: " + rel)
+    # build-info.json is not code, but it decides what `update` does (git pull in a folder it names), so
+    # it is covered by the manifest like the code is: present only when listed
+    if os.path.lexists(os.path.join(HERE, "build-info.json")) and "build-info.json" not in listed:
+        bad.append("unexpected file: build-info.json")
     if bad:
         print("integrity: CHECK FAILED - the bundle has been altered:", file=sys.stderr)
         for b in bad[:20]:
@@ -67,6 +99,9 @@ def verify(verbose: bool = False) -> int:
         return 5
     if verbose:
         print("integrity: OK - %d files match SHA256SUMS" % len(listed))
+        if compiled:
+            print("note: %d compiled .pyc file(s) found in the bundle - ignored: compiled files are never loaded"
+                  % compiled)
         with open(man, "rb") as fh:
             print("SHA256SUMS digest: " + hashlib.sha256(fh.read()).hexdigest())
     return 0
@@ -136,6 +171,7 @@ def output_root() -> str:
 
 
 def main(argv) -> int:
+    private_bytecode_cache()       # before anything from the bundle is imported
     if argv[:1] == ["verify"]:
         return verify(verbose=True)
     rc = verify()

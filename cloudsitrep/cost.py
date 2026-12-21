@@ -17,11 +17,17 @@ Nothing here calls AWS.
 from __future__ import annotations
 
 import json
+import shlex
 from functools import lru_cache
 from pathlib import Path
 
 from .runner import ScanResult
 from .util import days_since
+
+
+def _q(v) -> str:
+    """Shell-quote a value that came from AWS (or from a scan data file someone sent) before it goes into a command."""
+    return shlex.quote(str(v if v is not None else ""))
 
 HOURS_PER_MONTH = 730
 DATA = Path(__file__).parent / "data" / "prices.json"
@@ -132,20 +138,20 @@ def _estimates(res: ScanResult) -> list[dict]:
             est("Delete (snapshot first)", "EBS Volume", v.get("VolumeId"), v.get("Name"), v.get("Account"),
                 v.get("Region"), f"{vt} {size:g} GiB, unattached", "delete", size * rate,
                 f"not attached to any instance; {size:g} GiB x ${rate}/GiB-month",
-                f"aws ec2 create-snapshot --volume-id {v.get('VolumeId')} --description 'before delete' "
-                f"--region {v.get('Region')}\n# after the snapshot completes:\n"
-                f"aws ec2 delete-volume --volume-id {v.get('VolumeId')} --region {v.get('Region')}")
+                f"aws ec2 create-snapshot --volume-id {_q(v.get('VolumeId'))} --description 'before delete' "
+                f"--region {_q(v.get('Region'))}\n# after the snapshot completes:\n"
+                f"aws ec2 delete-volume --volume-id {_q(v.get('VolumeId'))} --region {_q(v.get('Region'))}")
         elif vt == "gp2":
             est("Modify (gp2 -> gp3)", "EBS Volume", v.get("VolumeId"), v.get("Name"), v.get("Account"),
                 v.get("Region"), f"gp2 {size:g} GiB", "gp3, same size", size * (ebs["gp2"] - ebs["gp3"]),
                 "gp3 costs about 20% less per GiB with the same baseline performance; changed online",
-                f"aws ec2 modify-volume --volume-id {v.get('VolumeId')} --volume-type gp3 --region {v.get('Region')}")
+                f"aws ec2 modify-volume --volume-id {_q(v.get('VolumeId'))} --volume-type gp3 --region {_q(v.get('Region'))}")
     for e in res.rows.get("elastic_ips", []):
         if not e.get("Associated"):
             est("Release", "Elastic IP", e.get("PublicIp"), e.get("Name"), e.get("Account"), e.get("Region"),
                 "allocated, not associated", "release", P["public_ipv4_hour"] * HOURS_PER_MONTH,
                 f"idle public IPv4 is billed ${P['public_ipv4_hour']}/hour",
-                f"aws ec2 release-address --allocation-id {e.get('AllocationId')} --region {e.get('Region')}"
+                f"aws ec2 release-address --allocation-id {_q(e.get('AllocationId'))} --region {_q(e.get('Region'))}"
                 if e.get("AllocationId") else "")
     for s in res.rows.get("ebs_snapshots", []):
         age = days_since(s.get("StartTime")) if s.get("StartTime") else None
@@ -155,7 +161,7 @@ def _estimates(res: ScanResult) -> list[dict]:
                 f"{size:g} GiB, {age} days old", "delete (or archive tier)", size * P["snapshot_gb_month"],
                 "upper bound: snapshots are incremental, so the real saving can be lower; check AMIs and backup "
                 "plans that use it first",
-                f"aws ec2 delete-snapshot --snapshot-id {s.get('SnapshotId')} --region {s.get('Region')}")
+                f"aws ec2 delete-snapshot --snapshot-id {_q(s.get('SnapshotId'))} --region {_q(s.get('Region'))}")
     for lb in res.rows.get("load_balancers", []):
         ht = str(lb.get("HealthyTargets", ""))
         if lb.get("TargetGroups") == 0 or ht in ("0/0", "0 registered"):
@@ -164,9 +170,9 @@ def _estimates(res: ScanResult) -> list[dict]:
             est("Delete", "Load Balancer", lb.get("Name"), lb.get("Name"), lb.get("Account"), lb.get("Region"),
                 f"{kind}, no targets", "delete", hourly * HOURS_PER_MONTH,
                 f"billed ${hourly}/hour with nothing behind it (capacity units extra)",
-                (f"aws elbv2 delete-load-balancer --load-balancer-arn {lb.get('_arn')} --region {lb.get('Region')}"
-                 if lb.get("_arn") else f"aws elb delete-load-balancer --load-balancer-name {lb.get('Name')} "
-                                        f"--region {lb.get('Region')}"))
+                (f"aws elbv2 delete-load-balancer --load-balancer-arn {_q(lb.get('_arn'))} --region {_q(lb.get('Region'))}"
+                 if lb.get("_arn") else f"aws elb delete-load-balancer --load-balancer-name {_q(lb.get('Name'))} "
+                                        f"--region {_q(lb.get('Region'))}"))
     attached: dict[str, list] = {}
     for v in vols:
         for iid in str(v.get("AttachedTo") or "").split(", "):
@@ -182,9 +188,9 @@ def _estimates(res: ScanResult) -> list[dict]:
                 est("Delete (snapshot first)", "EC2 Instance", i["InstanceId"], i.get("Name"), i.get("Account"),
                     i.get("Region"), f"stopped {age} days, {len(vs)} volume(s)", "terminate after an AMI/snapshot",
                     cost, "a stopped instance still pays for its EBS volumes",
-                    f"aws ec2 create-image --instance-id {i['InstanceId']} --name 'archive-{i['InstanceId']}' "
-                    f"--no-reboot --region {i.get('Region')}\n# after the image is available:\n"
-                    f"aws ec2 terminate-instances --instance-ids {i['InstanceId']} --region {i.get('Region')}")
+                    f"aws ec2 create-image --instance-id {_q(i['InstanceId'])} --name {_q('archive-' + i['InstanceId'])} "
+                    f"--no-reboot --region {_q(i.get('Region'))}\n# after the image is available:\n"
+                    f"aws ec2 terminate-instances --instance-ids {_q(i['InstanceId'])} --region {_q(i.get('Region'))}")
     _instance_moves(res, est)
     return out
 
@@ -267,6 +273,7 @@ def _instance_moves(res: ScanResult, est) -> None:
         if monthly <= 0.005:  # some moves cost more (t2 -> t3 Windows/RHEL at small sizes)
             continue
         iid = i["InstanceId"]
+        value_arg = '{"Value": "%s"}' % new
         why = (f"previous generation; {new} is the current Nitro equivalent of the same size, "
                f"${p_old - p_new:.4f}/hr cheaper on demand; Reserved Instances or Savings Plans change the real saving")
         if new.startswith("t3."):
@@ -276,13 +283,13 @@ def _instance_moves(res: ScanResult, est) -> None:
             f"{old} ({os_[1]}), ${p_old}/hr", f"{new}, ${p_new}/hr", monthly, why,
             "# Before the move: install the ENA and NVMe drivers and mount file systems by UUID or label (Nitro); "
             "see AWS \"Compatibility for changing the instance type\"\n"
-            f"aws ec2 stop-instances --instance-ids {iid} --region {region}\n"
-            f"aws ec2 wait instance-stopped --instance-ids {iid} --region {region}\n"
-            + (f"aws ec2 modify-instance-attribute --instance-id {iid} --ena-support --region {region}\n"
+            f"aws ec2 stop-instances --instance-ids {_q(iid)} --region {_q(region)}\n"
+            f"aws ec2 wait instance-stopped --instance-ids {_q(iid)} --region {_q(region)}\n"
+            + (f"aws ec2 modify-instance-attribute --instance-id {_q(iid)} --ena-support --region {_q(region)}\n"
                if i.get("_ena") is False else "") +
-            f"aws ec2 modify-instance-attribute --instance-id {iid} --instance-type '{{\"Value\": \"{new}\"}}' "
-            f"--region {region}\n"
-            f"aws ec2 start-instances --instance-ids {iid} --region {region}",
+            f"aws ec2 modify-instance-attribute --instance-id {_q(iid)} --instance-type {_q(value_arg)} "
+            f"--region {_q(region)}\n"
+            f"aws ec2 start-instances --instance-ids {_q(iid)} --region {_q(region)}",
             basis=f"Estimate ({T['source']}, {T['as_of']}; on-demand)", effort="Medium")
 
 
@@ -336,12 +343,12 @@ def savings_rows(res: ScanResult) -> list[dict]:
 def _co_fix(r: dict) -> str:
     rid, region, rec = r.get("ResourceId", ""), r.get("Region", ""), str(r.get("Recommended", ""))
     if r.get("ResourceType") == "EC2 Instance" and rec and "idle" not in rec:
-        return (f"# needs a stop/start (downtime):\naws ec2 stop-instances --instance-ids {rid} --region {region}\n"
-                f"aws ec2 modify-instance-attribute --instance-id {rid} --instance-type Value={rec} --region {region}\n"
-                f"aws ec2 start-instances --instance-ids {rid} --region {region}")
+        return (f"# needs a stop/start (downtime):\naws ec2 stop-instances --instance-ids {_q(rid)} --region {_q(region)}\n"
+                f"aws ec2 modify-instance-attribute --instance-id {_q(rid)} --instance-type {_q('Value=' + rec)} --region {_q(region)}\n"
+                f"aws ec2 start-instances --instance-ids {_q(rid)} --region {_q(region)}")
     if r.get("ResourceType") == "Lambda function" and rec.endswith(" MB"):
-        return (f"aws lambda update-function-configuration --function-name {rid} --memory-size "
-                f"{rec.split()[0]} --region {region}")
+        return (f"aws lambda update-function-configuration --function-name {_q(rid)} --memory-size "
+                f"{_q(rec.split()[0])} --region {_q(region)}")
     return ""
 
 

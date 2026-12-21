@@ -15,6 +15,9 @@ rem %USERPROFILE%\cloudsitrep-output (set CLOUDSITREP_OUTPUT_ROOT to change it).
 rem cmd.exe and PowerShell (.\run.cmd) and is not affected by PowerShell execution policy.
 rem The Python version and every file of this folder are checked by launch.py before anything runs.
 setlocal EnableExtensions
+rem cmd.exe looks in the current folder before PATH, so a python.exe or py.exe planted there would run before
+rem launch.py can check anything. This switch (Windows 8+) turns that lookup off for this script.
+set "NoDefaultCurrentDirectoryInExePath=1"
 set "HERE=%~dp0"
 
 rem Python: %PYTHON% if set, else the py launcher (newest 3.x), else python or python3 on PATH.

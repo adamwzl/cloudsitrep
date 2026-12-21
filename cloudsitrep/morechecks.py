@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import ipaddress
 from datetime import date, datetime, timezone
+from shlex import quote as _q
 
 
 PENDING_MAINT_DAYS = 30      # RDS pending maintenance applied automatically within this many days
@@ -139,8 +140,8 @@ def run_more(res, check, add, R, instances) -> None:
             f"{str(r.get('LastFailure'))[:16]}" + (f": {r['LastFailureDetail']}" if r.get("LastFailureDetail") else "")
             + f"; last successful Patch Manager operation: {str(ok_at)[:16] if ok_at else 'none recorded'}"
             + f" ({r.get('Failed30d')} failed run(s) in 30 days)",
-            f"Read the output (aws ssm get-command-invocation --command-id {r.get('LastFailureCommandId')} "
-            f"--instance-id {r['InstanceId']}), fix the cause (disk space, repository access, agent), re-run.",
+            f"Read the output (aws ssm get-command-invocation --command-id {_q(str(r.get('LastFailureCommandId')))} "
+            f"--instance-id {_q(str(r['InstanceId']))}), fix the cause (disk space, repository access, agent), re-run.",
             acct=acct_of(r))
     cr = check("State Manager association failing", "Patching", ("patch_runs",))
     for r in R.get("patch_runs", []):
@@ -172,7 +173,7 @@ def run_more(res, check, add, R, instances) -> None:
                 + (f": {w['LastRunDetail']}" if w.get("LastRunDetail") else "")
                 + f"; last success {str(w.get('LastSuccess'))[:10] if w.get('LastSuccess') else 'none in 35 days'}",
                 f"aws ssm describe-maintenance-window-execution-tasks --window-execution-id "
-                f"{w.get('LastRunExecutionId')}: see which task failed on which instances, fix, and re-run.",
+                f"{_q(str(w.get('LastRunExecutionId')))}: see which task failed on which instances, fix, and re-run.",
                 acct=acct_of(w))
         if w.get("Enabled") and not w.get("Runs35d") and "rate(" not in str(w.get("Schedule", "")) \
                 and "at(" not in str(w.get("Schedule", "")):
@@ -266,7 +267,7 @@ def run_more(res, check, add, R, instances) -> None:
             + (" ..." if len(lst) > 12 else "") + (f"; sensitive ports: {', '.join(map(str, hot))}" if hot else ""),
             "Narrow the security group (and NACL) to known source ranges, or remove the rule; for SSH/RDP use Session "
             f"Manager. Example: aws ec2 revoke-security-group-ingress --group-id <sg-id> --protocol tcp --port {hot[0] if hot else '<port>'} "
-            f"--cidr 0.0.0.0/0 --region {region} (find the group: aws ec2 describe-instances --instance-ids {iid} "
+            f"--cidr 0.0.0.0/0 --region {_q(str(region))} (find the group: aws ec2 describe-instances --instance-ids {_q(str(iid))} "
             "--query 'Reservations[].Instances[].SecurityGroups').", acct=acct)
 
     # ---- Reliability: EC2 health and events ------------------------------------------------------------
@@ -331,7 +332,7 @@ def run_more(res, check, add, R, instances) -> None:
             sev = "High" if p.get("Severity") in ("critical",) else "Medium" if p.get("Severity") == "important" else "Low"
             when = f"; apply by {str(p.get('AppliesBy'))[:10]}" if p.get("AppliesBy") else ""
         act = (f"Apply it in your own window before AWS does: aws rds apply-pending-maintenance-action "
-               f"--resource-identifier {p.get('_arn')} --apply-action {p.get('Action')} --opt-in-type next-maintenance"
+               f"--resource-identifier {_q(str(p.get('_arn')))} --apply-action {_q(str(p.get('Action')))} --opt-in-type next-maintenance"
                if p.get("Service") == "RDS" and p.get("_arn") else
                "Apply the service update in a quiet period (ElastiCache > Service updates), before its apply-by date.")
         add(cr, sev, f"{p.get('Service')} resource", p.get("Resource"), "", p.get("Region"),

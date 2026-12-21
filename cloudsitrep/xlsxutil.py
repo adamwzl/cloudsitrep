@@ -21,7 +21,48 @@ def _cell(v: Any) -> Any:
         return json.dumps(v, default=str)
     if v is None:
         return ""
+    if isinstance(v, str):
+        return strip_illegal(v)
     return v
+
+
+def strip_illegal(text: str) -> str:
+    """`text` without the control characters an .xlsx can't hold."""
+    from openpyxl.cell.cell import ILLEGAL_CHARACTERS_RE
+    return ILLEGAL_CHARACTERS_RE.sub("", text)
+
+
+def clean_properties(wb) -> None:
+    """The document properties (title, author, custom properties) go into the XML as they are, and an illegal
+    character there makes a file Excel and openpyxl can't open: clean them before saving."""
+    props = wb.properties
+    for attr in ("creator", "lastModifiedBy", "title", "subject", "description", "category", "keywords"):
+        v = getattr(props, attr, None)
+        if isinstance(v, str):
+            setattr(props, attr, strip_illegal(v))
+    for p in wb.custom_doc_props.props:
+        if isinstance(getattr(p, "value", None), str):
+            p.value = strip_illegal(p.value)
+        p.name = strip_illegal(p.name)
+
+
+def guard_cells() -> None:
+    """Make openpyxl drop control characters from text instead of raising IllegalCharacterError for them.
+    One AWS string with a BEL in it (an SSM inventory software name) would otherwise abort the whole report.
+    Done once, in the cell's own string check, so every way of writing a cell (append, cell(value=), .value =)
+    is covered without touching each sheet writer. Call before creating a Workbook."""
+    from openpyxl.cell.cell import ILLEGAL_CHARACTERS_RE, Cell
+    if getattr(Cell.check_string, "_clean", False):
+        return
+    original = Cell.check_string
+
+    def check_string(self, value):
+        if isinstance(value, str):
+            value = ILLEGAL_CHARACTERS_RE.sub("", value)
+        return original(self, value)
+
+    check_string._clean = True
+    Cell.check_string = check_string
 
 
 # Characters that make Excel/LibreOffice treat a CSV cell as a formula (OWASP "CSV injection").

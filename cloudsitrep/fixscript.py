@@ -332,7 +332,7 @@ print_ids() {
       [ "$i" -gt 0 ] && printf '\n'
       printf '  '
     fi
-    printf ' %s' "$id"
+    printf ' %q' "$id"      # %q: a CR/LF in a name shows as $'...' and can't fake lines in the preview
     i=$((i + 1))
   done
   printf '\n'

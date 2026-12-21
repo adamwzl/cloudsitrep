@@ -18,6 +18,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import shutil
 import subprocess  # nosec B404 - build-time only, fixed argument lists, no shell
 import sys
@@ -32,14 +33,17 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 from cloudsitrep import __version__  # noqa: E402
 
-# (target dir, python version used for resolution, pinned requirements)
+# (target dir, python version used for resolution, requirements file). Each file pins name==version
+# with the SHA-256 of the wheel, and pip is run with --require-hashes: a package replaced or tampered
+# with on the index (or on the way) is refused, and the same version can't change under the same pin.
+REQ_DIR = ROOT / "tools" / "requirements"
 VENDOR = [
-    ("vendor", "3.9", ["openpyxl==3.1.5", "et_xmlfile==2.0.0"]),
-    ("vendor-aws", "3.9", ["boto3==1.42.97", "botocore==1.42.97", "s3transfer==0.16.1", "jmespath==1.1.0",
-                           "python-dateutil==2.9.0.post0", "six==1.17.0"]),
-    ("vendor-urllib3", "3.10", ["urllib3==2.8.0"]),          # Python 3.10+: fully patched
-    ("vendor-urllib3-py39", "3.9", ["urllib3==1.26.20"]),    # Python 3.9: last line botocore supports
+    ("vendor", "3.9", "requirements-vendor.txt"),
+    ("vendor-aws", "3.9", "requirements-vendor-aws.txt"),
+    ("vendor-urllib3", "3.10", "requirements-vendor-urllib3.txt"),          # Python 3.10+: fully patched
+    ("vendor-urllib3-py39", "3.9", "requirements-vendor-urllib3-py39.txt"),  # Python 3.9: last line botocore supports
 ]
+INDEX_URL = "https://pypi.org/simple"
 COPY = ["cloudsitrep", "policies", "docs", "launch.py", "run.sh", "run.cmd", "LICENSE", "README.md", "CLOUDSHELL.md", "SECURITY.md",
         "CHANGELOG.md"]
 
@@ -52,8 +56,21 @@ def sha256(path: Path) -> str:
     return h.hexdigest()
 
 
+def pins(req_file: str) -> list[str]:
+    """The `name==version` of a requirements file, without the hashes (SBOM and the pip-audit input)."""
+    out = []
+    for line in (REQ_DIR / req_file).read_text(encoding="utf-8").splitlines():
+        line = line.split("#", 1)[0].split(" --hash", 1)[0].strip()
+        if line:
+            out.append(line)
+    return out
+
+
 def pip(*args: str) -> None:
-    subprocess.run([sys.executable, "-m", "pip", *args], check=True)  # nosec B603
+    # --isolated: pip ignores every PIP_* variable (PIP_INDEX_URL, PIP_EXTRA_INDEX_URL, PIP_FIND_LINKS ...) and
+    # its config files, so no other index can supply a package; proxy variables (HTTPS_PROXY) still work
+    env = {k: v for k, v in os.environ.items() if not k.startswith("PIP_")}
+    subprocess.run([sys.executable, "-m", "pip", "--isolated", *args], check=True, env=env)  # nosec B603
 
 
 def git_info(source: Path) -> dict:
@@ -89,10 +106,11 @@ def main(out: Path, source: Path | None = None) -> Path:
 
     components = []
     with tempfile.TemporaryDirectory() as tmp:
-        for target, pyver, reqs in VENDOR:
+        for target, pyver, req_file in VENDOR:
             wheels = Path(tmp) / target
-            pip("download", "-q", "--no-deps", "--only-binary=:all:", "--implementation", "py", "--abi", "none",
-                "--platform", "any", "--python-version", pyver, "-d", str(wheels), *reqs)
+            pip("download", "-q", "--index-url", INDEX_URL, "--require-hashes", "--no-deps", "--only-binary=:all:",
+                "--implementation", "py", "--abi", "none", "--platform", "any", "--python-version", pyver,
+                "-d", str(wheels), "-r", str(REQ_DIR / req_file))
             for whl in sorted(wheels.glob("*.whl")):
                 # The wheels are for the target Python (pyver), not the one running this build: unpacking
                 # the 3.10+ urllib3 on Python 3.9 (AWS CloudShell) must not be refused.
@@ -150,8 +168,8 @@ def main(out: Path, source: Path | None = None) -> Path:
             z.writestr(info, p.read_bytes())
     # Release artifacts next to the zip (published, and signed, by .github/workflows/release.yml)
     shutil.copy2(dest / "sbom.cdx.json", out / "sbom.cdx.json")
-    modern = [r for d, _, reqs in VENDOR if d != "vendor-urllib3-py39" for r in reqs]
-    legacy = [r for d, _, reqs in VENDOR if d != "vendor-urllib3" for r in reqs]
+    modern = [r for d, _, f in VENDOR if d != "vendor-urllib3-py39" for r in pins(f)]
+    legacy = [r for d, _, f in VENDOR if d != "vendor-urllib3" for r in pins(f)]
     (out / "requirements-bundled.txt").write_text("\n".join(modern) + "\n")
     (out / "requirements-bundled-py39.txt").write_text("\n".join(legacy) + "\n")
     digests = (f"CloudSitrep {__version__}\n"

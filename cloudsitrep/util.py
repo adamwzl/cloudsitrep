@@ -1,10 +1,24 @@
 """Small helpers shared by collectors."""
 from __future__ import annotations
 
+import re
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any, Iterable, Iterator
 
 from botocore.exceptions import ClientError
+
+
+def file_part(text) -> str:
+    """A file-name piece made only of letters, digits and '-': whatever the data held, it can't name another folder."""
+    return re.sub(r"[^A-Za-z0-9-]", "-", str(text))[:100] or "x"
+
+
+def inside(folder: Path, path: Path) -> Path:
+    """`path`, after checking it sits directly in `folder` (defence in depth for names built from data)."""
+    if Path(path).parent.resolve() != Path(folder).resolve():
+        raise ValueError(f"refusing to use {path}: it is not inside {folder}")
+    return path
 
 
 def paginate(client, operation: str, result_key: str, **kwargs) -> Iterator[Any]:

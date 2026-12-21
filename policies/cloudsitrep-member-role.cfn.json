@@ -6,6 +6,12 @@
       "Type": "String",
       "AllowedPattern": "^[0-9]{12}$",
       "Description": "Account that runs CloudSitrep"
+    },
+    "HubRoleName": {
+      "Type": "String",
+      "Default": "CloudSitrepHub",
+      "AllowedPattern": "^[A-Za-z0-9+=,.@_/*?-]+$",
+      "Description": "Only this role in the hub account can assume the read-only role. The role name; * and ? match any characters (for example */AWSReservedSSO_Admin_*)"
     }
   },
   "Resources": {
@@ -23,6 +29,13 @@
               "Principal": {
                 "AWS": {
                   "Fn::Sub": "arn:${AWS::Partition}:iam::${HubAccountId}:root"
+                }
+              },
+              "Condition": {
+                "ArnLike": {
+                  "aws:PrincipalArn": {
+                    "Fn::Sub": "arn:${AWS::Partition}:iam::${HubAccountId}:role/${HubRoleName}"
+                  }
                 }
               }
             }

@@ -21,6 +21,8 @@ from pathlib import Path
 
 from .output import _cell, _columns, _csv_safe, owner_only, safe_filename
 from .registry import COLLECTORS, GROUPS, load_all
+from .util import file_part, inside
+from .xlsxutil import guard_cells
 
 SNAPSHOT_DIR = ".cloudsitrep-data"
 EXPORT_DIR = "exports"
@@ -231,7 +233,10 @@ def save_snapshot(res, output: Path, views: dict[str, list[dict]], account_name:
     accounts = res.accounts or [res.account]
     # `stamp` (combine) is when the data was saved, so the combined run sorts newest and `export` picks it
     stamp = (stamp or res.started).astimezone(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-    path = folder / f"{stamp}-{accounts[0]}{'-plus' if len(accounts) > 1 else ''}.json.gz"
+    try:
+        path = inside(folder, folder / f"{file_part(stamp)}-{file_part(accounts[0])}{'-plus' if len(accounts) > 1 else ''}.json.gz")
+    except ValueError:
+        return None
     from . import version_label
     doc = {"version": 1, "tool_version": version_label(), "account": res.account, "accounts": accounts, "partition": res.partition,
            "arn": res.arn, "regions": res.regions, "started": res.started, "finished": res.finished,
@@ -321,12 +326,24 @@ class Snapshot:
 
 
 def load_snapshot(path: Path) -> Snapshot:
+    """A saved scan file. `--from FILE` can point at one someone else sent, so it is size-limited and checked."""
+    from . import scandata
     try:
-        with gzip.open(path, "rt", encoding="utf-8") as fh:
-            doc = json.load(fh)
-    except (OSError, ValueError) as exc:
+        with gzip.open(path, "rb") as fh:
+            raw = fh.read(scandata.MAX_BYTES + 1)
+        if len(raw) > scandata.MAX_BYTES:
+            raise ExportError(f"{path} is too large to be saved scan data (over {scandata.MAX_BYTES >> 20} MiB)")
+        doc = json.loads(raw.decode("utf-8"))
+        if not isinstance(doc, dict) or not isinstance(doc.get("views") or {}, dict):
+            raise ExportError(f"{path} is not saved scan data")
+        scandata.strip_control(doc)
+    except (OSError, EOFError, ValueError, TypeError, RecursionError, MemoryError) as exc:
         raise ExportError(f"could not read saved scan data {path}: {exc}") from None
-    views = {k: v.get("rows", []) for k, v in (doc.get("views") or {}).items()}
+    accts = doc.get("accounts") or []
+    if not (isinstance(doc.get("partition", "aws"), str) and scandata._PARTITION.fullmatch(doc.get("partition", "aws"))
+            and isinstance(accts, list) and all(isinstance(a, str) and scandata._ACCOUNT.fullmatch(a) for a in accts)):
+        raise ExportError(f"{path} is not valid saved scan data: bad partition or account")
+    views = {k: v.get("rows", []) for k, v in (doc.get("views") or {}).items() if isinstance(v, dict)}
     return Snapshot(Path(path), doc, views)
 
 
@@ -696,6 +713,7 @@ def write_xlsx(snap: Snapshot, parts: list[Part], path: Path) -> Path:
 
     from .output import _save_workbook, banner
     res = _result_for(snap)
+    guard_cells()
     wb = Workbook()
     wb.remove(wb.active)
     used: set[str] = set()

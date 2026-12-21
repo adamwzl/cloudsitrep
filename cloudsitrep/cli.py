@@ -309,14 +309,22 @@ def member_role_template(policy: dict, role_name: str) -> dict:
     return {
         "AWSTemplateFormatVersion": "2010-09-09",
         "Description": "CloudSitrep read-only role (Describe/List/Get only) assumed from the hub account",
-        "Parameters": {"HubAccountId": {"Type": "String", "AllowedPattern": "^[0-9]{12}$",
-                                        "Description": "Account that runs CloudSitrep"}},
+        "Parameters": {
+            "HubAccountId": {"Type": "String", "AllowedPattern": "^[0-9]{12}$",
+                             "Description": "Account that runs CloudSitrep"},
+            "HubRoleName": {"Type": "String", "Default": "CloudSitrepHub", "AllowedPattern": "^[A-Za-z0-9+=,.@_/*?-]+$",
+                            "Description": "Only this role in the hub account can assume the read-only role. The "
+                                           "role name; * and ? match any characters (for example */AWSReservedSSO_Admin_*)"}},
         "Resources": {"CloudSitrepRole": {"Type": "AWS::IAM::Role", "Properties": {
             "RoleName": role_name,
             "MaxSessionDuration": 3600,
             "AssumeRolePolicyDocument": {"Version": "2012-10-17", "Statement": [{
                 "Effect": "Allow", "Action": "sts:AssumeRole",
-                "Principal": {"AWS": {"Fn::Sub": "arn:${AWS::Partition}:iam::${HubAccountId}:root"}}}]},
+                "Principal": {"AWS": {"Fn::Sub": "arn:${AWS::Partition}:iam::${HubAccountId}:root"}},
+                # the account root only names the account; without this any principal there that may call
+                # sts:AssumeRole could read the whole member account
+                "Condition": {"ArnLike": {"aws:PrincipalArn": {
+                    "Fn::Sub": "arn:${AWS::Partition}:iam::${HubAccountId}:role/${HubRoleName}"}}}}]},
             "Policies": [{"PolicyName": "CloudSitrepReadOnly", "PolicyDocument": policy}]}}},
     }
 

@@ -8,7 +8,7 @@ from pathlib import Path
 from .runner import ScanResult
 from .sections import NOT_RESOURCES, empty_collectors, section_of
 from .xlsxutil import (DATA_HEADER_ROW, _cell, _neutralise_formulas, _rewrite_app_props, banner, caller_name,
-                       internal_link, safe_filename)
+                       clean_properties, guard_cells, internal_link, safe_filename)
 
 
 def _summary_rows(res: ScanResult) -> list[tuple[str, str, int]]:
@@ -80,6 +80,7 @@ def _save_workbook(wb, res: ScanResult, path: Path, title: str, neutralise: bool
         props.keywords = res.marking
     if neutralise:
         _neutralise_formulas(wb)
+    clean_properties(wb)
     wb.save(path)
     _rewrite_app_props(path)
     return path
@@ -132,6 +133,7 @@ def write_errors_xlsx(res: ScanResult, path: Path, account_name: str = "") -> Pa
         return Font(**kw)
 
     titles = {c.key: c.title for c in res.collectors}
+    guard_cells()
     wb = Workbook()
     ws = wb.active
     ws.title = "Scan Errors"

@@ -204,7 +204,8 @@ def test_hostile_resource_ids_stay_data(tmp_path):
     assert r.returncode == 0, r.stderr
     assert not (tmp_path / "x").exists() and not (tmp_path / "y").exists()
     assert "$(touch x)" in r.stdout and "`touch y`" in r.stdout
-    assert "sg-$(touch x)" in r.stdout
+    assert r"sg-\$\(touch\ x\)" in r.stdout        # the id list is printed with printf %q
+    assert "$'" in r.stdout        # a newline in an id is shown escaped, not as a real line
     # and when applied, the stub receives it as a single literal argument, nothing is executed
     bin_dir = _stub(tmp_path)
     r = _sh(tmp_path, p, ["--apply"], answers="a\n", bin_dir=bin_dir, extra_env={"STUB_LOG": "calls.log"})

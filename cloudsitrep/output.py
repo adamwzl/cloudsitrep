@@ -24,7 +24,7 @@ from .xlsxutil import (GROUPED_SHEETS, SheetKit, _cell, _colour_column, _columns
 from .costsheets import money  # noqa: F401
 from .sections import SECTION_NOTES, SECTIONS  # noqa: F401
 from .summarysheets import resumed_text  # noqa: F401
-from .xlsxutil import _csv_safe, banner, safe_filename  # noqa: F401
+from .xlsxutil import _csv_safe, banner, guard_cells, safe_filename  # noqa: F401
 
 FORMATS = ("xlsx", "html", "csv", "json")
 
@@ -115,6 +115,7 @@ def write_xlsx(res: ScanResult, path: Path, account_name: str = "", ops=None, ca
     from openpyxl.styles import PatternFill
 
     kit = SheetKit()
+    guard_cells()
     wb = Workbook()
     start_table, style_header, filter_all, autosize = (kit.start_table, kit.style_header, kit.filter_all,
                                                         kit.autosize)

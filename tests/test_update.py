@@ -13,6 +13,7 @@ from cloudsitrep.cli import main
 
 ROOT = Path(__file__).resolve().parent.parent
 NEW = "99.0.0"
+REAL_FETCH = up.fetch_latest
 
 
 # ---- pure helpers ------------------------------------------------------------------------------
@@ -192,7 +193,7 @@ class Release:
     """A fake 'GitHub' for the release-zip flow: serves a real small bundle zip."""
 
     def __init__(self, tmp_path, monkeypatch, *, verify_exit=0, digest_ok=True, version=NEW, members=None,
-                 version_in_zip=None):
+                 version_in_zip=None, immutable=True):
         self.urls = []
         files = {
             "cloudsitrep/launch.py": f"import sys; sys.exit({verify_exit})\n".encode(),
@@ -209,7 +210,8 @@ class Release:
         digest = hashlib.sha256(self.zip if digest_ok else b"other").hexdigest()
         self.digests = (f"CloudSitrep {version}\ncloudsitrep-portable.zip SHA-256: {digest}\n"
                         f"SHA256SUMS digest (./run.sh verify): {'0' * 64}\n").encode()
-        self.rel = up.Release(f"v{version}", version, "2026-12-20", f"https://github.com/x/releases/tag/v{version}")
+        self.rel = up.Release(f"v{version}", version, "2026-12-20", f"https://github.com/x/releases/tag/v{version}",
+                           immutable)
         monkeypatch.setattr(up, "download", self.download)
         monkeypatch.setattr(up, "fetch_latest", lambda: self.rel)
 
@@ -229,6 +231,10 @@ def home(tmp_path):
     out.mkdir()
     (out / ".cloudsitrep-menu.json").write_text('{"profile": "x"}')
     return root, out
+
+
+def _staged(root):
+    return sorted(root.parent.glob(f"{root.name}.new-*"))
 
 
 def _run(root, say, check_only=False, answer=True):
@@ -252,10 +258,10 @@ def test_release_update_swaps_the_folder(tmp_path, monkeypatch, home):
     assert up.package_version(root / "cloudsitrep" / "__init__.py") == NEW           # new copy in place
     old = root.parent / "cloudsitrep.old"
     assert (old / "keep.txt").read_text() == "old copy" and not (root / "keep.txt").exists()
-    assert not (root.parent / f"cloudsitrep.new-{NEW}").exists()
+    assert not _staged(root)
     assert (settings / ".cloudsitrep-menu.json").read_text() == '{"profile": "x"}'   # settings untouched
     text = "\n".join(lines)
-    assert f"Updated to {NEW}" in text and "old copy kept at" in text and "menu" in text and "Sigstore" in text
+    assert f"Updated to {NEW}" in text and "old copy kept at" in text and "menu" in text and "gh release verify-asset" in text and "Sigstore" in text
 
 
 def test_release_update_replaces_a_previous_old_copy(tmp_path, monkeypatch, home):
@@ -304,7 +310,7 @@ def test_digest_mismatch_changes_nothing(tmp_path, monkeypatch, home):
     assert out.code == 4 and not out.stop
     assert "does not match" in "\n".join(lines)
     assert (root / "keep.txt").exists() and not (root.parent / "cloudsitrep.old").exists()
-    assert not (root.parent / f"cloudsitrep.new-{NEW}").exists()
+    assert not _staged(root)
 
 
 def test_verify_failure_removes_the_staged_copy(tmp_path, monkeypatch, home):
@@ -313,7 +319,7 @@ def test_verify_failure_removes_the_staged_copy(tmp_path, monkeypatch, home):
     lines = []
     out, _ = _run(root, lines.append)
     assert out.code == 4 and "integrity check" in "\n".join(lines)
-    assert (root / "keep.txt").exists() and not (root.parent / f"cloudsitrep.new-{NEW}").exists()
+    assert (root / "keep.txt").exists() and not _staged(root)
     assert not (root.parent / "cloudsitrep.old").exists()
 
 
@@ -322,7 +328,7 @@ def test_wrong_version_inside_the_zip_is_refused(tmp_path, monkeypatch, home):
     Release(tmp_path, monkeypatch, version_in_zip="0.1.0")
     out, _ = _run(root, lambda s: None)
     assert out.code == 4 and (root / "keep.txt").exists()
-    assert not (root.parent / f"cloudsitrep.new-{NEW}").exists()
+    assert not _staged(root)
 
 
 def test_unsafe_zip_is_refused_and_leaves_nothing(tmp_path, monkeypatch, home):
@@ -330,7 +336,7 @@ def test_unsafe_zip_is_refused_and_leaves_nothing(tmp_path, monkeypatch, home):
     Release(tmp_path, monkeypatch, members={"cloudsitrep/../escape.txt": b"x"})
     out, _ = _run(root, lambda s: None)
     assert out.code == 4 and (root / "keep.txt").exists()
-    assert not (root.parent / "escape.txt").exists() and not (root.parent / f"cloudsitrep.new-{NEW}").exists()
+    assert not (root.parent / "escape.txt").exists() and not _staged(root)
 
 
 def test_swap_failure_rolls_back_and_keeps_the_verified_copy(tmp_path, monkeypatch, home):
@@ -351,7 +357,7 @@ def test_swap_failure_rolls_back_and_keeps_the_verified_copy(tmp_path, monkeypat
     out, _ = _run(root, lines.append)
     assert out.code == 4 and out.stop
     assert (root / "keep.txt").exists()                                   # rolled back to the old copy
-    assert (root.parent / f"cloudsitrep.new-{NEW}" / "launch.py").exists()   # verified copy left in place
+    assert (_staged(root)[0] / "launch.py").exists()   # verified copy left in place
     assert "close this window" in "\n".join(lines).lower() and not (root.parent / "cloudsitrep.old").exists()
 
 
@@ -365,7 +371,7 @@ def test_first_rename_failure_leaves_everything(tmp_path, monkeypatch, home):
     monkeypatch.setattr(up.os, "rename", locked)
     out, _ = _run(root, lambda s: None)
     assert out.code == 4 and (root / "keep.txt").exists()
-    assert (root.parent / f"cloudsitrep.new-{NEW}").is_dir()
+    assert _staged(root)[0].is_dir()
     assert os.path.isdir(root)
 
 
@@ -380,14 +386,14 @@ def test_network_error_prints_manual_steps(monkeypatch, home):
     text = "\n".join(lines)
     assert out.code == up.EXIT_FAILED == 4 and not out.stop and not asked
     assert "Could not reach GitHub" in text and "curl -fsSLO" in text and "sha256sum" in text and "DIGESTS.txt" in text
-    assert "unzip" in text
+    assert "unzip" in text and "gh release verify-asset" in text
     lines.clear()
     out, _ = _run(root, lines.append)                                     # also without --check
     assert out.code == 4
 
 
 def test_pip_install_only_reports(monkeypatch, tmp_path):
-    monkeypatch.setattr(up, "fetch_latest", lambda: up.Release("v99.0.0", NEW, "2026-12-20", "https://x"))
+    monkeypatch.setattr(up, "fetch_latest", lambda: up.Release("v99.0.0", NEW, "2026-12-20", "https://x", True))
     lines = []
     out = up.run_update(True, None, lines.append, install=up.Install("pip", tmp_path))
     assert out.code == 10 and any("pip install -U" in ln for ln in lines)
@@ -396,7 +402,7 @@ def test_pip_install_only_reports(monkeypatch, tmp_path):
 def test_cli_update_check_exit_codes(monkeypatch, capsys, home):
     root, _ = home
     monkeypatch.setattr(up, "detect_install", lambda *a: up.Install("release", root))
-    monkeypatch.setattr(up, "fetch_latest", lambda: up.Release("v99.0.0", NEW, "2026-12-20", "https://x"))
+    monkeypatch.setattr(up, "fetch_latest", lambda: up.Release("v99.0.0", NEW, "2026-12-20", "https://x", True))
     assert main(["update", "--check"]) == 10
     assry = capsys.readouterr().out
     assert "Latest release: 99.0.0" in assry
@@ -406,9 +412,98 @@ def test_cli_update_check_exit_codes(monkeypatch, capsys, home):
     monkeypatch.setattr(up, "fetch_latest", boom)
     assert main(["update", "--check"]) == 4
     # without --check and with no answer available (closed stdin) nothing is changed
-    monkeypatch.setattr(up, "fetch_latest", lambda: up.Release("v99.0.0", NEW, "2026-12-20", "https://x"))
+    monkeypatch.setattr(up, "fetch_latest", lambda: up.Release("v99.0.0", NEW, "2026-12-20", "https://x", True))
     monkeypatch.setattr("builtins.input", lambda p="": (_ for _ in ()).throw(EOFError()))
     assert main(["update"]) == 0 and (root / "SHA256SUMS").exists()
+
+
+def _api(monkeypatch, **extra):
+    body = {"tag_name": f"v{NEW}", "published_at": "2026-12-20T00:00:00Z", **extra}
+    monkeypatch.setattr(up, "http_get", lambda url, n, accept="*/*": json.dumps(body).encode())
+
+
+def test_fetch_latest_records_immutable_only_when_exactly_true(monkeypatch):
+    _api(monkeypatch, immutable=True)
+    assert up.fetch_latest().immutable is True
+    for bad in (False, "true", 1, None):
+        _api(monkeypatch, immutable=bad)
+        assert up.fetch_latest().immutable is False
+    _api(monkeypatch)                                           # field missing
+    assert up.fetch_latest().immutable is False
+
+
+@pytest.mark.parametrize("flag", [False, None, "true"])
+def test_mutable_release_is_refused_before_any_download(tmp_path, monkeypatch, home, flag):
+    root, _ = home
+    fake = Release(tmp_path, monkeypatch)
+    _api(monkeypatch, **({} if flag is None else {"immutable": flag}))
+    monkeypatch.setattr(up, "fetch_latest", REAL_FETCH)
+    lines = []
+    out, asked = _run(root, lines.append)
+    text = "\n".join(lines)
+    assert out.code == 4 and not out.stop and not asked and fake.urls == []
+    assert "does not mark release v99.0.0 immutable" in text and "gh release verify v99.0.0" in text
+    assert "OFFLINE-UPDATE.md" in text and (root / "keep.txt").exists() and not _staged(root)
+
+
+def test_install_release_itself_refuses_a_mutable_release(tmp_path, monkeypatch, home):
+    root, _ = home
+    fake = Release(tmp_path, monkeypatch, immutable=False)
+    out = up.install_release(up.Install("release", root), fake.rel, lambda s: None)
+    assert out.code == 4 and fake.urls == [] and (root / "keep.txt").exists()
+
+
+def test_check_only_notes_a_mutable_release(tmp_path, monkeypatch, home):
+    root, _ = home
+    Release(tmp_path, monkeypatch, immutable=False)
+    lines = []
+    out, _ = _run(root, lines.append, check_only=True)
+    assert out.code == 10 and "would be refused" in "\n".join(lines)
+
+
+def test_staging_folder_is_unpredictable_and_symlinks_are_not_followed(tmp_path, monkeypatch, home):
+    root, _ = home
+    Release(tmp_path, monkeypatch)
+    victim = tmp_path / "victim"
+    victim.mkdir()
+    (victim / "precious").write_text("1")
+    try:
+        (root.parent / f"cloudsitrep.new-{NEW}").symlink_to(victim, target_is_directory=True)
+        (root.parent / "cloudsitrep.old").symlink_to(victim, target_is_directory=True)
+    except (OSError, NotImplementedError):
+        pytest.skip("symlinks not available")
+    out, _ = _run(root, lambda s: None)
+    assert out.code == 0 and (victim / "precious").read_text() == "1" and not (victim / "launch.py").exists()
+
+
+def test_rmtree_on_a_link_only_unlinks_it(tmp_path, monkeypatch):
+    """Same as below without needing symlink rights (Windows)."""
+    d = tmp_path / "d"
+    d.mkdir()
+    (d / "f").write_text("1")
+    unlinked = []
+    monkeypatch.setattr(up.os.path, "islink", lambda p: str(p) == str(d))
+    monkeypatch.setattr(up.os, "unlink", unlinked.append)
+    up._rmtree(d)
+    assert unlinked == [d] and (d / "f").exists()
+
+
+def test_rmtree_unlinks_a_symlink_and_leaves_its_target(tmp_path):
+    target = tmp_path / "t"
+    target.mkdir()
+    (target / "f").write_text("1")
+    link = tmp_path / "l"
+    try:
+        link.symlink_to(target, target_is_directory=True)
+    except (OSError, NotImplementedError):
+        pytest.skip("symlinks not available")
+    up._rmtree(link)
+    assert not link.exists() and not link.is_symlink() and (target / "f").exists()
+    d = tmp_path / "d"
+    (d / "sub").mkdir(parents=True)
+    (d / "sub" / "inner").symlink_to(target, target_is_directory=True)
+    up._rmtree(d)
+    assert not d.exists() and (target / "f").exists()
 
 
 # ---- git flow ------------------------------------------------------------------------------------
@@ -450,7 +545,7 @@ class FakeGit:
 
 
 def _git_run(monkeypatch, tmp_path, kind="git-bundle", check_only=False, answer=True, pip="", **kw):
-    monkeypatch.setattr(up, "fetch_latest", lambda: up.Release("v99.0.0", NEW, "2026-12-20", "https://x"))
+    monkeypatch.setattr(up, "fetch_latest", lambda: up.Release("v99.0.0", NEW, "2026-12-20", "https://x", True))
     fg = FakeGit(monkeypatch, **kw)
     root = _bundle(tmp_path / "h", version="0.24.0")
     src = tmp_path / "src"

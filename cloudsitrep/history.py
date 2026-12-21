@@ -35,7 +35,7 @@ from datetime import date, timedelta, timezone
 from pathlib import Path
 
 from .runner import ScanResult
-from .util import join
+from .util import file_part, inside, join
 
 VERSION = 1
 FIXED_KEEP_DAYS = 365      # fixed patches are kept this long for the time-to-patch figures
@@ -46,7 +46,7 @@ CURRENT, NOT_CURRENT, GONE, NOT_RECHECKED = "Current", "Not current", "Instance 
 def _key(res: ScanResult) -> str:
     accounts = sorted(res.accounts or [res.account])
     ident = "-".join(accounts) if len(accounts) <= 3 else hashlib.sha256(",".join(accounts).encode()).hexdigest()[:16]
-    return f"{res.partition}-{ident}"
+    return file_part(f"{res.partition}-{ident}")
 
 
 def patch_key(row: dict) -> str:
@@ -133,7 +133,7 @@ def last_known_ips(entries: list) -> dict:
 
 def apply_history(res: ScanResult, folder: Path) -> None:
     """Load the previous snapshot and stamp first-seen dates on missing patches."""
-    path = folder / f"{_key(res)}.json"
+    path = inside(folder, folder / f"{_key(res)}.json")
     prev = None
     if path.is_file():
         try:
