@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# CloudSitrep runner for AWS CloudShell and Linux (Windows: run.cmd). Python 3.9+.
+# CloudSitrep runner for AWS CloudShell and Linux (Windows: run.cmd). Python 3.10+.
 #
 #   ./run.sh                     interactive menu (with no terminal, e.g. cron: a full scan)
 #   ./run.sh scan                full scan: every service, every enabled region -> Excel + HTML + CSV, zipped
@@ -24,16 +24,16 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 umask 077
 
 # ---- Python ------------------------------------------------------------------
-# Prefer the newest interpreter (3.9+) that already has boto3; otherwise the newest one (the
+# Prefer the newest interpreter (3.10+) that already has boto3; otherwise the newest one (the
 # launcher then uses the boto3 bundled in ./vendor-aws). Probes run from / with -I or -E and the
 # current directory removed from the import path, so a stray ./boto3.py can't be picked up.
-version_ok() { (cd / && "$1" -I -c 'import sys; sys.exit(0 if sys.version_info >= (3, 9) else 1)') >/dev/null 2>&1; }
+version_ok() { (cd / && "$1" -I -c 'import sys; sys.exit(0 if sys.version_info >= (3, 10) else 1)') >/dev/null 2>&1; }
 has_boto3()  { (cd / && "$1" -E -c 'import sys; sys.path[:] = [p for p in sys.path if p not in ("", ".")]; import boto3') >/dev/null 2>&1; }
 
 PY="${PYTHON:-}"
 if [ -z "$PY" ]; then
   candidates=""
-  for c in python3.13 python3.12 python3.11 python3.10 python3 python3.9; do
+  for c in python3.13 python3.12 python3.11 python3.10 python3; do
     p="$(command -v "$c" 2>/dev/null)" || continue
     version_ok "$p" || continue
     candidates="$candidates $p"
@@ -42,7 +42,11 @@ if [ -z "$PY" ]; then
   [ -n "$PY" ] || PY="$(echo "$candidates" | awk '{print $1}')"
 fi
 if [ -z "$PY" ] || ! version_ok "$PY"; then
-  echo "CloudSitrep needs Python 3.9 or newer (found: ${PY:-none})." >&2
+  echo "CloudSitrep needs Python 3.10 or newer (found: ${PY:-none})." >&2
+  if command -v python3 >/dev/null 2>&1; then
+    echo "On AWS CloudShell, Amazon Linux or RHEL: sudo dnf install -y python3.11" >&2
+    echo "(CloudShell resets installed packages when a session ends, so you may need to run it again in a new session.)" >&2
+  fi
   exit 1
 fi
 

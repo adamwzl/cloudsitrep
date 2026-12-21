@@ -62,16 +62,6 @@ So keep secrets in Secrets Manager or Parameter Store, not in environment variab
 - **Bundled botocore freezes AWS endpoint data** at build time. Regions or FIPS hosts AWS adds later need a newer CloudSitrep release.
 - **Workbooks carry no tool name.** Their properties hold the scan status, who scanned, the start time and the handling marking, and nothing that names the tool, its version or the build. The tool, version and build-manifest digest are recorded in the local audit log instead. Properties are informational, not a signature.
 
-## Residual risk (accepted)
-
-**Python 3.9 + urllib3 1.26.20.** This only applies when CloudShell has no Python 3.10+ and no installed boto3. botocore only supports urllib3 1.26.x on Python 3.9, and that branch has unfixed CVEs. They don't apply to how CloudSitrep uses it:
-- *Redirect / header-leak CVEs (CVE-2025-50181, CVE-2026-44431):* botocore calls urllib3 with `retries=Retry(False)`, so urllib3 never follows redirects.
-- *Decompression-bomb CVEs (CVE-2025-66418, CVE-2025-66471, CVE-2026-21441, CVE-2026-97688):* botocore calls with `decode_content=False`, so urllib3 never decompresses responses.
-- *Chunked-read memory CVE (CVE-2026-97689):* this needs a malicious server. CloudSitrep only talks to AWS API endpoints over verified TLS.
-- *HTTPS-proxy TLS CVE (CVE-2026-97687):* this needs a separately configured HTTPS proxy, which CloudShell doesn't use.
-
-To remove even this, install a newer Python once in CloudShell (`sudo dnf install -y python3.11`). `run.sh` then uses it automatically, with urllib3 2.8.0.
-
 ## How this was checked
 
 - `bandit -r cloudsitrep`: no issues.

@@ -32,7 +32,7 @@ Each run produces one zip, `<Name> - AWS Situation Report - <D Mon YYYY>.zip` (t
 | Network Diagram | A `.drawio` file that opens in draw.io / diagrams.net (the free desktop app works offline) |
 | Scan Errors workbook | Only when some data couldn't be read. Names the problem and, when the role is short of permissions, which ones |
 
-It runs on **Linux (including AWS CloudShell) and Windows**, in AWS commercial and GovCloud (US). It needs Python 3.9 or newer; CloudShell already has it.
+It runs on **Linux (including AWS CloudShell) and Windows**, in AWS commercial and GovCloud (US). It needs Python 3.10 or newer; CloudShell already has it.
 
 ## 2. Get CloudSitrep
 
@@ -384,6 +384,8 @@ Instances in an Auto Scaling group or Elastic Beanstalk environment get a differ
 
 - ServiceNow: import `... - Tickets (ServiceNow).csv` using the included transform script and `ServiceNow - how to import.txt`.
 - Jira: import `... - Jira 1 - new issues.csv`, then `... - Jira 2 - updates.csv`.
+
+**Grouped under the report name.** Every ticket goes under one parent named after the report name you pass with `-n` (a Jira Epic, a ServiceNow parent incident). The same name gives the same parent every month. Jira: the first row of the new-issues file is the epic, and the Issue Id, Parent, Epic Name and Epic Link columns tie the issues to it; map the ones your Jira offers and import in file order. ServiceNow: the first row is the parent incident and the script links the rest to it. `CLOUDSITREP_JIRA_EPIC=off` and `CLOUDSITREP_SNOW_PARENT=off` switch it off. Not yet tested against a live Jira or ServiceNow: pilot with a few rows first and report problems.
 
 **Keep tickets in step.** Before each run, export your Jira issues (search `labels = cloudsitrep`, Export > CSV) to `jira-issues.csv` in the output folder, or pass `--jira-issues FILE`. Existing issues are then updated instead of created again. Resolved findings export as resolved. Findings that couldn't be re-checked are left out, so a throttled region never closes a ticket.
 

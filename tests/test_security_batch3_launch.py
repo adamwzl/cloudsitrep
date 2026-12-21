@@ -107,3 +107,22 @@ def test_python_dash_m_ignores_a_planted_boto3_in_the_current_folder(tmp_path):
     assert "PLANTED-BOTO3" not in r.stdout + r.stderr
     assert r.returncode == 0, r.stderr
 
+
+def test_launcher_refuses_python_3_9(monkeypatch, capsys):
+    import runpy
+    fake = (3, 9, 18, "final", 0)
+    monkeypatch.setattr(sys, "version_info", fake)
+    with pytest.raises(SystemExit) as e:
+        runpy.run_path(str(ROOT / "launch.py"), run_name="launch_old_python")
+    assert e.value.code == 1
+    err = capsys.readouterr().err
+    assert "needs Python 3.10 or newer (this is 3.9)" in err and "sudo dnf install -y python3.11" in err
+
+
+def test_no_python_3_9_vendor_or_floor_left():
+    spec = importlib.util.spec_from_file_location("make_bundle_b3", ROOT / "tools" / "make_bundle.py")
+    mb = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mb)
+    assert not any("py39" in d or "py39" in f or v == "3.9" for d, v, f in mb.VENDOR)
+    assert not (mb.REQ_DIR / "requirements-vendor-urllib3-py39.txt").exists()
+    assert 'requires-python = ">=3.10"' in (ROOT / "pyproject.toml").read_text()

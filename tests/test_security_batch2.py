@@ -113,8 +113,7 @@ def _make_bundle():
 
 def test_every_vendored_package_is_pinned_with_a_hash():
     mb = _make_bundle()
-    assert [f for _, _, f in mb.VENDOR] == ["requirements-vendor.txt", "requirements-vendor-aws.txt", "requirements-vendor-urllib3.txt",
-                                            "requirements-vendor-urllib3-py39.txt"]
+    assert [f for _, _, f in mb.VENDOR] == ["requirements-vendor.txt", "requirements-vendor-aws.txt", "requirements-vendor-urllib3.txt"]
     for _, _, f in mb.VENDOR:
         lines = [ln for ln in (mb.REQ_DIR / f).read_text().splitlines() if ln.strip() and not ln.startswith("#")]
         assert lines

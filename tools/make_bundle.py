@@ -10,7 +10,7 @@ Creates OUT_DIR/cloudsitrep/ with:
   sbom.cdx.json                             CycloneDX 1.5 SBOM, with SHA-256 of each wheel
   build-info.json                           only with --source: where the checkout is, so `update` can pull
   SHA256SUMS                                hash of every file; run.sh verifies it before each run
-and OUT_DIR/cloudsitrep-portable.zip: upload or copy it anywhere with Python 3.9+ (CloudShell, a
+and OUT_DIR/cloudsitrep-portable.zip: upload or copy it anywhere with Python 3.10+ (CloudShell, a
 Linux/Windows host, an isolated VPC with no internet), unzip, run. Nothing is installed.
 """
 from __future__ import annotations
@@ -38,10 +38,9 @@ from cloudsitrep import __version__  # noqa: E402
 # with on the index (or on the way) is refused, and the same version can't change under the same pin.
 REQ_DIR = ROOT / "tools" / "requirements"
 VENDOR = [
-    ("vendor", "3.9", "requirements-vendor.txt"),
-    ("vendor-aws", "3.9", "requirements-vendor-aws.txt"),
-    ("vendor-urllib3", "3.10", "requirements-vendor-urllib3.txt"),          # Python 3.10+: fully patched
-    ("vendor-urllib3-py39", "3.9", "requirements-vendor-urllib3-py39.txt"),  # Python 3.9: last line botocore supports
+    ("vendor", "3.10", "requirements-vendor.txt"),
+    ("vendor-aws", "3.10", "requirements-vendor-aws.txt"),
+    ("vendor-urllib3", "3.10", "requirements-vendor-urllib3.txt"),
 ]
 INDEX_URL = "https://pypi.org/simple"
 COPY = ["cloudsitrep", "policies", "docs", "launch.py", "run.sh", "run.cmd", "LICENSE", "README.md", "CLOUDSHELL.md", "SECURITY.md",
@@ -114,9 +113,7 @@ def main(out: Path, source: Path | None = None) -> Path:
                 "--implementation", "py", "--abi", "none", "--platform", "any", "--python-version", pyver,
                 "-d", str(wheels), "-r", str(REQ_DIR / req_file))
             for whl in sorted(wheels.glob("*.whl")):
-                # The wheels are for the target Python (pyver), not the one running this build: unpacking
-                # the 3.10+ urllib3 on Python 3.9 (AWS CloudShell) must not be refused.
-                pip("install", "-q", "--no-deps", "--no-index", "--ignore-requires-python",
+                pip("install", "-q", "--no-deps", "--no-index",
                     "--target", str(dest / target), str(whl))
                 with zipfile.ZipFile(whl) as z:
                     meta_name = next(n for n in z.namelist() if n.endswith(".dist-info/METADATA"))
@@ -170,10 +167,8 @@ def main(out: Path, source: Path | None = None) -> Path:
             z.writestr(info, p.read_bytes())
     # Release artifacts next to the zip (published, and signed, by .github/workflows/release.yml)
     shutil.copy2(dest / "sbom.cdx.json", out / "sbom.cdx.json")
-    modern = [r for d, _, f in VENDOR if d != "vendor-urllib3-py39" for r in pins(f)]
-    legacy = [r for d, _, f in VENDOR if d != "vendor-urllib3" for r in pins(f)]
-    (out / "requirements-bundled.txt").write_text("\n".join(modern) + "\n")
-    (out / "requirements-bundled-py39.txt").write_text("\n".join(legacy) + "\n")
+    bundled = [r for _, _, f in VENDOR for r in pins(f)]
+    (out / "requirements-bundled.txt").write_text("\n".join(bundled) + "\n")
     digests = (f"CloudSitrep {__version__}\n"
                f"cloudsitrep-portable.zip SHA-256: {sha256(zpath)}\n"
                f"SHA256SUMS digest (./run.sh verify): {sha256(dest / 'SHA256SUMS')}\n")

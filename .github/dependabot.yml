@@ -8,8 +8,6 @@ updates:
       interval: weekly
   # The bundled packages (tools/requirements/requirements-*.txt, pinned with hashes): Dependabot proposes
   # the new version and hash as a pull request to review. boto3, botocore and s3transfer move together.
-  # requirements-vendor-urllib3-py39.txt stays on urllib3 1.26 (the last line botocore supports on
-  # Python 3.9): close any PR that moves it to 2.x.
   - package-ecosystem: pip
     directory: /tools/requirements
     schedule:
@@ -17,3 +15,7 @@ updates:
     groups:
       aws-sdk:
         patterns: ["boto3", "botocore", "s3transfer"]
+    ignore:
+      # python-dateutil 4 needs Python 3.11+, and the supported floor is Python 3.10.
+      - dependency-name: "python-dateutil"
+        versions: [">=3"]

@@ -124,7 +124,7 @@ def test_ticket_csv_columns_are_neutralised(tmp_path):
     res = _res()
     (p,) = [x for x in tickets.write_servicenow(res, [f], [], tmp_path, "b") if x.suffix == ".csv"]
     import csv
-    row = next(csv.DictReader(open(p, newline="", encoding="utf-8")))
+    row = next(r for r in csv.DictReader(open(p, newline="", encoding="utf-8")) if r["cloudsitrep_status"] == "Open")
     for col in ("cloudsitrep_account", "cloudsitrep_region", "cloudsitrep_check", "cloudsitrep_severity"):
         assert row[col][0] == "'", col
 

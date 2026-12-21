@@ -371,7 +371,7 @@ def write_all(res: ScanResult, out_dir: Path, formats: list[str], account_name: 
         from .poam import poam_rows, write_poam_csv
         written.append(write_poam_csv(poam_rows(res, ops[0]), _unique(out_dir / f"{base} - POA&M.csv")))
         tdir = _unique(out_dir / f"{base} Tickets")
-        write_ticket_csvs(res, ops[0], tdir, base)
+        write_ticket_csvs(res, ops[0], tdir, base, account_name)
         written.append(tdir)
     if res.errors:  # kept out of the report itself; written as its own workbook
         written.append(write_errors_xlsx(res, _unique(out_dir / f"{base} - Scan Errors.xlsx"), account_name))

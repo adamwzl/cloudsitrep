@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Build the portable CloudSitrep bundle from this git checkout and unpack it, ready to run.
-# For AWS CloudShell (or any Linux host with Python 3.9+ and internet access to PyPI):
+# For AWS CloudShell (or any Linux host with Python 3.10+ and internet access to PyPI):
 #
 #   git clone https://github.com/adamwzl/cloudsitrep ~/cloudsitrep-src     # first time
 #   cd ~/cloudsitrep-src && git pull                                       # later (any branch: git checkout <name>)

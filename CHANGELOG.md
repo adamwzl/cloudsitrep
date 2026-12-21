@@ -18,6 +18,15 @@ From a security review of 0.34.0 (no finding lets a scan change anything in AWS)
 - **The release workflow runs pip-audit in its own read-only job**, not in the job that signs and uploads the release.
 - Jira ticket text escapes Jira markup, so a resource name can't become a link or an image; a Jira export is matched on Labels (or the Summary), never on free text. Excel print headers show an `&` in the marking literally. Cells longer than Excel's 32,767-character limit are cut with a marker.
 
+### Added
+
+- **Tickets are grouped under the report name.** The Jira new-issues file starts with an epic named "<report name> - AWS findings" (the name from `-n`), and every new finding is its child; later runs find that epic in your Jira export and attach new findings to it. The ServiceNow file starts with a parent incident of the same name, and the transform script links each finding's incident to it (Parent Incident). Turn either off with `CLOUDSITREP_JIRA_EPIC=off` or `CLOUDSITREP_SNOW_PARENT=off`. **Not yet tested against a live Jira or ServiceNow: pilot with a few rows first; it may have bugs.** Re-paste the ServiceNow transform script after updating.
+
+### Removed
+
+- **Python 3.9 is no longer supported; CloudSitrep needs Python 3.10 or newer.** New AWS SDK releases need 3.10, and the Python 3.9 build had to carry urllib3 1.26.20 with seven accepted advisories; that copy and the separate 3.9 vulnerability report are gone (a release now has 7 files). AWS CloudShell, GovCloud included, has Python 3.13. On a machine with only 3.9 (RHEL 9, older Amazon Linux), `run.sh` says to run `sudo dnf install -y python3.11`. `update` run from 0.34.0 or older on Python 3.9 changes nothing: it reports that the new copy "failed its integrity check" (the old updater can't tell why) and ends with that `dnf` command; install Python 3.11, then run `update` again.
+- The bundled AWS SDK moves to boto3/botocore 1.45.3 and urllib3 2.8.1.
+
 ### Changed
 
 - The quick start and SECURITY.md say plainly that the git and pip install paths don't have the release zip's checks, and how to pin a release with `git clone --branch`. SECURITY.md lists three more Systems Manager reads the read-only role allows (CloudSitrep doesn't keep their contents). Schedules should call `./run.sh scan` explicitly.

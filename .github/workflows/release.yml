@@ -59,20 +59,14 @@ jobs:
           import sys
           sys.path.insert(0, "tools")
           import make_bundle as m
-          modern = [r for d, _, f in m.VENDOR if d != "vendor-urllib3-py39" for r in m.pins(f)]
-          legacy = [r for d, _, f in m.VENDOR if d != "vendor-urllib3" for r in m.pins(f)]
-          open("reports/requirements-bundled.txt", "w").write("\n".join(modern) + "\n")
-          open("reports/requirements-bundled-py39.txt", "w").write("\n".join(legacy) + "\n")
+          bundled = [r for _, _, f in m.VENDOR for r in m.pins(f)]
+          open("reports/requirements-bundled.txt", "w").write("\n".join(bundled) + "\n")
           PY
           pip-audit --no-deps --disable-pip -r reports/requirements-bundled.txt -f json -o reports/vulnerability-report.json
-          pip-audit --no-deps --disable-pip -r reports/requirements-bundled-py39.txt -f json \
-            -o reports/vulnerability-report-py39.json || true   # 1.26.x residual risk is documented in SECURITY.md
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: vulnerability-reports
-          path: |
-            reports/vulnerability-report.json
-            reports/vulnerability-report-py39.json
+          path: reports/vulnerability-report.json
           if-no-files-found: error
 
   bundle:

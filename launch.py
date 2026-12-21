@@ -6,7 +6,7 @@ Started by run.sh / run.cmd as `python -I -B -X utf8 launch.py [command] [option
   -B    no .pyc files written into the bundle (and none read: see private_bytecode_cache)
   -X utf8  UTF-8 for files and the console on every OS (Windows consoles default to cp1252)
 
-Steps: check Python >= 3.9; verify every bundle file against SHA256SUMS (SI-7); put the tool
+Steps: check Python >= 3.10; verify every bundle file against SHA256SUMS (SI-7); put the tool
 and the bundled packages on an explicit import path; run CloudSitrep with private file
 permissions and the bundle's defaults. Nothing is downloaded or installed, except by `update` (menu
 choice 7), and only when you start it.
@@ -18,8 +18,9 @@ Exit codes: 0 complete, 3 partial (preflight: endpoints with no route), 4 failed
 """
 import sys
 
-if sys.version_info < (3, 9):
-    sys.stderr.write("CloudSitrep needs Python 3.9 or newer (this is %d.%d).\n" % sys.version_info[:2])
+if sys.version_info < (3, 10):
+    sys.stderr.write("CloudSitrep needs Python 3.10 or newer (this is %d.%d).\n" % sys.version_info[:2])
+    sys.stderr.write("On AWS CloudShell, Amazon Linux or RHEL: sudo dnf install -y python3.11 ; on Windows: python.org\n")
     sys.exit(1)
 
 import atexit  # noqa: E402 - after the version check, so old Pythons get a clear message
@@ -145,14 +146,8 @@ def import_path() -> list:
     else:
         installed = False
     if not installed:
-        if sys.version_info >= (3, 10):
-            paths += [os.path.join(HERE, "vendor-aws"), os.path.join(HERE, "vendor-urllib3")]
-            print("Using bundled boto3 (none installed for this Python).", file=sys.stderr)
-        else:
-            # botocore supports only urllib3 1.26.x on Python 3.9 (see SECURITY.md); 3.10+ preferred
-            paths += [os.path.join(HERE, "vendor-aws"), os.path.join(HERE, "vendor-urllib3-py39")]
-            print("Using bundled boto3 on Python 3.9 (urllib3 1.26.20; Python 3.10+ preferred - see "
-                  "SECURITY.md).", file=sys.stderr)
+        paths += [os.path.join(HERE, "vendor-aws"), os.path.join(HERE, "vendor-urllib3")]
+        print("Using bundled boto3 (none installed for this Python).", file=sys.stderr)
     return paths
 
 
@@ -202,7 +197,6 @@ def main(argv) -> int:
     front = import_path()
     sys.path[:] = front + [p for p in sys.path if p not in ("", ".", HERE)] + LATE
     import warnings
-    warnings.filterwarnings("ignore", message=".*Boto3 will no longer support Python.*")
     from cloudsitrep.cli import main as cli
 
     if not argv and interactive():

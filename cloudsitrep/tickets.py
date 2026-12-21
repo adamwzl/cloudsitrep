@@ -16,6 +16,9 @@ Ticket export, keyed on the Finding ID, with a how-to for each:
 * Jira: the Finding ID is a label. Given your Jira export of CloudSitrep issues, findings that
   already have an issue go to an update file keyed on Issue Key (admin CSV import updates those);
   new findings go to a create file.
+Grouping: every ticket sits under one parent named after the report name (-n/--name): a Jira Epic, a ServiceNow
+parent incident. The group ID (CSG-...) comes from the name, so each month's run lands under the same parent.
+This grouping is NOT yet tested against a live Jira or ServiceNow (see the how-to files; pilot with a few rows).
 Findings resolved since the last sitrep are resolved in both; findings that couldn't be re-checked
 (unreadable data) are left out, never closed.
 """
@@ -355,12 +358,25 @@ _SNOW_IMPACT_URGENCY = {"High": ("2", "1"), "Medium": ("2", "2"), "Low": ("2", "
 SNOW_COLUMNS = ["correlation_id", "correlation_display", "short_description", "description", "impact", "urgency",
                 "due_date", "category", "assignment_group", "caller_id", "state", "close_code", "close_notes",
                 "cloudsitrep_status", "cloudsitrep_severity", "cloudsitrep_check", "cloudsitrep_resource",
-                "cloudsitrep_account", "cloudsitrep_region"]
+                "cloudsitrep_account", "cloudsitrep_region", "cloudsitrep_parent"]
+SNOW_COLUMNS_NO_PARENT = SNOW_COLUMNS[:-1]      # CLOUDSITREP_SNOW_PARENT=off: the format before grouping existed
 
 SNOW_TRANSFORM_SCRIPT = """// CloudSitrep -> Incident transform: onBefore script
 // (System Import Sets > Transform Maps > your map > Transform Scripts > New > When: onBefore)
 (function runTransformScript(source, map, log, target /*undefined onStart*/ ) {
     var status = String(source.u_cloudsitrep_status);
+    if (status == 'Group') {
+        // the parent incident for the report: create it, or refresh its text; never resolve or skip it.
+        // On update keep the analyst's assignment, caller, category and priority (blank those source cells).
+        if (action == 'update') {
+            source.u_impact = '';
+            source.u_urgency = '';
+            source.u_assignment_group = '';
+            source.u_caller_id = '';
+            source.u_category = '';
+        }
+        return;
+    }
     if (status == 'Resolved' && action == 'insert') {
         ignore = true;          // fixed before a ticket ever existed: don't open one just to close it
         return;
@@ -368,6 +384,18 @@ SNOW_TRANSFORM_SCRIPT = """// CloudSitrep -> Incident transform: onBefore script
     if (status == 'Resolved' && (target.state == 6 || target.state == 7)) {
         ignore = true;          // already resolved or closed: leave it alone
         return;
+    }
+    var parentId = String(source.u_cloudsitrep_parent || '');
+    if (parentId && !target.parent_incident) {
+        // link the incident to the report's parent incident (found by its correlation_id); only when found,
+        // and never over a parent an analyst set by hand
+        var parentGr = new GlideRecord('incident');
+        parentGr.addQuery('correlation_id', parentId);
+        parentGr.setLimit(1);
+        parentGr.query();
+        if (parentGr.next()) {
+            target.parent_incident = parentGr.getUniqueValue();
+        }
     }
     if (status == 'Open' && action == 'update') {
         // keep the analyst's assignment, caller, category and priority: blank those source cells
@@ -417,8 +445,31 @@ def _description(f, plain: bool = True, jira: bool = False) -> str:
     return "\n".join(parts)
 
 
-def write_ticket_csvs(res: ScanResult, findings, folder: Path, base: str) -> list[Path]:
-    """Jira and ServiceNow import files keyed on the stable finding ID."""
+_OFF = ("off", "0", "no", "false")
+
+
+def group_name(res: ScanResult, name: str | None = None) -> str:
+    """The parent's name: the report name (-n/--name), else what the report shows for the account(s)."""
+    text = " ".join(str(name or "").split())
+    return text or " ".join(str(res.account or "").split()) or "AWS"
+
+
+def group_id(name: str) -> str:
+    """CSG- plus a hash of the lower-cased name: the same report name gives the same parent every run."""
+    return "CSG-" + hashlib.sha256(" ".join(name.split()).lower().encode()).hexdigest()[:10].upper()
+
+
+def group_info(res: ScanResult, findings, name: str | None = None) -> dict:
+    nm = group_name(res, name)
+    counts = {s: sum(1 for f in findings if f.severity == s) for s in ("High", "Medium", "Low")}
+    plain = (f"Report: {nm}. Scan date: {res.started.date().isoformat()}. Open findings: {len(findings)} "
+             f"(High {counts['High']}, Medium {counts['Medium']}, Low {counts['Low']}). "
+             "Every CloudSitrep ticket for this report is grouped under this one.")
+    return {"name": nm, "id": group_id(nm), "title": f"{nm} - AWS findings", "text": plain}
+
+
+def write_ticket_csvs(res: ScanResult, findings, folder: Path, base: str, name: str | None = None) -> list[Path]:
+    """Jira and ServiceNow import files keyed on the stable finding ID, grouped under the report name."""
     from .opschecks import OpsFinding
     folder.mkdir(parents=True, exist_ok=True)
     chg = res.extras.get("changes") or {}
@@ -428,15 +479,18 @@ def write_ticket_csvs(res: ScanResult, findings, folder: Path, base: str) -> lis
                        "", r.get("resource", ""), r.get("name", ""), r.get("region", ""), r.get("detail", ""), "")
         f.finding_id = finding_id(f.account, f.check, str(f.resource), f.region)
         resolved.append(f)
-    jira = write_jira(res, findings, resolved, folder, base)
-    snow = write_servicenow(res, findings, resolved, folder, base)
+    grp = group_info(res, findings, name)
+    jira = write_jira(res, findings, resolved, folder, base, grp)
+    snow = write_servicenow(res, findings, resolved, folder, base, grp)
     return [*jira, *snow]
 
 
 # ---- Jira ---------------------------------------------------------------------------------------
 
 _CS_ID = re.compile(r"\bCS-[0-9A-F]{10}\b")
+_CSG_ID = re.compile(r"\bCSG-[0-9A-F]{10}\b")      # the group (epic) label; \bCS- does not match inside CSG-
 JIRA_NEW_COLUMNS = ["Summary", "Issue Type", "Priority", "Due Date", "Labels", "Labels", "Labels", "Description"]
+JIRA_EPIC_COLUMNS = ["Issue Id", "Parent", "Epic Name", "Epic Link"]      # appended when grouping under an epic
 JIRA_UPDATE_COLUMNS = ["Issue Key", "Summary", "Priority", "Due Date", "Status", "Resolution", "Labels", "Labels",
                        "Labels", "Description"]
 
@@ -487,22 +541,55 @@ def read_jira_export(path: Path) -> dict[str, dict]:
     return out
 
 
-def write_jira(res: ScanResult, findings, resolved, folder: Path, base: str) -> list[Path]:
+def read_jira_epics(path: Path) -> dict[str, dict]:
+    """Group ID (CSG-...) -> {key, id, summary} for issues in a Jira CSV export that carry that label. id is the
+    numeric 'Issue id' column ('' when the export has none or it isn't a number)."""
+    out: dict[str, dict] = {}
+    with open(path, newline="", encoding="utf-8-sig") as fh:
+        rows = list(csv.reader(fh))
+    if not rows:
+        return out
+    head = [h.strip().lower() for h in rows[0]]
+    key_i = next((n for n, h in enumerate(head) if h in ("issue key", "key")), None)
+    if key_i is None:
+        return out
+    label_i = [n for n, h in enumerate(head) if h in ("labels", "label")]
+    summ_i = next((n for n, h in enumerate(head) if h == "summary"), None)
+    id_i = next((n for n, h in enumerate(head) if h == "issue id"), None)
+    for r in rows[1:]:
+        if len(r) <= key_i or not r[key_i].strip():
+            continue
+        text = " ".join(r[n] for n in label_i if n < len(r)) if label_i else (
+            r[summ_i] if summ_i is not None and summ_i < len(r) else "")
+        num = r[id_i].strip() if id_i is not None and id_i < len(r) else ""
+        for gid in _CSG_ID.findall(text):
+            out.setdefault(gid, {"key": _safe(r[key_i].strip()), "id": num if num.isdigit() else "",
+                                 "summary": _safe(r[summ_i].strip()) if summ_i is not None and summ_i < len(r) else ""})
+    return out
+
+
+def write_jira(res: ScanResult, findings, resolved, folder: Path, base: str, group: dict | None = None) -> list[Path]:
     """Jira: new findings -> a create file; findings that already have an issue (from your Jira export)
     -> an update file keyed on Issue Key; plus a how-to. Optional settings (environment):
       CLOUDSITREP_JIRA_ISSUES         your Jira CSV export of CloudSitrep issues (default <output>/jira-issues.csv)
       CLOUDSITREP_JIRA_ISSUE_TYPE     default Task
       CLOUDSITREP_JIRA_DONE_STATUS    status for fixed findings, default Done
       CLOUDSITREP_JIRA_REOPEN_STATUS  status when a finding comes back, default To Do
+      CLOUDSITREP_JIRA_EPIC           off (or 0/no/false): no epic, the file format from before grouping
+    New issues go under one Epic named after the report. Not yet tested against a live Jira.
     """
+    grp = group or group_info(res, findings)
+    use_epic = _jira_env("EPIC", "on").lower() not in _OFF
     itype = _jira_env("ISSUE_TYPE", "Task")
     done, reopen = _jira_env("DONE_STATUS", "Done"), _jira_env("REOPEN_STATUS", "To Do")
     src = jira_issue_file(res)
     known: dict[str, dict] = {}
+    epics: dict[str, dict] = {}
     note = ""
     if src is not None:
         try:
             known = read_jira_export(src)
+            epics = read_jira_epics(src) if use_epic else {}
             note = f"Matched against your Jira export {src} ({len(known)} CloudSitrep issues found)."
         except (OSError, ValueError, csv.Error) as exc:
             note = f"Your Jira export {src} couldn't be read ({exc}); every open finding is in the new-issues file."
@@ -517,18 +604,50 @@ def write_jira(res: ScanResult, findings, resolved, folder: Path, base: str) -> 
     new_path = folder / f"{base} - Jira 1 - new issues.csv"
     upd_path = folder / f"{base} - Jira 2 - updates.csv"
     n_new = n_upd = n_res = n_reopen = n_unmatched = 0
+    todo = [f for f in findings if f.finding_id not in known]
+    title = _safe(grp["title"])[:250]
+    have = epics.get(grp["id"])
+    epic_row = use_epic and bool(todo) and not have
+    parent = ""                    # Parent of each new issue: the epic's Issue Id
+    next_id = 1                    # Issue Id of the next row in the new-issues file
+    if not use_epic:
+        epic_note = "Grouping under an epic is off (CLOUDSITREP_JIRA_EPIC), so new issues are not grouped."
+    elif not todo:
+        epic_note = "No new issues this run, so no epic row. Issues already in Jira keep the epic they have."
+    elif epic_row:
+        parent = "1"
+        next_id = 2
+        epic_note = (f'The first row of "{new_path.name}" creates the epic "{grp["title"]}" ({grp["id"]}); every '
+                     "new issue is placed under it. Import the rows in file order: the epic must come first.")
+    elif have["id"]:
+        parent = have["id"]
+        next_id = int(have["id"]) + 1      # never reuse the epic's own number inside this file
+        epic_note = (f'Your export already has the epic {have["key"]} ({grp["id"]}), so there is no epic row: new '
+                     f'issues point at its Issue id {have["id"]} through Parent.')
+    else:
+        epic_note = (f'Your export has the epic {have["key"]} ({grp["id"]}) but no "Issue id" column, so Parent is '
+                     "blank. Export again with all fields (the Issue id column), or move the new issues under the "
+                     "epic in Jira afterwards (bulk change > Parent / Epic Link).")
+    epic_link = (have["summary"] if have and have["summary"] else title) if use_epic else ""
     with open(new_path, "w", newline="", encoding="utf-8") as fn, \
             open(upd_path, "w", newline="", encoding="utf-8") as fu:
         wn, wu = csv.writer(fn), csv.writer(fu)
-        wn.writerow(JIRA_NEW_COLUMNS)
+        wn.writerow(JIRA_NEW_COLUMNS + (JIRA_EPIC_COLUMNS if use_epic else []))
         wu.writerow(JIRA_UPDATE_COLUMNS)
+        if epic_row:
+            wn.writerow([title, "Epic", "Medium", "", "cloudsitrep", "cloudsitrep-epic", grp["id"],
+                         _safe(_jira_escape(grp["text"])), "1", "", title, ""])
         for f in findings:
             hit = known.get(f.finding_id)
             labels = ["cloudsitrep", f.finding_id, _safe(f"cloudsitrep-{f.severity.lower()}")]
             if not hit:
                 n_new += 1
-                wn.writerow([summary(f), itype, _JIRA_PRIORITY.get(f.severity, "Medium"), f.due, *labels,
-                             _safe(_description(f, jira=True))])
+                row = [summary(f), itype, _JIRA_PRIORITY.get(f.severity, "Medium"), f.due, *labels,
+                       _safe(_description(f, jira=True))]
+                if use_epic:
+                    row += [str(next_id), parent, "", epic_link]
+                    next_id += 1
+                wn.writerow(row)
                 continue
             was_done = hit["status"].lower() in done_words
             n_reopen += was_done
@@ -550,12 +669,17 @@ def write_jira(res: ScanResult, findings, resolved, folder: Path, base: str) -> 
     howto = folder / "Jira - how to import.txt"
     howto.write_text(JIRA_HOWTO.format(new=new_path.name, upd=upd_path.name, note=note, n_new=n_new, n_upd=n_upd,
                                        n_res=n_res, n_reopen=n_reopen, n_unmatched=n_unmatched, itype=itype,
-                                       done=done, reopen=reopen), encoding="utf-8")
+                                       done=done, reopen=reopen, epic_note=epic_note, gname=grp["name"],
+                                       gid=grp["id"]), encoding="utf-8")
     return [new_path, upd_path, howto]
 
 
 JIRA_HOWTO = """Importing CloudSitrep findings into Jira
 =========================================
+
+NOT YET TESTED AGAINST A LIVE JIRA. The epic grouping below was built from Atlassian's documentation only.
+Pilot with a few rows first (delete all but a handful of rows from the new-issues file) and report problems.
+To go back to the old format with no epic, set CLOUDSITREP_JIRA_EPIC=off and run again.
 
 {note}
 This run:  {n_new} new issue(s) in "{new}"
@@ -565,6 +689,12 @@ This run:  {n_new} new issue(s) in "{new}"
 Every issue carries two labels: "cloudsitrep" and its finding ID (CS-...), which stays the same from
 run to run. That label is how CloudSitrep finds the issue again next time.
 
+GROUPING: every new issue goes under one Epic named after your report name ("{gname} - AWS findings").
+The epic carries the label {gid}, which comes from the report name, so each month's run uses the same
+epic. {epic_note}
+Issues created before this version are not moved under the epic automatically (move them in Jira with
+a bulk change if you want them grouped). The updates file does not change any issue's epic.
+
 EACH SITREP (Jira admin, about 5 minutes)
 0. Before running CloudSitrep: in Jira, search   labels = cloudsitrep   and use Export > Export CSV
    (all fields or current fields - it needs Issue key, Labels, Status and Priority). Save it as
@@ -573,6 +703,10 @@ EACH SITREP (Jira admin, about 5 minutes)
 1. Settings > System > External System Import > CSV. Upload "{new}".
    Choose the project. On the field mapping page each column maps to the Jira field of the same
    name (Summary, Issue Type, Priority, Due Date, Labels, Description). Date format: yyyy-MM-dd.
+   Epic columns: map Issue Id -> Issue Id, and on Jira Cloud Parent -> Parent. On Jira Data Center
+   (not verified) map Epic Name -> Epic Name and Epic Link -> Epic Link instead. Map whichever of
+   those the importer offers and leave the others unmapped. The rows must be imported in file order
+   (the epic row first), so don't sort the file.
    Begin import. These are the new findings.
 2. Only if "{upd}" has rows: External System Import > CSV again, upload "{upd}", same project, and
    map Issue Key -> Issue Key (this is what makes Jira update the existing issue instead of creating
@@ -594,21 +728,34 @@ NOTES
 """
 
 
-def write_servicenow(res: ScanResult, findings, resolved, folder: Path, base: str) -> list[Path]:
+def write_servicenow(res: ScanResult, findings, resolved, folder: Path, base: str,
+                     group: dict | None = None) -> list[Path]:
     """Incident import file whose columns are Incident field names, plus the transform script and a
     step-by-step how-to. Optional settings (environment):
       CLOUDSITREP_SNOW_ASSIGNMENT_GROUP  assignment group name for new incidents
       CLOUDSITREP_SNOW_CALLER            caller (user ID or name), e.g. a CloudSitrep service account
       CLOUDSITREP_SNOW_CATEGORY          incident category value (must exist in your instance)
       CLOUDSITREP_SNOW_CLOSE_CODE        resolution code for fixed findings (default "Solution provided")
+      CLOUDSITREP_SNOW_PARENT            off (or 0/no/false): no parent incident, the format from before grouping
+    Findings become child incidents of one parent incident named after the report. Not yet tested on a live instance.
     """
+    grp = group or group_info(res, findings)
+    use_parent = _snow_env("PARENT", "on").lower() not in _OFF
+    columns = SNOW_COLUMNS if use_parent else SNOW_COLUMNS_NO_PARENT
+    parent_id = grp["id"] if use_parent else None
     group, caller = _snow_env("ASSIGNMENT_GROUP"), _snow_env("CALLER")
     category, close_code = _snow_env("CATEGORY"), _snow_env("CLOSE_CODE", "Solution provided")
     path = folder / f"{base} - Tickets (ServiceNow).csv"
     taken = res.started.date().isoformat()
     with open(path, "w", newline="", encoding="utf-8") as fh:
-        w = csv.DictWriter(fh, fieldnames=SNOW_COLUMNS)
+        w = csv.DictWriter(fh, fieldnames=columns, extrasaction="ignore")
         w.writeheader()
+        if use_parent and (findings or resolved):
+            w.writerow({
+                "correlation_id": grp["id"], "correlation_display": "CloudSitrep",
+                "short_description": _safe(grp["title"])[:160], "description": _safe(grp["text"]),
+                "impact": "3", "urgency": "3", "category": category, "assignment_group": group, "caller_id": caller,
+                "cloudsitrep_status": "Group", "cloudsitrep_parent": ""})
         for f in findings:
             impact, urgency = _SNOW_IMPACT_URGENCY.get(f.severity, ("2", "2"))
             w.writerow({
@@ -621,7 +768,8 @@ def write_servicenow(res: ScanResult, findings, resolved, folder: Path, base: st
                 "close_code": "", "close_notes": "",
                 "cloudsitrep_status": "Open", "cloudsitrep_severity": _safe(f.severity),
                 "cloudsitrep_check": _safe(f.check), "cloudsitrep_resource": _safe(str(f.resource)),
-                "cloudsitrep_account": _safe(f.account), "cloudsitrep_region": _safe(f.region)})
+                "cloudsitrep_account": _safe(f.account), "cloudsitrep_region": _safe(f.region),
+                "cloudsitrep_parent": parent_id})
         for f in resolved:
             w.writerow({
                 "correlation_id": f.finding_id, "correlation_display": "CloudSitrep",
@@ -630,19 +778,30 @@ def write_servicenow(res: ScanResult, findings, resolved, folder: Path, base: st
                 "close_notes": f"No longer found by CloudSitrep on {taken}.",
                 "cloudsitrep_status": "Resolved", "cloudsitrep_severity": _safe(f.severity),
                 "cloudsitrep_check": _safe(f.check), "cloudsitrep_resource": _safe(str(f.resource)),
-                "cloudsitrep_account": _safe(f.account), "cloudsitrep_region": _safe(f.region)})
+                "cloudsitrep_account": _safe(f.account), "cloudsitrep_region": _safe(f.region),
+                "cloudsitrep_parent": parent_id})
     script = folder / "ServiceNow - transform script (onBefore).js"
     script.write_text(SNOW_TRANSFORM_SCRIPT, encoding="utf-8")
     howto = folder / "ServiceNow - how to import.txt"
     howto.write_text(SNOW_HOWTO.format(csv=path.name, group=group or "(not set)", caller=caller or "(not set)",
-                                       category=category or "(not set)", close=close_code), encoding="utf-8")
+                                       category=category or "(not set)", close=close_code,
+                                       gname=grp["name"], gid=grp["id"],
+                                       parent_note=("on" if use_parent else "OFF (CLOUDSITREP_SNOW_PARENT)")),
+                      encoding="utf-8")
     return [path, script, howto]
 
 
 SNOW_HOWTO = """Importing CloudSitrep findings into ServiceNow as Incidents
 ==============================================================
 
+NOT YET TESTED AGAINST A LIVE SERVICENOW. The parent incident grouping below was built from ServiceNow's
+documentation only. Pilot with a few rows first (delete all but a handful of rows from the CSV, keeping the
+first row, the parent) and report problems. To go back to the old format, set CLOUDSITREP_SNOW_PARENT=off.
+
 File: {csv}
+Grouping is {parent_note}: the first row is a parent incident "{gname} - AWS findings" (correlation_id
+{gid}, cloudsitrep_status = Group), and every finding is a child of it (the cloudsitrep_parent column).
+The ID comes from the report name, so every month's run uses the same parent.
 One row per finding. correlation_id is the CloudSitrep finding ID, which stays the same from run
 to run, so re-importing updates the same incident instead of creating a new one.
 Settings used for this file: assignment group {group}; caller {caller}; category {category};
@@ -656,6 +815,7 @@ FIRST TIME (about 10 minutes, admin or import_admin role)
    (correlation_id, short_description, description, impact, urgency, due_date, category,
    assignment_group, caller_id, state, close_code, close_notes, correlation_display).
    The cloudsitrep_* columns stay unmapped (they are for the script and for searching the import set).
+   cloudsitrep_parent in particular is for the script, which uses it to set Parent incident.
 4. Open the correlation_id field map and tick Coalesce. Save.
    Leave "Copy empty fields" UNticked, so a blank cell never wipes a value in an existing incident.
 5. Transform Scripts > New. When: onBefore. Paste the contents of
@@ -664,7 +824,11 @@ FIRST TIME (about 10 minutes, admin or import_admin role)
      - leaves resolved or closed incidents alone,
      - on open incidents only refreshes the description and due date, keeping the analyst's state,
        assignment, caller, category and priority,
-     - reopens a resolved incident (In Progress) if the finding comes back.
+     - reopens a resolved incident (In Progress) if the finding comes back,
+     - creates or refreshes the parent incident (the Group row), never resolving it,
+     - sets each finding's Parent incident to the incident whose correlation_id is in cloudsitrep_parent.
+   After upgrading CloudSitrep, paste the new script over the old one (it changed for grouping), and
+   add the new column by loading the CSV into the CloudSitrep Findings table again.
 6. Back on the import set, click Transform.
 
 EVERY SITREP AFTER THAT (1 minute)

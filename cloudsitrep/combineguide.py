@@ -24,7 +24,7 @@ approved to hold them.
 
 You need:
   - the report zip of each account (this one is one of them), made by CloudSitrep {version} or newer
-  - a Windows or Linux workstation with Python 3.9 or newer
+  - a Windows or Linux workstation with Python 3.10 or newer
   - about 10 minutes the first time, 1 minute after that
 
 
@@ -43,13 +43,13 @@ STEP 2 - Check Python (once)
 ----------------------------
 Windows: open PowerShell (Start menu, type "PowerShell", press Enter) and run:
        py -3 --version
-   If it prints "Python 3.9" or newer, go to Step 3.
+   If it prints "Python 3.10" or newer, go to Step 3.
    If not, install Python WITHOUT administrator rights:
      a. Go to https://www.python.org/downloads/ and download the Windows installer.
      b. Run it. On the first screen, UNTICK "Use admin privileges when installing py.exe".
      c. Click "Install Now". It installs for you only.
      d. Close PowerShell, open it again, and run  py -3 --version  to check.
-Linux: run  python3 --version  (3.9 or newer). If it is older, ask your administrator.
+Linux: run  python3 --version  (3.10 or newer). If it is older, ask your administrator.
 
 
 STEP 3 - Get CloudSitrep (once; again when there is a new version)
@@ -105,7 +105,7 @@ Put each zip's full path in quotes. Linux: ./run.sh combine ~/path/account-A.zip
 
 IF SOMETHING GOES WRONG
 -----------------------
-"needs Python 3.9 or newer"         Python is missing or too old: see Step 2.
+"needs Python 3.10 or newer"         Python is missing or too old: see Step 2.
 "... has no scan data"              That zip was made by an older version. Scan that account again with
                                     CloudSitrep {version} or newer, then combine the new zip.
 "... is in both ... and ..."        Two zips of the same account: choose only one of them (the newest).

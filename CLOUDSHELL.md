@@ -1,6 +1,6 @@
 # Running CloudSitrep in AWS CloudShell
 
-It works in both commercial and **GovCloud** CloudShell, and needs nothing installed: boto3, botocore and openpyxl are bundled, and `run.sh` uses CloudShell's built-in Python. (Optionally, installing Python 3.11 once with `sudo dnf install -y python3.11` gets you the fully patched urllib3; see SECURITY.md.)
+It works in both commercial and **GovCloud** CloudShell, and needs nothing installed: boto3, botocore and openpyxl are bundled, and `run.sh` uses CloudShell's built-in Python. It needs Python 3.10 or newer, which CloudShell has.
 
 ## 1. Upload and unzip
 

@@ -1805,7 +1805,9 @@ def test_finding_ids_due_dates_fix_commands_and_tickets(tmp_path):
     assert (tdir / "ServiceNow - transform script (onBefore).js").read_text().count("ignore = true") == 2
     assert "Auto Map Matching Fields" in (tdir / "ServiceNow - how to import.txt").read_text()
     jira = list(_csv.reader(open(next(tdir.glob("*Jira 1 - new issues.csv")), encoding="utf-8")))
-    assert jira[0] == ["Summary", "Issue Type", "Priority", "Due Date", "Labels", "Labels", "Labels", "Description"]
+    assert jira[0] == ["Summary", "Issue Type", "Priority", "Due Date", "Labels", "Labels", "Labels", "Description",
+                       "Issue Id", "Parent", "Epic Name", "Epic Link"]     # grouped under an epic
+    assert jira[1][1] == "Epic" and jira[2][-3] == "1"
     assert any(kev_row["Finding ID"] in r for r in jira[1:])
     assert "No Jira export found" in (tdir / "Jira - how to import.txt").read_text()
     assert all(not str(v).startswith("=") for r in snow for v in r.values())

@@ -12,13 +12,12 @@ permissions:
 jobs:
   test:
     runs-on: ubuntu-latest
-    # Official Python images, so 3.9 (AWS CloudShell's built-in Python) keeps being tested after
-    # hosted runners dropped it.
+    # Official Python images: 3.10 is the oldest supported Python, 3.13 is what AWS CloudShell ships.
     container: python:${{ matrix.python }}-slim
     strategy:
       fail-fast: false
       matrix:
-        python: ["3.9", "3.12"]
+        python: ["3.10", "3.13"]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
       - run: pip install -e ".[dev]"

@@ -20,7 +20,7 @@ This is the developer's self-assessment of CloudSitrep against the topics of DIS
 | Static analysis | Meets | `bandit` (no findings) and `shellcheck` (clean) run in CI on every change. |
 | Code signing of the release | Meets | Sigstore keyless signatures for the zip, SBOM and digests file (`release.yml`). |
 | Configuration / hardening guidance | Meets | README, CLOUDSHELL.md and SECURITY.md describe permissions, FIPS, markings, residual risk and safe operation. |
-| Vulnerability management | Meets | Dependencies are pinned and re-audited on every release; SECURITY.md records accepted residual risk (urllib3 1.26.x on Python 3.9 only). |
+| Vulnerability management | Meets | Dependencies are pinned and re-audited on every release (pip-audit in the release workflow). |
 
 ## Not applicable (no such function in CloudSitrep)
 
