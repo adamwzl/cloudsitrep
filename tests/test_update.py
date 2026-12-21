@@ -730,3 +730,53 @@ def test_make_bundle_git_info_without_git(tmp_path, monkeypatch):
     monkeypatch.setattr(mb.subprocess, "run", no_git)
     info = mb.git_info(tmp_path)
     assert info == {"built_from": "git", "source": str(tmp_path.resolve()), "branch": "", "commit": ""}
+
+
+# ---- TLS: Python 3.13's strict flag is cleared, nothing else ----------------------------------
+
+def test_tls_context_clears_only_the_strict_flag():
+    import ssl
+    ctx = up.tls_context()
+    assert not ctx.verify_flags & getattr(ssl, "VERIFY_X509_STRICT", 0)
+    assert ctx.verify_mode == ssl.CERT_REQUIRED
+    assert ctx.check_hostname is True
+
+
+def test_open_uses_the_tls_context(monkeypatch):
+    import ssl
+    import urllib.request
+    seen = {}
+    real = urllib.request.build_opener
+
+    def capture(*handlers):
+        seen["https"] = [h for h in handlers if isinstance(h, urllib.request.HTTPSHandler)]
+        opener = real(*handlers)
+        monkeypatch.setattr(opener, "open", lambda req, timeout=None: "resp")
+        return opener
+
+    monkeypatch.setattr(urllib.request, "build_opener", capture)
+    assert up._open("https://api.github.com/repos/x/y", "*/*") == "resp"
+    (handler,) = seen["https"]
+    assert not handler._context.verify_flags & getattr(ssl, "VERIFY_X509_STRICT", 0)
+    assert handler._context.verify_mode == ssl.CERT_REQUIRED
+
+
+def test_certificate_failure_explains_https_inspection(monkeypatch):
+    import ssl
+    import urllib.error
+    import urllib.request
+    real = urllib.request.build_opener
+
+    def failing(*handlers):
+        opener = real(*handlers)
+
+        def boom(req, timeout=None):
+            raise urllib.error.URLError(ssl.SSLCertVerificationError(1, "certificate verify failed"))
+        monkeypatch.setattr(opener, "open", boom)
+        return opener
+
+    monkeypatch.setattr(urllib.request, "build_opener", failing)
+    with pytest.raises(up.NetworkError) as e:
+        up._open("https://api.github.com/repos/x/y", "*/*")
+    assert "SSLCertVerificationError" in str(e.value)
+    assert "inspects HTTPS" in str(e.value)

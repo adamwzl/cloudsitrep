@@ -24,6 +24,7 @@ import os
 import re
 import shutil
 import socket
+import ssl
 import stat
 import subprocess  # nosec B404 - git and the bundle's own scripts, fixed argument lists, no shell
 import sys
@@ -287,10 +288,30 @@ class _HttpsOnly(urllib.request.HTTPRedirectHandler):
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
+CERT_HINT = ("If this network inspects HTTPS (a company proxy or an antivirus web shield), its certificate "
+             "authority must be trusted by this machine: on Windows it must be in the Windows certificate store, "
+             "on Linux point SSL_CERT_FILE at a bundle that includes it.")
+
+
+def tls_context() -> ssl.SSLContext:
+    """Full certificate and host-name checking against the system trust store, as Python 3.12 does it.
+
+    Python 3.13 added VERIFY_X509_STRICT to the default context. It rejects the certificate authorities
+    that many HTTPS-inspecting proxies and antivirus products install (for example "Basic Constraints of
+    CA cert not marked critical"), although Windows trusts them. Only that flag is cleared: the chain must
+    still end in a trusted root, the host name must match, and every downloaded file is still checked
+    against its SHA-256 and the release's immutable flag.
+    """
+    ctx = ssl.create_default_context()
+    ctx.verify_flags &= ~getattr(ssl, "VERIFY_X509_STRICT", 0)
+    return ctx
+
+
 def _open(url: str, accept: str):
     _require_https(url)
     req = urllib.request.Request(url, headers={"User-Agent": "cloudsitrep-update-check", "Accept": accept})
-    opener = urllib.request.build_opener(_HttpsOnly)       # honours HTTPS_PROXY / NO_PROXY
+    # honours HTTPS_PROXY / NO_PROXY
+    opener = urllib.request.build_opener(_HttpsOnly, urllib.request.HTTPSHandler(context=tls_context()))
     try:
         # scheme and host were validated by _require_https above (https, github.com only)
         return opener.open(req, timeout=TIMEOUT)  # nosec B310
@@ -298,7 +319,8 @@ def _open(url: str, accept: str):
         raise NetworkError(f"GitHub answered HTTP {e.code} for {url.rsplit('/', 1)[-1]}") from None
     except (urllib.error.URLError, OSError, socket.timeout) as e:
         reason = getattr(e, "reason", e)
-        raise NetworkError(f"{type(reason).__name__}: {reason}") from None
+        hint = f". {CERT_HINT}" if isinstance(reason, ssl.SSLCertVerificationError) else ""
+        raise NetworkError(f"{type(reason).__name__}: {reason}{hint}") from None
 
 
 def http_get(url: str, max_bytes: int, accept: str = "*/*") -> bytes:

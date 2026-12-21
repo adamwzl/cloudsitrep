@@ -4,6 +4,12 @@ All notable changes to CloudSitrep (named CloudCensus before 0.6.0). Dates are U
 
 Builds delivered between 0.1.0 and 0.2.0 still reported version 0.1.0; they are grouped here as 0.1.1.
 
+## [Unreleased]
+
+### Fixed
+
+- **`update` works behind HTTPS inspection with Python 3.13 or newer.** Python 3.13 made the default certificate check stricter, and it rejects the certificate authority many company proxies and antivirus web shields install (*"Basic Constraints of CA cert not marked critical"*), even though Windows trusts it. `update` now clears only that extra rule, as Python 3.12 and the AWS library already do: the certificate chain must still end in a trusted root and match the host name, and every file is still checked against its SHA-256 and the release's immutable flag. A certificate failure now also says how to trust an inspecting proxy's certificate authority.
+
 ## [0.32.0] - 2026-12-21
 
 ### Security
