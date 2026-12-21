@@ -32,8 +32,8 @@ zip (`curl -fsSLO https://github.com/adamwzl/cloudsitrep/releases/latest/downloa
 **Check the version.** After `git pull` and `./tools/from-git.sh`:
 
 ```
-cd ~/cloudsitrep && ./run.sh --version                                  # the bundle you run: cloudsitrep 0.31.2 (0.31.2+git.<commit> if built from git)
-cd ~/cloudsitrep-src && git fetch --tags && git describe --tags        # the checkout: v0.31.2 (or v0.31.2-2-g... if past it)
+cd ~/cloudsitrep && ./run.sh --version                                  # the bundle you run: cloudsitrep 0.32.0 (0.32.0+git.<commit> if built from git)
+cd ~/cloudsitrep-src && git fetch --tags && git describe --tags        # the checkout: v0.32.0 (or v0.32.0-2-g... if past it)
 python3 -c "import cloudsitrep; print(cloudsitrep.__version__)"          # in ~/cloudsitrep-src, without building
 ```
 
