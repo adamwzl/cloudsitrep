@@ -210,13 +210,38 @@ Do the same steps inside the GovCloud partition: policies, member roles and the 
 
 Open CloudShell from the console, in the account you want to scan (or in the hub account for several accounts).
 
+**Primary: git.** Install from the source and run the `cloudsitrep` command:
+
+```bash
+git clone https://github.com/adamwzl/cloudsitrep.git ~/cloudsitrep-src
+cd ~/cloudsitrep-src && python3 -m pip install --user .
+cloudsitrep              # opens the menu
+```
+
+If `cloudsitrep` isn't found, use `python3 -m cloudsitrep`. To update later: `cd ~/cloudsitrep-src && git pull && python3 -m pip install --user .` (menu **7** does the pull, then reminds you to reinstall). The commands you can give it instead of the menu are listed in the [README's quick start](../README.md#quick-start) and in [The command line](#the-command-line) below (`cloudsitrep <command>` and `./run.sh <command>` are the same).
+
+**Second option: the portable release zip.** Nothing to install; pinned, signed and checksummed, and the build to use in production (see [Option A](#option-a-the-release-zip-recommended-and-the-only-option-for-production)):
+
 ```bash
 curl -fsSLO https://github.com/adamwzl/cloudsitrep/releases/latest/download/cloudsitrep-portable.zip
 unzip -o cloudsitrep-portable.zip && cd cloudsitrep
-./run.sh menu
+./run.sh verify
+./run.sh                 # the menu
 ```
 
-Or upload the zip with **Actions > Upload file** instead of using `curl`. Pick **1. Full report**, press Enter at each question, and confirm. When it finishes it prints a line like this:
+Or upload the zip with **Actions > Upload file** instead of using `curl`. `./run.sh` opens the menu; `./run.sh scan` starts a full scan with no questions.
+
+Either way you get the same menu (every choice is described in [The menu](#the-menu)):
+
+```
+ 1. Full report          5. Network check
+ 2. Patching report      6. Export / drill-down
+ 3. Repeat last scan     7. Check for updates
+ 4. Custom scan          8. Combine scans
+                         q. Quit
+```
+
+Pick **1. Full report**, press Enter at each question, and confirm. When it finishes it prints a line like this:
 
 ```
  Download:   /home/cloudshell-user/cloudsitrep-output/<Name> - AWS Situation Report - 17 Dec 2026.zip
@@ -263,7 +288,7 @@ It remembers every answer (never credentials) in `~/cloudsitrep-output/.cloudsit
 ### The command line
 
 ```bash
-./run.sh                                          # everything, all enabled regions, Excel + HTML
+./run.sh scan                                     # everything, all enabled regions, Excel + HTML
 ./run.sh -s patching,ec2_instances                # patch report only (fast)
 ./run.sh -r us-gov-west-1,us-gov-east-1 -n "PROD-GOV"
 ./run.sh -r us,eu-west-1                          # all enabled US regions plus one more
@@ -275,7 +300,7 @@ It remembers every answer (never credentials) in `~/cloudsitrep-output/.cloudsit
 
 The groups for `-s` are `core`, `ssm`, `patching`, `ops`, `iam`, `stack` and `cost`. You can also pass resource-type keys such as `ec2_instances`. Formats for `-f` are `xlsx`, `html`, `csv` and `json` (default `xlsx,html`).
 
-`./run.sh` is the same as `./run.sh scan`. See `./run.sh scan --help` for every option.
+`./run.sh` on its own opens the menu; with options (`./run.sh -s ...`) it scans, the same as `./run.sh scan -s ...`. With no terminal, as in cron or a scheduled task, a bare `./run.sh` runs a full scan, so a scheduled job doesn't wait at the menu. See `./run.sh scan --help` for every option.
 
 The exit code tells a scheduler how it went: 0 complete, 3 partial (some data couldn't be read; the report is still written), 4 failed, 2 usage or credentials error, 5 integrity check failed.
 

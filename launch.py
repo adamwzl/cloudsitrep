@@ -11,7 +11,8 @@ and the bundled packages on an explicit import path; run CloudSitrep with privat
 permissions and the bundle's defaults. Nothing is downloaded or installed, except by `update` (menu
 choice 7), and only when you start it.
 
-Commands:  (none) full scan | menu | preflight | list | policy | verify | update | help | scan options
+Commands:  (none) menu at a terminal, full scan when not (cron, a pipe) | menu | scan [options] | preflight |
+           list | policy | verify | update | help | scan options
 Exit codes: 0 complete, 3 partial (preflight: endpoints with no route), 4 failed, 2 usage error,
             5 integrity check failed, 10 (update --check) a newer release exists.
 """
@@ -148,8 +149,8 @@ def usage() -> None:
     print("""CloudSitrep portable - runs from this folder with no internet and nothing installed
 (update is the one command that goes online, only when you run it).
 
-  {0}                      full scan: every service, every enabled region -> Excel, HTML, CSV, zipped
-  {0} menu                 interactive menu
+  {0}                      interactive menu (with no terminal, e.g. cron: a full scan)
+  {0} scan                 full scan: every service, every enabled region -> Excel, HTML, CSV, zipped
   {0} preflight [-r ..]    can this machine reach every AWS endpoint? (no internet / VPC endpoints)
   {0} export -s ec2_instances --where State=stopped   just those rows, as a small xlsx
   {0} export --list        sheets you can export, and the saved scans they come from
@@ -164,6 +165,14 @@ Output: {1}
 Exit codes: 0 complete, 3 partial, 4 failed, 2 usage error, 5 integrity check failed,
             10 (update --check) a newer release exists.
 """.format(launcher, output_root()))
+
+
+def interactive() -> bool:
+    """A person at a terminal (both ends), not cron, a CI job or a pipe."""
+    try:
+        return sys.stdin.isatty() and sys.stdout.isatty()
+    except (AttributeError, ValueError):
+        return False
 
 
 def output_root() -> str:
@@ -183,6 +192,8 @@ def main(argv) -> int:
     warnings.filterwarnings("ignore", message=".*Boto3 will no longer support Python.*")
     from cloudsitrep.cli import main as cli
 
+    if not argv and interactive():
+        argv = ["menu"]           # at a terminal, no arguments: the menu (a scheduled job still gets a full scan)
     cmd = argv[0] if argv else ""
     if cmd in ("help", "-h", "--help"):
         usage()

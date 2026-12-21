@@ -1,8 +1,8 @@
 @echo off
 rem CloudSitrep runner for Windows (Linux and CloudShell: run.sh). Python 3.9 or newer.
 rem
-rem   run.cmd                    full scan: every service, every enabled region, Excel + HTML + CSV, zipped
-rem   run.cmd menu               interactive menu
+rem   run.cmd                    interactive menu (with no console, e.g. a scheduled task: a full scan)
+rem   run.cmd scan               full scan: every service, every enabled region, Excel + HTML + CSV, zipped
 rem   run.cmd preflight          can this machine reach every AWS endpoint? (no internet, VPC endpoints)
 rem   run.cmd -r us-east-1 -s patching,ec2_instances     any "cloudsitrep scan" options
 rem   run.cmd update [--check]     check GitHub for a newer release and update this copy (asks first)

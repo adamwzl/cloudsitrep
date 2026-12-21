@@ -4,6 +4,17 @@ All notable changes to CloudSitrep (named CloudCensus before 0.6.0). Dates are U
 
 Builds delivered between 0.1.0 and 0.2.0 still reported version 0.1.0; they are grouped here as 0.1.1.
 
+## [Unreleased]
+
+### Changed
+
+- **`./run.sh` (and `run.cmd`) with no arguments now opens the menu.** It used to start a full scan straight away, which surprised people who expected the menu. `./run.sh scan` is the full scan with no questions, and options (`./run.sh -s patching`) still scan as before. Run with no terminal, as in cron or a scheduled task, a bare `./run.sh` still does a full scan, so existing schedules keep working.
+- **The quick start leads with git in CloudShell** (`git clone`, `pip install --user .`, then `cloudsitrep`), lists every menu choice and the main commands, and gives the portable release zip second, as the build to use in production. The README wrongly said a bare `./run.sh` opened the menu; it now does.
+
+### Fixed
+
+- **A large environment's HTML report no longer crashes the browser.** Each Region's network diagram was one picture with no height limit (about 96,000 pixels tall for 30 VPCs), and the report drew it twice, once as soon as it opened. Firefox on Linux crashed on it. A Region too tall for one picture is now split into parts ("part 1 of 4") of at most 12,000 pixels each, in the HTML report, the Network Diagram sheet and the .drawio file; a peering between VPCs in different parts is named as a note. The HTML report now draws the diagrams only when you open the Network diagram view, once.
+
 ## [0.33.0] - 2026-12-21
 
 ### Changed

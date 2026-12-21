@@ -78,9 +78,9 @@ preflight then leaves the route test to the proxy.
 ## 4. Run
 
 ```
-./run.sh                                  # Windows: run.cmd
+./run.sh                                  # the menu (Windows: run.cmd)
+./run.sh scan                             # full scan, no questions
 ./run.sh -r us-east-1 -s core,ssm,patching -n "PROD"
-./run.sh menu
 ```
 
 Every option in [CLOUDSHELL.md](../CLOUDSHELL.md) works the same with `run.cmd`. Credentials come from the

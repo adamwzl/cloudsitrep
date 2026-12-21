@@ -40,24 +40,64 @@ You get **one Excel workbook** and **the same report as a single HTML page** wit
 
 ## Quick start
 
-**In AWS CloudShell or on a locked-down machine (nothing to install):** download `cloudsitrep-portable.zip` from the [latest release](https://github.com/adamwzl/cloudsitrep/releases/latest). It holds the whole tool and its two dependencies, signed and checksummed.
+### 1. AWS CloudShell, with git (primary)
+
+Open CloudShell in the account you want to scan, then:
+
+```bash
+git clone https://github.com/adamwzl/cloudsitrep.git ~/cloudsitrep-src
+cd ~/cloudsitrep-src && python3 -m pip install --user .
+cloudsitrep              # opens the menu
+```
+
+Next time: `cd ~/cloudsitrep-src && git pull && python3 -m pip install --user .` (menu **7** does the pull and then reminds you to reinstall). If `cloudsitrep` isn't found, use `python3 -m cloudsitrep` instead. The report zip lands in `~/cloudsitrep-output`; download it with **Actions > Download file**.
+
+`cloudsitrep` with no arguments opens this menu:
+
+| Choice | What it does |
+|---|---|
+| 1. Full report | Every service group: patching, end of support, security, inventory and cost |
+| 2. Patching report | EC2, Systems Manager and Patch Manager only; the quickest scan |
+| 3. Repeat last scan | Your previous answers again; also resumes a scan a dropped session cut short |
+| 4. Custom scan | You choose service groups, resource types, regions, formats and folder |
+| 5. Network check | Scans nothing; tests that every AWS endpoint can be reached |
+| 6. Export / drill-down | One sheet on its own, filtered (for example stopped instances) |
+| 7. Check for updates | Compares with the latest release and updates if you say yes |
+| 8. Combine scans | One report from several accounts' report zips |
+| q. Quit | |
+
+Or skip the menu and give a command:
+
+| Command | What it does |
+|---|---|
+| `cloudsitrep` | Opens the menu above (same as `cloudsitrep menu`) |
+| `cloudsitrep scan` | Full scan of every enabled region, no questions (Excel + HTML) |
+| `cloudsitrep scan -s patching,ec2_instances` | Only some service groups or resource types (`cloudsitrep list` shows them all) |
+| `cloudsitrep scan -r us-east-1,us-west-2` | Only these regions (`us` = all enabled US regions) |
+| `cloudsitrep scan -n "PROD" -p prod-readonly` | Friendly account name on the report; a named AWS profile |
+| `cloudsitrep scan --fips --marking CUI` | FIPS endpoints; handling banner on the report |
+| `cloudsitrep scan --org` | Every account in the Organization (needs the member role; see [Several accounts](#several-accounts)) |
+| `cloudsitrep export -s ec2_instances --state stopped` | One sheet, filtered, from the last scan |
+| `cloudsitrep combine A.zip B.zip -n "All accounts"` | One report from several accounts' report zips |
+| `cloudsitrep preflight` | Tests that every AWS endpoint can be reached; scans nothing |
+| `cloudsitrep diagnostics` | What went wrong in the last scan (error codes and API names, nothing sensitive) |
+| `cloudsitrep update` | Shows the new commits and pulls them if you say yes, then tells you to run the install again (`--check` only reports) |
+| `cloudsitrep policy` | Prints the least-privilege read-only IAM policy |
+| `cloudsitrep scan --help` | Every scan option |
+
+### 2. Portable release zip (no install, signed)
+
+For a locked-down machine, a CloudShell with no internet, or Windows: download `cloudsitrep-portable.zip` from the [latest release](https://github.com/adamwzl/cloudsitrep/releases/latest). It holds the whole tool and its two dependencies, pinned, signed and checksummed, and it is the build to use in production.
 
 ```bash
 unzip -o cloudsitrep-portable.zip && cd cloudsitrep
-./run.sh verify        # check every file against the bundle's SHA256SUMS
-./run.sh               # menu (Windows: run.cmd)
+./run.sh verify          # check every file against the bundle's SHA256SUMS
+./run.sh                 # the menu (Windows: run.cmd)
 ```
+
+`./run.sh` shows the same menu as above (1 Full report ... 8 Combine scans, q Quit). `./run.sh scan` starts a full scan with no questions, and every `cloudsitrep <command>` above works as `./run.sh <command>`. Run with no terminal (cron, a scheduled job), a bare `./run.sh` still does a full scan, so existing schedules keep working.
 
 It also runs on networks with no internet, through VPC endpoints (`./run.sh preflight` lists the ones you need). See [CLOUDSHELL.md](CLOUDSHELL.md) and [docs/PORTABLE.md](docs/PORTABLE.md); to update there, see [docs/OFFLINE-UPDATE.md](docs/OFFLINE-UPDATE.md).
-
-**From source:**
-
-```bash
-git clone https://github.com/adamwzl/cloudsitrep.git
-cd cloudsitrep
-pip install .            # or: pip install -e ".[dev]" for tests
-cloudsitrep              # menu
-```
 
 **Permissions:** the scan identity needs read-only access: `ReadOnlyAccess`, or the least-privilege policy in [`policies/`](policies/) (see [Permissions](#permissions); several accounts: [Several accounts](#several-accounts)).
 

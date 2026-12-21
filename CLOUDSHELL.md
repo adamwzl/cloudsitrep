@@ -44,8 +44,8 @@ python3 -c "import cloudsitrep; print(cloudsitrep.__version__)"          # in ~/
 ## 2. Run
 
 ```bash
-./run.sh                                   # everything, all enabled regions, Excel + HTML + CSV
-./run.sh menu                              # menu: full / patching / repeat last / custom / network check / export / update
+./run.sh                                   # menu: full / patching / repeat last / custom / network check / export / update / combine
+./run.sh scan                              # everything, all enabled regions, Excel + HTML + CSV, no questions
 ./run.sh export -s ec2_instances --where State=stopped     # just stopped EC2 instances, as a small xlsx
 ./run.sh export -s ec2_instances,rds_instances --state stopped   # stopped rows on every sheet with a run state
 ./run.sh --boundary regions.txt --fips      # regions (and account) from a file, FIPS endpoints

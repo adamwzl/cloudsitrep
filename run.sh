@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # CloudSitrep runner for AWS CloudShell and Linux (Windows: run.cmd). Python 3.9+.
 #
-#   ./run.sh                     full scan: every service, every enabled region -> Excel + HTML + CSV, zipped
-#   ./run.sh menu                interactive menu
+#   ./run.sh                     interactive menu (with no terminal, e.g. cron: a full scan)
+#   ./run.sh scan                full scan: every service, every enabled region -> Excel + HTML + CSV, zipped
 #   ./run.sh preflight           can this machine reach every AWS endpoint? (no internet / VPC endpoints)
 #   ./run.sh -r us-gov-west-1 -s patching,ec2_instances   any `cloudsitrep scan` options
 #   ./run.sh update [--check]    check GitHub for a newer release and update this copy (asks first)
