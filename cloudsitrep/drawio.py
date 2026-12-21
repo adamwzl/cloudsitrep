@@ -168,7 +168,7 @@ def to_drawio(diagrams: list, marking: str = "", title: str = "") -> str:
                 colour, size, bold = TEXT_STYLE.get(s.kind, TEXT_STYLE["note"])
                 _text_cell(p, s.x, s.y, s.text, size, colour, bold, s.anchor)
         n = p.n
-        out.append(f'<diagram id="d{k}" name={quoteattr(clean(f"{d.account} {d.region}"))}>'
+        out.append(f'<diagram id="d{k}" name={quoteattr(clean(d.title))}>'
                    f'<mxGraphModel dx="1200" dy="800" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" '
                    f'fold="1" page="0" pageScale="1" pageWidth="{d.width}" pageHeight="{d.height}" math="0" shadow="0" '
                    f'background="#ffffff"><root><mxCell id="0"/><mxCell id="1" parent="0"/>{"".join(p.cells)}'

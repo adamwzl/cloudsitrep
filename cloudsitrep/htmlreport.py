@@ -470,7 +470,7 @@ def dashboard_html(res: ScanResult, ops, sheet_names: set[str]) -> str:
 
 # ---- network diagram ------------------------------------------------------------------------------
 
-NET_NOTE = ("One diagram per account and region, drawn from the scan: VPCs, availability zones, subnets and what runs "
+NET_NOTE = ("One diagram per account and region (a very large region is split into parts), drawn from the scan: VPCs, availability zones, subnets and what runs "
             "in them. Subnet colour comes from the route tables (public = default route to an internet gateway, "
             "private = via NAT or a transit / virtual private gateway, isolated = no default route), not from the "
             "public-IP setting. Solid lines are attachments, dashed lines are VPN and VPC peering. "
@@ -478,8 +478,13 @@ NET_NOTE = ("One diagram per account and region, drawn from the scan: VPCs, avai
 
 
 def network_html(res: ScanResult, account_name: str = "") -> tuple[str, int]:
-    """The 'Network diagram' section (inline SVG per account and region) and how many diagrams it holds."""
+    """The 'Network diagram' section and how many diagrams it holds. The dashboard gets a short block with a link;
+    the inline SVGs sit in an inert <template> that the script copies into the Network diagram sheet view when it is
+    opened, so the page draws them once, on demand (a large environment makes a very tall picture)."""
+    from urllib.parse import quote
+
     from .netdiagram import HIDDEN_COLUMNS, build, clean, to_svg
+    from .netsheet import SHEET as NET_SHEET
     diagrams = build(res)
     if not diagrams:
         return "", 0
@@ -487,15 +492,19 @@ def network_html(res: ScanResult, account_name: str = "") -> tuple[str, int]:
     parts = []
     for d in diagrams:
         if account_name and single:
-            d.title = f"{clean(account_name)} ({d.account}) {d.region}"
+            d.title = f"{clean(account_name)} ({d.account}) {d.region}" + d.title[len(f"{d.account} {d.region}"):]
         parts.append(f'<h4>{_e(d.title)}</h4><div class="netscroll">{to_svg(d)}</div>')
         if d.hidden:
             head = "".join(f"<th>{_e(c)}</th>" for c in HIDDEN_COLUMNS)
             body = "".join("<tr>" + "".join(f"<td>{_e(v)}</td>" for v in r) + "</tr>" for r in d.hidden)
             parts.append(f'<p class="small"><b>Not drawn on the diagram ({len(d.hidden)})</b></p>'
                          f'<table class="mini nethidden"><thead><tr>{head}</tr></thead><tbody>{body}</tbody></table>')
+    split = sum(1 for d in diagrams if "(part " in d.title)
+    count = f"{len(diagrams)} diagram(s)" + (f", {split} of them parts of regions too tall for one picture" if split else "")
     return (f'<section class="netdiag" id="network"><h3>Network diagram</h3><p class="muted small">{_e(NET_NOTE)}</p>'
-            f'{"".join(parts)}</section>'), len(diagrams)
+            f'<p class="small">{count}. <a href="#sheet={quote(NET_SHEET)}">Open the network diagram</a></p>'
+            f'<template id="network-tpl"><div class="netdiag"><p class="muted small">{_e(NET_NOTE)}</p>'
+            f'{"".join(parts)}</div></template></section>'), len(diagrams)
 
 
 # ---- page -----------------------------------------------------------------------------------------
@@ -699,7 +708,9 @@ $("foot").textContent = (D.meta.handling ? D.meta.handling + " " : "") + "AWS Si
 // ---- side navigation: sections in tab colours (the legend), sheets with sizes
 var side = $("side");
 var home = el("a", "home", "Dashboard"); home.href = "#dashboard"; side.appendChild(home);
-if (D.meta.network){ var nd = el("a", "home", "Network diagram"); nd.href = "#network"; side.appendChild(nd); }
+if (D.meta.network){ var nd = el("a", "home", "Network diagram");
+  nd.href = S.some(function(x){ return x.name === D.meta.network_sheet; }) ? "#sheet=" + encodeURIComponent(D.meta.network_sheet) : "#network";
+  side.appendChild(nd); }
 D.sections.forEach(function(sec, n){
   var d = el("details"); if (n < 3) d.open = true;
   var sm = el("summary"); var sw = el("span", "sw"); sw.style.background = sec.tab; sm.appendChild(sw);
@@ -768,10 +779,8 @@ function render(){
   }
   tools.appendChild(nav("< Previous", state.i - 1)); tools.appendChild(nav("Next >", state.i + 1));
   head.appendChild(tools); box.appendChild(head);
-  if (D.meta.network && s.name === D.meta.network_sheet && $("network")){
-    var nc = $("network").cloneNode(true); nc.removeAttribute("id");
-    var nh = nc.querySelector("h3"); if (nh) nh.remove();
-    box.appendChild(nc);
+  if (D.meta.network && s.name === D.meta.network_sheet && $("network-tpl")){
+    box.appendChild(document.importNode($("network-tpl").content, true));
     document.querySelectorAll("nav.side a.sheet").forEach(function(a){ a.classList.toggle("on", +a.dataset.i === state.i); });
     return;
   }
@@ -840,12 +849,22 @@ function showSheet(i, row){
   $("dash").classList.add("hidden"); $("sheet").classList.remove("hidden"); render();
   if (!row) window.scrollTo(0, 0);
 }
+function showNetworkOnly(){   // no Network diagram sheet in the workbook: show the diagrams on their own
+  state.i = -1; var box = $("sheet"); box.textContent = "";
+  var head = el("div", "sheethead"), h2 = el("h2"); h2.appendChild(el("span", null, "Network diagram")); head.appendChild(h2); box.appendChild(head);
+  if ($("network-tpl")) box.appendChild(document.importNode($("network-tpl").content, true));
+  $("dash").classList.add("hidden"); box.classList.remove("hidden"); window.scrollTo(0, 0);
+  document.querySelectorAll("nav.side a.sheet").forEach(function(a){ a.classList.remove("on"); });
+}
 function route(){
   var h = decodeURIComponent(location.hash.slice(1)); $("results").classList.add("hidden");
   var m = /^sheet=(.*?)(?:&row=(\d+))?$/.exec(h);
   if (m && idx(m[1]) >= 0){ showSheet(idx(m[1]), m[2] ? +m[2] : 0); return; }
+  if (D.meta.network && (h === "network" || (m && m[1] === D.meta.network_sheet))){
+    if (idx(D.meta.network_sheet) >= 0) showSheet(idx(D.meta.network_sheet), 0); else showNetworkOnly();
+    return;
+  }
   state.i = -1; $("sheet").classList.add("hidden"); $("dash").classList.remove("hidden");
-  if (h === "network" && $("network")) $("network").scrollIntoView();
   document.querySelectorAll("nav.side a.sheet").forEach(function(a){ a.classList.remove("on"); });
 }
 window.addEventListener("hashchange", route);

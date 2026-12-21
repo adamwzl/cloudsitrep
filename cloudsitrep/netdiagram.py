@@ -26,7 +26,8 @@ import html
 from dataclasses import dataclass, field
 
 CHAR_W = 7            # px per character at 12 px type: every renderer sizes text with this
-MAX_VPCS = 30         # per diagram; the rest are named in a note
+MAX_VPCS = 30         # per region; the rest are named in a note
+MAX_HEIGHT = 12000    # logical px per diagram: a taller region is split into parts (a browser chokes on a 90,000 px SVG)
 MAX_ITEMS = 8         # resources listed per subnet, then "+N more"
 MAX_SUBNETS_PER_AZ = 12
 MAX_TGWS = 6
@@ -129,6 +130,8 @@ class Diagram:
     notes: list = field(default_factory=list)   # plain-text caveats (also drawn at the bottom)
     # everything the size caps left out of the picture: (VPC, AZ, Subnet, Resource, Type, State, Detail) strings
     hidden: list = field(default_factory=list)
+    # layout bookkeeping for `build` (not read by any renderer): (VpcId, vertical space it takes) in drawn order
+    _vpc_h: list = field(default_factory=list, repr=False)
 
 
 HIDDEN_COLUMNS = ("VPC", "AZ", "Subnet", "Resource", "Type", "State", "Detail")
@@ -232,7 +235,29 @@ def build(res) -> list:
     """One Diagram per (account, region) that has a VPC. No VPC data (collectors not run): no diagram."""
     g = {k: _group(res.rows.get(k) or []) for k in _USED}
     scopes = sorted(s for s, rows in g["vpcs"].items() if any(r.get("VpcId") for r in rows))
-    return [_scope(a, r, {k: g[k].get((a, r), []) for k in _USED}) for a, r in scopes]
+    out = []
+    for a, r in scopes:
+        d = {k: g[k].get((a, r), []) for k in _USED}
+        full = _scope(a, r, d)
+        if full.height <= MAX_HEIGHT or len(full._vpc_h) < 2:
+            out.append(full)
+            continue
+        # too tall for a browser: pack the VPCs, in drawn order, into parts that each fit (+16 px for the split note)
+        budget = MAX_HEIGHT - (full.height - sum(h for _v, h in full._vpc_h)) - 16
+        groups, cur, used = [], [], 0
+        for vid_, h in full._vpc_h:
+            if cur and used + h > budget:
+                groups.append(cur)
+                cur, used = [], 0
+            cur.append(vid_)
+            used += h
+        groups.append(cur)
+        if len(groups) == 1:
+            out.append(full)
+            continue
+        for i, grp in enumerate(groups, 1):
+            out.append(_scope(a, r, d, keep=set(grp), part=(i, len(groups))))
+    return out
 
 
 def diagrams_for(res) -> list:
@@ -264,7 +289,8 @@ def _hidden_row(vpc, az, subnet, it):
             (vname, clean(az), sname, clean(label), KIND_WORD.get(kind, "Resource"), clean(state), clean(tip)))
 
 
-def _scope(account, region, d) -> Diagram:
+def _scope(account, region, d, keep=None, part=None) -> Diagram:
+    """One diagram; `keep` (VpcIds) and `part` ((i, n)) draw just one slice of a region that is too tall."""
     vpcs_all = sorted((v for v in d["vpcs"] if v.get("VpcId")),
                       key=lambda v: ((v.get("Name") or "").lower(), v["VpcId"]))
     subs_by_vpc = {}
@@ -273,10 +299,17 @@ def _scope(account, region, d) -> Diagram:
     notes = []
     vpcs = vpcs_all
     if len(vpcs) > MAX_VPCS:   # keep the busiest VPCs (most subnets), still in name order
-        keep = sorted(vpcs, key=lambda v: (-len(subs_by_vpc.get(v["VpcId"], [])), v["VpcId"]))[:MAX_VPCS]
-        vpcs = [v for v in vpcs if v in keep]
-        notes.append(f"{len(vpcs_all) - MAX_VPCS} more VPC(s) not drawn (limit {MAX_VPCS} per diagram); "
-                     f"see the VPCs sheet.")
+        busiest = sorted(vpcs, key=lambda v: (-len(subs_by_vpc.get(v["VpcId"], [])), v["VpcId"]))[:MAX_VPCS]
+        vpcs = [v for v in vpcs if v in busiest]
+        if part is None or part[0] == 1:
+            notes.append(f"{len(vpcs_all) - MAX_VPCS} more VPC(s) not drawn (limit {MAX_VPCS} per region); "
+                         f"see the VPCs sheet.")
+    drawn_order = list(vpcs)
+    vid_all = {v["VpcId"] for v in vpcs}      # every VPC drawn in this region, in whichever part
+    total_drawn = len(vpcs)
+    if keep is not None:
+        vpcs = [v for v in vpcs if v["VpcId"] in keep]
+        first_no = next(n for n, v in enumerate(drawn_order, 1) if v["VpcId"] in keep)
     vid = {v["VpcId"] for v in vpcs}
     subnets = [s for s in d["subnets"] if s.get("VpcId") in vid and s.get("SubnetId")]
     cls = classify_subnets(subnets, d["route_tables"])
@@ -362,9 +395,9 @@ def _scope(account, region, d) -> Diagram:
         notes.append(f"{len(d['transit_gateways']) - MAX_TGWS} more transit gateway(s) not drawn.")
     tgw_vpcs = {}   # tgw id -> set of attached VPC ids
     for t in tgws:
-        for part in (t.get("AttachedResources") or "").split(", "):
-            if part.startswith("vpc:") and part[4:] in vid:
-                tgw_vpcs.setdefault(t["TransitGatewayId"], set()).add(part[4:])
+        for att in (t.get("AttachedResources") or "").split(", "):
+            if att.startswith("vpc:") and att[4:] in vid:
+                tgw_vpcs.setdefault(t["TransitGatewayId"], set()).add(att[4:])
     ep = {}
     for e in d["vpc_endpoints"]:
         ep.setdefault(e.get("VpcId"), []).append((e.get("ServiceName") or "").rsplit(".", 1)[-1])
@@ -384,8 +417,11 @@ def _scope(account, region, d) -> Diagram:
         else:
             for me, other in ((ends[0], ends[1]), (ends[1], ends[0])):
                 if me in local:
+                    where = f"{other[1]}, {other[2]}" + (
+                        ", another part of this region"
+                        if other[0] in vid_all and other[1] == account and other[2] == region else "")
                     peer_notes.setdefault(me[0], []).append(
-                        f"Peered: {p['VpcPeeringConnectionId']} -> {other[0]} ({other[1]}, {other[2]})")
+                        f"Peered: {p['VpcPeeringConnectionId']} -> {other[0]} ({where})")
     if len(peer_lines) > MAX_PEERINGS:
         notes.append(f"{len(peer_lines) - MAX_PEERINGS} more peering line(s) not drawn.")
         peer_lines = peer_lines[:MAX_PEERINGS]
@@ -441,6 +477,7 @@ def _scope(account, region, d) -> Diagram:
     port_y = {}      # (vpc id, key) -> y on the left edge; key = "igw" | "vgw:<id>" | "tgw:<id>"
     right_y = {}     # vpc id -> next free y on the right edge
     vbox = {}
+    vpc_h = []
     gateways = []
     for v, by_az in plan:
         vidv = v["VpcId"]
@@ -531,6 +568,7 @@ def _scope(account, region, d) -> Diagram:
                               f"{len(ep[vidv])} VPC endpoint(s)", fit(names, vpc_w - LEFT_PAD - 26), tip=clean(names)))
         right_y[vidv] = y + 36
         y += vh + 24
+        vpc_h.append((vidv, vh + 24))
     shapes.extend(gateways)
 
     # ---- outside nodes and their lines
@@ -590,8 +628,16 @@ def _scope(account, region, d) -> Diagram:
     width = int(max(right + 16 * (len(peer_lines) + 1) + max(120, label_w + 20), MARGIN + 700))
     height = int(max(y, 56 + len(lane) * (NODE_H + NODE_GAP)))
     title = f"{account} {region}"
-    head_shapes = [Text(MARGIN, 28, title, "title"),
-                   Text(MARGIN, 44, f"{len(vpcs_all)} VPC(s), {len(d['subnets'])} subnet(s), {ninst} instance(s)", "muted")]
+    counts = f"{len(vpcs_all)} VPC(s), {len(d['subnets'])} subnet(s), {ninst} instance(s)"
+    if part:
+        i, n = part
+        title = f"{title} (part {i} of {n})"
+        sub_line = (f"Part {i} of {n}: VPCs {first_no}-{first_no + len(vpcs) - 1} of {total_drawn} drawn; "
+                    f"{counts} in the region")
+        notes.append(f"This region is split into {n} diagrams so each stays a readable size.")
+    else:
+        sub_line = counts
+    head_shapes = [Text(MARGIN, 28, title, "title"), Text(MARGIN, 44, sub_line, "muted")]
     hidden.sort(key=lambda h: h[0])
     out_hidden = [h[1] for h in hidden]
     if out_hidden:
@@ -617,7 +663,7 @@ def _scope(account, region, d) -> Diagram:
         foot.append(Text(lx + 26, fy + 10, text, "legend"))
         lx += need
     height = int(fy + 28)
-    return Diagram(title, account, region, width, height, head_shapes + shapes + foot, notes, out_hidden)
+    return Diagram(title, account, region, width, height, head_shapes + shapes + foot, notes, out_hidden, vpc_h)
 
 
 # ---- SVG ----------------------------------------------------------------------------------------
