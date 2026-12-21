@@ -4,7 +4,7 @@ All notable changes to CloudSitrep (named CloudCensus before 0.6.0). Dates are U
 
 Builds delivered between 0.1.0 and 0.2.0 still reported version 0.1.0; they are grouped here as 0.1.1.
 
-## [Unreleased]
+## [0.35.0] - 2026-12-21
 
 ### Security
 

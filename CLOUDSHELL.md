@@ -15,7 +15,7 @@ It works in both commercial and **GovCloud** CloudShell, and needs nothing insta
 
 If you get CloudSitrep onto CloudShell with git rather than by uploading the release zip, build the
 bundle from the checkout. It is built exactly as a release is (pinned packages, SBOM, `SHA256SUMS`),
-just locally and unsigned (the checkout is whatever `main` is today, so use this for trying it out or a lab, and the release zip in production; `git clone --branch v0.34.0 ...` pins it to a release):
+just locally and unsigned (the checkout is whatever `main` is today, so use this for trying it out or a lab, and the release zip in production; `git clone --branch v0.35.0 ...` pins it to a release):
 
 ```
 git clone https://github.com/adamwzl/cloudsitrep ~/cloudsitrep-src      # first time
@@ -32,8 +32,8 @@ zip (`curl -fsSLO https://github.com/adamwzl/cloudsitrep/releases/latest/downloa
 **Check the version.** After `git pull` and `./tools/from-git.sh`:
 
 ```
-cd ~/cloudsitrep && ./run.sh --version                                  # the bundle you run: cloudsitrep 0.34.0 (0.34.0+git.<commit> if built from git)
-cd ~/cloudsitrep-src && git fetch --tags && git describe --tags        # the checkout: v0.34.0 (or v0.34.0-2-g... if past it)
+cd ~/cloudsitrep && ./run.sh --version                                  # the bundle you run: cloudsitrep 0.35.0 (0.35.0+git.<commit> if built from git)
+cd ~/cloudsitrep-src && git fetch --tags && git describe --tags        # the checkout: v0.35.0 (or v0.35.0-2-g... if past it)
 python3 -c "import cloudsitrep; print(cloudsitrep.__version__)"          # in ~/cloudsitrep-src, without building
 ```
 
