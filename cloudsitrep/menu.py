@@ -20,9 +20,10 @@ from pathlib import Path
 
 import boto3
 
+from . import cost_mode
 from .marking import INTERNAL, clean_org
 from .output import FORMATS
-from .registry import COLLECTORS, GROUPS, load_all
+from .registry import COLLECTORS, GROUPS, load_all, select
 
 PATCHING_PRESET = ["core", "ssm", "patching"]
 REGION_CHOICES = {"1": ["us"], "2": ["all"]}
@@ -224,7 +225,7 @@ def load_settings() -> dict:
 def save_settings(s: dict) -> None:
     keep = {k: s[k] for k in ("profile", "services", "regions", "formats", "output", "name", "organization",
                               "classification", "fips", "export_views", "export_formats", "export_regions",
-                              "combine_name") if k in s}
+                              "combine_name", "no_cost") if k in s}
     path = _settings_path()
     try:
         old = os.umask(0o077)
@@ -284,6 +285,8 @@ def command_line(s: dict) -> str:
     if s.get("profile"):
         args += ["-p", s["profile"]]
     args += ["-s", ",".join(s["services"]), "-r", ",".join(s["regions"]), "-f", ",".join(s["formats"])]
+    if s.get("no_cost"):
+        args.append("--no-cost")
     if s.get("name"):
         args += ["-n", s["name"]]
     if s.get("organization") and s.get("classification") != "internal":
@@ -458,6 +461,32 @@ def _details(s: dict, last: dict, only: tuple = ()) -> None:
         raise _Back
 
 
+def cost_screen(partition: str | None, services: list[str], regions: list[str], fips: bool | None) -> None:
+    """What the no-cost scan leaves out and what the full one costs, shown before that choice. `partition` None =
+    unknown: everything is listed and both price columns are shown."""
+    from .preflight import scanned
+    chosen = select(services)
+    parts = [partition] if partition in ("aws", "aws-us-gov") else ["aws", "aws-us-gov"]
+    keys = {}
+    for p in parts:
+        use_fips = (p == "aws-us-gov") if fips is None else fips
+        keys[p] = [c.key for c in scanned(chosen, p, use_fips)]
+    counts = {p: cost_mode.region_count(p, regions) for p in parts}
+    lost = [text for k, text in cost_mode.LEFT_OUT.items() if any(k in v for v in keys.values())]
+    _title("Scan cost: NO COST or FULL (COST)?",
+           "AWS charges a little for some of the requests a full scan makes.")
+    _say("The NO COST scan leaves these out (shown as not checked, never as OK):", indent=2)
+    for text in lost:
+        _say(text, prefix="    - ")
+    if any("s3_buckets" in v for v in keys.values()):
+        _say(cost_mode.S3_NOTE + " They are in both scans.", indent=2)
+    _say("Estimated AWS charge for one FULL scan of one account:", indent=2)
+    for line in cost_mode.estimate_table(keys, counts):
+        print(line)
+    _say("An estimate: it assumes one disk per server with the CloudWatch agent and "
+         f"{cost_mode.BUCKETS} S3 buckets; disks and Regions change it. " + cost_mode.EVENT_NOTE, indent=2)
+
+
 def _summary(s: dict) -> None:
     from .cli import default_output
     out = s.get("output") or str(default_output())
@@ -468,6 +497,8 @@ def _summary(s: dict) -> None:
           + (f"  (report name: {s['name']})" if s.get("name") else ""))
     print(f"  Marking:    {banner(s) or 'the default for the account'}" + ("" if s.get("fips") is None else f"    FIPS: {'on' if s['fips'] else 'off'}"))
     print(f"  Formats:    {', '.join(s['formats'])}")
+    if "no_cost" in s:
+        print(f"  Scan type:  {'NO COST' if s['no_cost'] else 'FULL (COST)'}")
     print(f"  Report to:  {out}")
     print("  Same scan from the command line:")
     print("    " + command_line(s))            # never wrapped: it is meant to be copied
@@ -531,6 +562,27 @@ def _scan_steps(mode: str, last: dict, b: str) -> list:
         print()
         _details(s, prior(s))
 
+    def cost(s):
+        from .cli import fips_setting
+        chosen = select(s["services"])
+        if not cost_mode.left_out(chosen):
+            s["no_cost"] = False
+            return False                            # nothing here costs more than the S3 reads
+        try:
+            fips = fips_setting(s.get("fips"))
+        except ValueError:
+            fips = None
+        cost_screen(_partition(s), s["services"], ["all"] if b else s["regions"], fips)
+        _option("1", "NO COST scan", "leaves out the list above", name_w=17)
+        _option("2", "FULL (COST) scan", "everything, at the estimate above", name_w=17)
+        default = "1" if prior(s).get("no_cost") else "2"
+        while True:
+            raw = _ask("Scan cost, 1 or 2", default)
+            if raw in ("1", "2"):
+                s["no_cost"] = raw == "1"
+                return
+            print("  Choose 1 or 2.")
+
     def confirm(s):
         _summary(s)
         if not _yes("Start the scan?", True):
@@ -545,7 +597,7 @@ def _scan_steps(mode: str, last: dict, b: str) -> list:
         raise _Done(do_scan(s.get("profile"), s["regions"], s["services"], s["formats"], out,
                             account_name=s.get("name", ""), fips=s.get("fips"),
                             audit_log=Path(audit) if audit else None, boundary=Path(b) if b else None,
-                            organization=_org(s), marking=banner(s) or None))
+                            organization=_org(s), marking=banner(s) or None, no_cost=bool(s.get("no_cost"))))
 
     def preflight(s):
         from .preflight import run_preflight
@@ -577,10 +629,10 @@ def _scan_steps(mode: str, last: dict, b: str) -> list:
     if mode == "5":
         return [about_check, profile, regions, preflight]
     if mode == "1":
-        return [profile, preset(["all"]), regions, details, confirm, run]
+        return [profile, preset(["all"]), regions, details, cost, confirm, run]
     if mode == "2":
-        return [profile, preset(PATCHING_PRESET), regions, details, confirm, run]
-    return [profile, groups, types, regions, formats, folder, details, confirm, run]
+        return [profile, preset(PATCHING_PRESET), regions, details, cost, confirm, run]
+    return [profile, groups, types, regions, formats, folder, details, cost, confirm, run]
 
 
 def _scan_flow(mode: str, last: dict) -> int | None:
@@ -589,7 +641,7 @@ def _scan_flow(mode: str, last: dict) -> int | None:
     s: dict = {"formats": last.get("formats") or ["xlsx", "html"], "output": last.get("output", "")}
     if mode == "3":
         s.update({k: last[k] for k in ("profile", "services", "regions", "formats", "output", "name",
-                                       "organization", "classification", "fips") if k in last})
+                                       "organization", "classification", "fips", "no_cost") if k in last})
     try:
         if _run_steps(_scan_steps(mode, last, b), s) is False:
             return None

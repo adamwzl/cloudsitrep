@@ -251,7 +251,7 @@ Either way you get the same menu (every choice is described in [The menu](#the-m
                          q. Quit
 ```
 
-Pick **1. Full report**, press Enter at each question, and confirm. When it finishes it prints a line like this:
+Pick **1. Full report**, press Enter at each question (one asks NO COST or FULL (COST) and shows the estimate; Enter takes the full scan the first time), and confirm. When it finishes it prints a line like this:
 
 ```
  Download:   /home/cloudshell-user/cloudsitrep-output/<Name> - AWS Situation Report - 17 Dec 2026.zip
@@ -304,11 +304,14 @@ It remembers every answer (never credentials) in `~/cloudsitrep-output/.cloudsit
 ./run.sh -r us,eu-west-1                          # all enabled US regions plus one more
 ./run.sh -p prod-readonly                         # a named AWS profile
 ./run.sh --boundary regions.txt --fips            # regions (and accounts) from a file, FIPS endpoints
+./run.sh --no-cost                                # leave out everything AWS charges for
 ./run.sh --marking CUI --organization "Acme Corp" # report banner
 ./run.sh list                                     # every group and resource type you can pass to -s
 ```
 
 The groups for `-s` are `core`, `ssm`, `patching`, `ops`, `iam`, `stack` and `cost`. You can also pass resource-type keys such as `ec2_instances`. Formats for `-f` are `xlsx`, `html`, `csv` and `json` (default `xlsx,html,csv` with `./run.sh` and `run.cmd`, `xlsx,html` with an installed `cloudsitrep`).
+
+**What a scan costs.** AWS charges a little for some of the requests a full scan makes: one account costs roughly $0.03 to $0.12 in commercial AWS (10 to 1,000 servers) and up to $0.12 in GovCloud. The menu shows the estimate and asks **NO COST** or **FULL (COST)** before it scans; on the command line add `--no-cost`. The no-cost scan leaves out cost and forecast, disk space, zombie servers, CloudWatch alarms and CloudWatch-based quota usage, Secrets Manager, KMS, SQS and SNS, and the report lists them as not checked, never as OK. It keeps the S3 bucket checks, which cost a fraction of a cent (about $0.0003 for 100 buckets). Services that bill by event (a second CloudTrail trail, GuardDuty) count a scan's calls like any other API calls.
 
 `./run.sh` on its own opens the menu; with options (`./run.sh -s ...`) it scans, the same as `./run.sh scan -s ...`. With no terminal, as in cron or a scheduled task, a bare `./run.sh` runs a full scan, but a schedule should call `./run.sh scan` explicitly: a bare `./run.sh` opens the menu whenever it has a terminal (for example under `ssh -t` or tmux). See `./run.sh scan --help` for every option.
 
@@ -350,7 +353,7 @@ Every finding: severity, resource, detail, the action to take (the fix text), du
 | Inspector Findings, Open Ports (Inspector) | In the Security & compliance section: Amazon Inspector CVEs and the ports reachable through AWS networking, where Inspector is on, next to Security Hub, Access Analyzer, Macie and the CloudTrail / Config / GuardDuty status |
 | Changes | New, resolved and not re-checked findings since the last sitrep |
 | SSM Not Managed | EC2 instances Systems Manager can't reach, with the likely cause and fix |
-| Disk Space | Used and free space per disk on running EC2 instances, from the CloudWatch agent (it must be installed and sending disk metrics; read-only, tiny GetMetricData cost). *Warning* at 80% used, *Critical* at 90%; instances without the agent show as *No agent data*. SSM Quick Setup's basic agent configuration is enough: it sends only the percentage, so Free GiB and Total GiB are then an *estimate* from the EBS volume size, and the `GiBSource` column says so. The same figures are on EC2 Instances as `DiskStatus`, `DiskUsedMaxPct` and `Disks`, and an EC2 Instances export from menu 6 reads them too. |
+| Disk Space | Used and free space per disk on running EC2 instances, from the CloudWatch agent (it must be installed and sending disk metrics; read-only, tiny GetMetricData cost; not read in a no-cost scan). *Warning* at 80% used, *Critical* at 90%; instances without the agent show as *No agent data*. SSM Quick Setup's basic agent configuration is enough: it sends only the percentage, so Free GiB and Total GiB are then an *estimate* from the EBS volume size, and the `GiBSource` column says so. The same figures are on EC2 Instances as `DiskStatus`, `DiskUsedMaxPct` and `Disks`, and an EC2 Instances export from menu 6 reads them too. |
 | IP Address History | Every IP address seen on an EC2 instance in the last year, current and past, with the instance that held it |
 | Cost | Spend by service, AWS's forecast and savings recommendations |
 | Zombie Instances | Running instances with little or no use, in a colour-filled *Level* column. **Red**: idle every day for 30 days (peak CPU under 5%, network under 5 MB a day; 25 days of data needed). **Yellow**: low use on 4 or more of the last 14 days (daily average CPU 10% or less and 5 MB or less of network; AWS Trusted Advisor's rule). Not a finding when there is not enough data or the instance is tagged `ZombieIgnore=true`. Launch time restarts on stop/start. |
@@ -531,6 +534,7 @@ Common scan options:
 | `-w` | Parallel AWS calls (default 8) |
 | `--org`, `--accounts`, `--role-name` | Scan several accounts |
 | `--boundary FILE` | Limit the scan to the regions and accounts listed in a file |
+| `--no-cost` | Leave out everything AWS charges for, except the S3 bucket checks |
 | `--fips`, `--no-fips` | FIPS endpoints (on by default in GovCloud) |
 | `--marking`, `--organization`, `--cui-designation` | Handling banner on the report |
 | `--jira-issues FILE` | Your Jira export, so existing issues are updated |

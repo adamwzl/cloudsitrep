@@ -10,6 +10,7 @@ from __future__ import annotations
 import math
 from datetime import timezone
 
+from .cost_mode import keys_left_out, note_lines
 from . import version_label
 from .costsheets import money
 from .runner import ScanResult
@@ -84,6 +85,8 @@ def compliance_na_clause(res: ScanResult, now: dict) -> tuple[str, bool]:
 
 def cost_na_reason(res: ScanResult) -> str:
     """Why cost figures are n/a, in a few words."""
+    if res.partition == "aws" and keys_left_out(res, "cost_by_service"):
+        return "Cost Explorer was left out of the no-cost scan"
     if res.partition != "aws":
         return "GovCloud has no Cost Explorer: spend is billed in the paired commercial account"
     codes = [str(e.get("Code", "")) for e in res.errors
@@ -281,6 +284,8 @@ def write_briefing(sh, res: ScanResult, ops, account_name, Font, head_font, head
     sh.cell(row=sh.max_row, column=1).font = Font(bold=True, size=16, color=colour)
     for sentence in verdict_sentences(res, now, findings):
         merged(sentence, Font(size=11), chars=125)
+    for line in note_lines(res):
+        merged(line, Font(bold=True, color="9C5700"), chars=115)
     miss = missing_summary(res)
     if miss:
         merged(miss, Font(bold=True, color="C00000"), chars=125)
@@ -324,7 +329,8 @@ def write_briefing(sh, res: ScanResult, ops, account_name, Font, head_font, head
     partly = sum(bool(c.not_checked) for c in results)
     if partly:
         extra_scan.append(("Checks partly checked", partly, "",
-                           "Operations checks that ran on only some of their data (a permission or region was unreadable)."))
+                           "Operations checks that ran on only some of their data (a permission or region was unreadable, or it was "
+                           "left out of a no-cost scan)."))
     for title, keys, targets in PANELS:
         present = [k for k in keys if k in now]
         extra = extra_scan if title == "Scan" else []

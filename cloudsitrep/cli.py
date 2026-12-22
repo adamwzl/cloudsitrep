@@ -17,7 +17,7 @@ from pathlib import Path
 
 from botocore.exceptions import BotoCoreError, ClientError, NoCredentialsError, ProfileNotFound
 
-from . import version_label
+from . import cost_mode, version_label
 from .output import FORMATS, write_all
 from .registry import COLLECTORS, GROUPS, load_all, select
 from .runner import run_scan
@@ -104,6 +104,10 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--no-zip", dest="zip", action="store_false", default=True,
                    help="leave the reports as separate files instead of one zip "
                         "(default: one '<name> - AWS Situation Report - <D Mon YYYY>.zip')")
+    s.add_argument("--no-cost", action="store_true",
+                   help="never send a request AWS charges for: no Cost Explorer, CloudWatch metrics or alarms, "
+                        "Secrets Manager, KMS, SQS or SNS. The report lists what that leaves out. S3 bucket "
+                        "checks stay (about $0.0003 for 100 buckets)")
 
     sub.add_parser("list", help="list collectors and groups")
     pol = sub.add_parser("policy", help="print a least-privilege read-only IAM policy")
@@ -126,6 +130,7 @@ def build_parser() -> argparse.ArgumentParser:
                      help="regions to check: your default region (default), 'all', 'us', or a list")
     pre.add_argument("-s", "--services", type=_csv_list, default=["all"],
                      help="groups and/or collector keys, as for scan")
+    pre.add_argument("--no-cost", action="store_true", help="only the endpoints a --no-cost scan calls")
     pfips = pre.add_mutually_exclusive_group()
     pfips.add_argument("--fips", dest="fips", action="store_true", default=None, help="check FIPS endpoints")
     pfips.add_argument("--no-fips", dest="fips", action="store_false", help="check non-FIPS endpoints")
@@ -148,6 +153,8 @@ def build_parser() -> argparse.ArgumentParser:
                     help="saved scan data to export from (default: the newest saved scan that has the sheets)")
     ex.add_argument("--scan", action="store_true",
                     help="scan just what these sheets need now, instead of using saved data")
+    ex.add_argument("--no-cost", action="store_true",
+                    help="with --scan: send no request AWS charges for (S3 bucket reads excepted), as for scan")
     ex.add_argument("--list", action="store_true", help="list the sheets and the saved scans, then exit")
     ex.add_argument("-f", "--format", type=_csv_list, default=["xlsx"], help="xlsx and/or csv (default xlsx)")
     ex.add_argument("-o", "--output", type=Path, default=default_output(),
@@ -205,7 +212,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 def run_export(views, filters, formats, output, *, columns=None, source=None, scan=False, profile=None,
                regions=None, account_name="", fips=None, marking=None, organization="", designation="",
-               quiet=False, interactive=None, audit_log=None) -> int:
+               quiet=False, interactive=None, audit_log=None, no_cost=False) -> int:
     """Export chosen sheets. `interactive(snapshot) -> (filters, formats)` lets the menu pick filters
     from the real values once the data is there."""
     from . import export as ex
@@ -228,6 +235,16 @@ def run_export(views, filters, formats, output, *, columns=None, source=None, sc
             print(f"error: {exc}", file=sys.stderr)
             return 2
         return 0
+
+    if no_cost:
+        dropped = [v for v in views if v in cost_mode.SKIPPED]
+        views = [v for v in views if v not in dropped]
+        if not views or not cost_mode.runnable(select(ex.scan_services(views))):
+            print(f"error: {cost_mode.all_left_out_error()}", file=sys.stderr)
+            return 2
+        lost = [k for k in cost_mode.left_out(select(ex.scan_services([*views, *dropped])))]
+        if lost:
+            print("No-cost scan: left out " + ", ".join(lost), file=sys.stderr)
 
     failed: list[str] = []
 
@@ -254,7 +271,7 @@ def run_export(views, filters, formats, output, *, columns=None, source=None, sc
     code = do_scan(profile, regions or ["all"], ex.scan_services(views), ["xlsx"], out, account_name,
                    fips=fips, quiet=quiet, boundary=Path(b) if b else None, marking=marking,
                    designation=designation, use_history=False, organization=organization, on_result=on_result,
-                   audit_log=audit_log)
+                   audit_log=audit_log, no_cost=no_cost)
     if failed:
         print(f"error: {failed[0]}\n  The scan data was saved: fix the filter and run the same command "
               f"without --scan to export it.", file=sys.stderr)
@@ -264,6 +281,9 @@ def run_export(views, filters, formats, output, *, columns=None, source=None, sc
 
 def cmd_export(args) -> int:
     from . import export as ex
+    if args.no_cost and not args.scan:
+        print("error: --no-cost only applies with --scan (saved data costs nothing to export)", file=sys.stderr)
+        return 2
     if args.list:
         print(ex.list_text(Path(args.output).expanduser()))
         return 0
@@ -285,7 +305,7 @@ def cmd_export(args) -> int:
     return run_export(views, filters, args.format, args.output, columns=args.columns, source=args.source,
                       scan=args.scan, profile=args.profile, regions=args.regions, account_name=args.account_name,
                       fips=args.fips, marking=args.marking, organization=args.organization,
-                      designation=args.cui_designation, quiet=args.quiet, audit_log=args.audit_log)
+                      designation=args.cui_designation, quiet=args.quiet, audit_log=args.audit_log, no_cost=args.no_cost)
 
 
 def cmd_list() -> int:
@@ -435,7 +455,7 @@ def target_accounts(aws, accounts: list[str] | None, org: bool) -> list[str]:
 def _do_scan(profile, regions, services, formats, output, account_name="", workers=8, fips=None,
             quiet=False, audit_log=None, zip_output=True, boundary=None, accounts=None, org=False,
             role_name="CloudSitrepReadOnly", marking=None, designation="", history=None, use_history=True,
-            organization="", on_result=None) -> int:
+            organization="", on_result=None, no_cost=False) -> int:
     for f in formats:
         if f not in FORMATS:
             print(f"error: unknown format {f!r} (choose from {', '.join(FORMATS)})", file=sys.stderr)
@@ -445,6 +465,9 @@ def _do_scan(profile, regions, services, formats, output, account_name="", worke
     except ValueError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
+    if no_cost and not cost_mode.runnable(collectors):
+        print(f"error: {cost_mode.all_left_out_error()}", file=sys.stderr)
+        return 2
     try:
         fips = fips_setting(fips)
         bregions, baccounts = read_boundary(boundary) if boundary else (None, [])
@@ -452,7 +475,7 @@ def _do_scan(profile, regions, services, formats, output, account_name="", worke
         print(f"error: {exc}", file=sys.stderr)
         return 2
     try:
-        aws = AwsContext(profile=profile, fips=fips)
+        aws = AwsContext(profile=profile, fips=fips, no_cost=no_cost)
     except ProfileNotFound as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
@@ -524,7 +547,7 @@ def _do_scan(profile, regions, services, formats, output, account_name="", worke
             return 2
         contexts.append(ctx)
         cp = resume.Checkpoint(output, ctx.account, ctx.partition, getattr(ctx, "fips", None), collectors,
-                               scan_regions, getattr(ctx, "scope", None)) if resume.enabled() else None
+                               scan_regions, getattr(ctx, "scope", None), no_cost) if resume.enabled() else None
         if cp is not None:
             checkpoints.append(cp)
         # a member account's role session lasts an hour: stop before it expires
@@ -758,7 +781,8 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_diagnostics(args.output, args.source)
     if args.command == "preflight":
         from .preflight import run_preflight
-        return run_preflight(args.profile, args.regions, args.services, fips_setting(args.fips))
+        return run_preflight(args.profile, args.regions, args.services, fips_setting(args.fips),
+                             no_cost=args.no_cost)
     if args.command == "policy":
         pol = iam_policy(args.services)
         if args.member_role_template:
@@ -782,7 +806,7 @@ def main(argv: list[str] | None = None) -> int:
     return do_scan(args.profile, args.regions, args.services, args.format, args.output,
                    args.account_name, args.workers, args.fips, args.quiet, args.audit_log, args.zip,
                    args.boundary, args.accounts, args.org, args.role_name, args.marking, args.cui_designation,
-                   args.history, args.use_history, args.organization)
+                   args.history, args.use_history, args.organization, no_cost=args.no_cost)
 
 
 if __name__ == "__main__":

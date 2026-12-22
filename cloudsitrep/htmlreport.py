@@ -17,6 +17,7 @@ import re
 from datetime import date, datetime
 from pathlib import Path
 
+from .cost_mode import by_account, note_lines
 from .runner import ScanResult
 
 # Reference palette (dataviz skill): status steps for state, slot 1 for single-series magnitude.
@@ -263,7 +264,8 @@ def dashboard_html(res: ScanResult, ops, sheet_names: set[str]) -> str:
                   mtile("Forecast next month", "cost_forecast_next", "Cost Dashboard"),
                   mtile("Savings found / month", "cost_savings", "Savings Recommendations", good_low=False),
                   mtile("Next month if all done", "cost_next_if_done", "Cost Dashboard")]
-    parts = [f'<div class="tiles">{"".join(t for t in tiles)}</div>']
+    parts = [f'<p><b>{_e(line)}</b></p>' for line in note_lines(res)]
+    parts.append(f'<div class="tiles">{"".join(t for t in tiles)}</div>')
 
     # bottom line
     bl = []
@@ -543,6 +545,7 @@ def write_html(res: ScanResult, path: Path, account_name: str, ops, xlsx: Path |
     meta_text = _e(f"Generated {meta['generated']} - partition {res.partition}, "
                                      f"{len(res.regions)} region(s), FIPS {'on' if res.fips else 'off'} - "
                                      f"Version {__version__} - CISA KEV {meta['kev']}"
+                                     + (" - No-cost scan" if by_account(res) else "")
                                      + (f" - Resumed data: {resumed_text(res)}" if resumed_text(res) else ""))
     payload = _json_for_script({"meta": meta, "sheets": sheets, "sections": sections})
     # one pass: text inserted for one placeholder is never scanned again (a "{{DATA}}" in a name can't copy the payload)

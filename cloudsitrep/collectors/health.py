@@ -179,7 +179,11 @@ def service_quotas(ctx):
     metric = [q for q in quotas if (q.get("UsageMetric") or {}).get("MetricName")]
     qid = {id(q): f"q{k}" for k, q in enumerate(metric)}   # GetMetricData ids must start with a letter
     usage: dict[str, float] = {}
-    if metric:
+    no_cost = getattr(getattr(ctx, "aws", None), "no_cost", False)
+    if metric and no_cost:     # GetMetricData is priced: the quotas are listed, their use is not read
+        ctx.note("NoCostSkipped", f"cloudwatch:GetMetricData (quota usage): {len(metric)} quota(s) not checked "
+                 "in a no-cost scan", severity="info", truncated=True)
+    elif metric:
         cw = ctx.client("cloudwatch")
         end = datetime.now(timezone.utc)
         for i in range(0, len(metric), 400):          # GetMetricData takes up to 500 queries
@@ -212,11 +216,11 @@ def service_quotas(ctx):
             "Service": q.get("ServiceCode"), "QuotaCode": q.get("QuotaCode"), "QuotaName": q.get("QuotaName"),
             "Value": value, "Usage": used,
             "UsagePct": round(100 * used / value, 1) if used is not None and value else None,
-            "UsageSource": "CloudWatch (24h peak)" if has_metric else
+            "UsageSource": ("Not checked (no-cost scan)" if no_cost else "CloudWatch (24h peak)") if has_metric else
                            f"counted from {COUNTED_QUOTAS[q['QuotaCode']][1]}",
             "Adjustable": q.get("Adjustable"), "_counted": COUNTED_QUOTAS.get(q.get("QuotaCode"), ("", ""))[1],
         })
-    return [r for r in rows if r["UsageSource"].startswith("counted") or (r["Usage"] or 0) > 0]
+    return [r for r in rows if r["UsageSource"].startswith(("counted", "Not checked")) or (r["Usage"] or 0) > 0]
 
 
 @collector("account_monitoring", "Account Monitoring", "ops", "cloudtrail",

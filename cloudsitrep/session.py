@@ -12,6 +12,8 @@ import boto3
 from botocore.config import Config
 from botocore.exceptions import BotoCoreError, ClientError, EndpointConnectionError
 
+from .cost_mode import NoCostRefused, refuse_priced
+
 # Global services (IAM, S3 list, Route 53 ...) are called in the partition's home region. Partitions
 # not listed here (including the isolated aws-iso* partitions) use the first region botocore knows.
 HOME_REGION = {"aws": "us-east-1", "aws-us-gov": "us-gov-west-1", "aws-cn": "cn-north-1",
@@ -252,7 +254,9 @@ class AwsContext:
     """Account-level context shared by every collector task."""
 
     def __init__(self, profile: str | None = None, region: str | None = None,
-                 fips: bool | None = None, max_attempts: int = 10, session: boto3.Session | None = None):
+                 fips: bool | None = None, max_attempts: int = 10, session: boto3.Session | None = None,
+                 no_cost: bool = False):
+        self.no_cost = no_cost    # refuse priced requests on every client (cost_mode.py)
         self.session = session or boto3.Session(profile_name=profile, region_name=region)
         self.profile = profile
         self._clients: dict[tuple[str, str, bool], Any] = {}
@@ -294,7 +298,7 @@ class AwsContext:
         session = boto3.Session(aws_access_key_id=creds["AccessKeyId"],
                                 aws_secret_access_key=creds["SecretAccessKey"],
                                 aws_session_token=creds["SessionToken"], region_name=self.home_region)
-        return AwsContext(session=session, fips=self.fips, max_attempts=self._max_attempts)
+        return AwsContext(session=session, fips=self.fips, max_attempts=self._max_attempts, no_cost=self.no_cost)
 
     # ---- identity / regions -------------------------------------------------
     def _sts_client(self, region: str, fips: bool):
@@ -337,6 +341,8 @@ class AwsContext:
                 self.endpoints.add(host)
         client.meta.events.register("before-send", hook)
         client.meta.events.register("before-call", _check_deadline)
+        if self.no_cost:
+            client.meta.events.register("before-parameter-build", refuse_priced)
 
     def _region_in_partition(self, region: str) -> bool:
         return region in self.session.get_available_regions("ec2", partition_name=self.partition)
@@ -437,6 +443,9 @@ class RegionContext:
         """Call an API for a detail; on failure record it and return `default`."""
         try:
             return func(*args, **kwargs)
+        except NoCostRefused as exc:    # skipped by choice: not an access problem, but not read either
+            self.note("NoCostSkipped", f"{what}: {exc}", severity="info", truncated=True)
+            return default
         except (ClientError, BotoCoreError) as exc:
             code = exc.response.get("Error", {}).get("Code", "ClientError") if isinstance(exc, ClientError) \
                 else type(exc).__name__

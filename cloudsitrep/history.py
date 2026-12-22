@@ -276,7 +276,7 @@ def changes(res: ScanResult, findings, status_rows: list[dict], summary: dict, c
     # a check that couldn't run at all (a damaged reference table) is no evidence that anything was fixed;
     # data missing for one account or Region is judged per finding by unread()
     sources = {c.check: c.sources for c in checks
-               if not c.not_checked or c.not_checked.startswith("source data incomplete")}
+               if not c.not_checked or c.not_checked.startswith(("source data incomplete", "not read: left out"))}
     before = {f["key"]: f for f in prev.get("findings", [])}
     out["new"] = [f for k, f in current.items() if k not in before]
     for k, f in before.items():

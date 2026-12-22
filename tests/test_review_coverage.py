@@ -215,6 +215,7 @@ def test_f12_backup_finding_is_resolved_only_when_its_inventory_was_read():
 @pytest.mark.parametrize("reason, fixed", [
     ("", True),
     ("source data incomplete in eu-west-1", True),       # another Region's gap: judged per finding
+    ("not read: left out of the no-cost scan of account(s) 210987654321", True),       # another account's choice
     ("OS support table unreadable", False)])
 def test_a_check_that_could_not_run_resolves_nothing(reason, fixed):
     class Check:

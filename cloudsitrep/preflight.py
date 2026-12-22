@@ -17,6 +17,7 @@ import boto3
 from botocore.config import Config
 from botocore.exceptions import BotoCoreError, ClientError
 
+from .cost_mode import SKIPPED_SERVICES, all_left_out_error, runnable
 from .registry import select
 from .session import FIPS_DUALSTACK, HOME_REGION, _Probe, _proxy_configured, vpc_endpoint_name
 
@@ -58,7 +59,8 @@ def scanned(collectors, partition: str, fips: bool) -> list:
             and not (c.key in COMMERCIAL_ONLY and (partition != "aws" or fips))]
 
 
-def needed(collectors, regions: list[str], home: str, offered, sts_region: str | None = None) -> list[tuple[str, str]]:
+def needed(collectors, regions: list[str], home: str, offered, sts_region: str | None = None,
+           no_cost: bool = False) -> list[tuple[str, str]]:
     """(service, region) pairs a scan of these collectors calls, STS first. Global services and
     global collectors are called in the partition's home region, as the scan does."""
     pairs: dict[tuple[str, str], None] = {("sts", sts_region or home): None}
@@ -67,6 +69,8 @@ def needed(collectors, regions: list[str], home: str, offered, sts_region: str |
         for action in col.actions:
             prefix = action.split(":")[0]
             services.update(PREFIX_SERVICES.get(prefix, [prefix]))
+        if no_cost:
+            services -= set(SKIPPED_SERVICES)
         where = [home] if col.is_global else regions
         for svc in sorted(services):
             for region in ([ONE_REGION[svc]] if svc in ONE_REGION else [home] if svc in GLOBAL else where):
@@ -78,12 +82,17 @@ def needed(collectors, regions: list[str], home: str, offered, sts_region: str |
 
 
 def run_preflight(profile: str | None, regions: list[str], services: list[str], fips: bool | None,
-                  workers: int = 16) -> int:
+                  workers: int = 16, no_cost: bool = False) -> int:
     try:
         collectors = select(services)
     except ValueError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
+    if no_cost:
+        collectors = runnable(collectors)
+        if not collectors:
+            print(f"error: {all_left_out_error()}", file=sys.stderr)
+            return 2
     session = boto3.Session(profile_name=profile)
     start = session.region_name or "us-east-1"
     partition = partition_of(start)
@@ -105,7 +114,7 @@ def run_preflight(profile: str | None, regions: list[str], services: list[str], 
         except Exception:  # noqa: BLE001 - unknown service in the SDK's endpoint data
             return set()
 
-    pairs = needed(scanned(collectors, partition, use_fips), chosen, home, offered, sts_region=start)
+    pairs = needed(scanned(collectors, partition, use_fips), chosen, home, offered, sts_region=start, no_cost=no_cost)
     hosts: dict[str, list[str]] = {}
     urls: dict[str, str] = {}       # the endpoint as the scan would call it, port included
     for svc, region in pairs:

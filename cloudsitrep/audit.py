@@ -79,7 +79,7 @@ def append_audit_record(log: Path, aws, result, outputs: list[Path], account_nam
                      "aws_execution_env": os.environ.get("AWS_EXECUTION_ENV", "")},
         "target": {"account": aws.account, "accounts": getattr(result, "accounts", []) or [aws.account],
                    "account_name": account_name, "partition": aws.partition, "regions": result.regions,
-                   "marking": getattr(result, "marking", "")},
+                   "marking": getattr(result, "marking", ""), "no_cost": bool(getattr(aws, "no_cost", False))},
         "collectors": [c.key for c in result.collectors],
         "crypto": {"fips_endpoints": aws.fips, "endpoints_contacted": sorted(endpoints),
                    "python": platform.python_version(), "openssl": ssl.OPENSSL_VERSION,

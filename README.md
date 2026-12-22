@@ -59,7 +59,7 @@ Next time: `cd cloudsitrep && git pull && pip install .` (menu **7** does the pu
 
 | Choice | What it does |
 |---|---|
-| 1. Full report | Every service group: patching, end of support, security, inventory and cost |
+| 1. Full report | Every service group: patching, end of support, security, inventory and cost. Asks NO COST or FULL (COST) first, with an estimate |
 | 2. Patching report | EC2, Systems Manager and Patch Manager only; the quickest scan |
 | 3. Repeat last scan | Your previous answers again; also resumes a scan a dropped session cut short |
 | 4. Custom scan | You choose service groups, resource types, regions, formats and folder |
@@ -119,6 +119,7 @@ cloudsitrep scan -s patching,ec2_instances    # patch report only (fast)
 cloudsitrep scan -s ssm,ec2_instances         # SSM coverage only: managed vs not managed
 cloudsitrep scan -r us-gov-west-1,us-gov-east-1 -n "PROD-GOV"
 cloudsitrep scan --boundary regions.txt --fips      # regions (and account) from a file, FIPS endpoints
+cloudsitrep scan --no-cost                    # leave out everything AWS charges for (see below)
 cloudsitrep scan --org                        # every account in the Organization (via CloudSitrepReadOnly)
 cloudsitrep scan --accounts 111122223333,444455556666 --role-name OpsReadOnly
 cloudsitrep export -s ec2_instances --where State=stopped   # just those rows, as a small xlsx
@@ -127,6 +128,8 @@ cloudsitrep list                              # show groups and collectors
 sitrep scan                                   # short alias for cloudsitrep
 cloudsitrep policy > cloudsitrep-readonly.json   # least-privilege IAM policy for the scan role
 ```
+
+**What a scan costs.** AWS charges a little for some of the requests a full scan makes: one account costs roughly $0.03 to $0.12 in commercial AWS (10 to 1,000 servers) and up to $0.12 in GovCloud. The menu shows the estimate and asks **NO COST** or **FULL (COST)** before it scans; on the command line add `--no-cost`. The no-cost scan leaves out cost and forecast, disk space, zombie servers, CloudWatch alarms and CloudWatch-based quota usage, Secrets Manager, KMS, SQS and SNS, and the report lists them as not checked, never as OK. It keeps the S3 bucket checks, which cost a fraction of a cent (about $0.0003 for 100 buckets). Services that bill by event (a second CloudTrail trail, GuardDuty) count a scan's calls like any other API calls.
 
 `python -m cloudsitrep ...` works without installing.
 
@@ -137,6 +140,7 @@ Each scan ends with a banner showing the **full path** of the download and, in C
 | `-p/--profile` | AWS profile (defaults to `AWS_PROFILE` / the default credential chain, so SSO, env vars and instance roles all work) |
 | `-r/--regions` | Comma-separated regions, `all` (default: every enabled region) or `us` (enabled US regions). Mixable, e.g. `us,eu-west-1` |
 | `--boundary FILE` | A file listing the regions to scan (and optionally account IDs, one per line). The scan is limited to them and refuses unlisted accounts; S3 buckets in other regions are skipped and counted in Scan Errors. Also `CLOUDSITREP_BOUNDARY` |
+| `--no-cost` | Send no request AWS charges for, except the S3 bucket checks (about $0.0003 for 100 buckets). The report lists what was left out. Also on `export --scan` and `preflight` |
 | `-s/--services` | Groups (`core`, `ssm`, `patching`, `ops`, `iam`, `stack`, `cost`) and/or collector keys |
 | `-f/--format` | `xlsx`, `html`, `csv`, `json` (comma-separated). Default `xlsx,html` |
 | `--jira-issues FILE` | Your Jira export of CloudSitrep issues, so existing issues get updated instead of created again (default: `jira-issues.csv` in the output folder, if present) |

@@ -55,9 +55,11 @@ def max_age_hours() -> float:
 
 
 class Checkpoint:
-    def __init__(self, root: Path, account: str, partition: str, fips, collectors, regions, scope=None):
+    def __init__(self, root: Path, account: str, partition: str, fips, collectors, regions, scope=None,
+                 no_cost=False):
         sel = json.dumps({"p": partition, "f": bool(fips), "c": sorted(c.key for c in collectors),
-                          "r": sorted(regions), **({"s": sorted(scope)} if scope else {})}, sort_keys=True)
+                          "r": sorted(regions), **({"s": sorted(scope)} if scope else {}),
+                          **({"nc": True} if no_cost else {})}, sort_keys=True)    # never share with a full scan
         self.account = account
         self._global = {c.key for c in collectors if getattr(c, "is_global", False)}
         self._lock = threading.Lock()

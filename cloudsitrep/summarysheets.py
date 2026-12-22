@@ -5,6 +5,7 @@ import re
 from datetime import timezone
 from pathlib import Path
 
+from .cost_mode import note_lines
 from .runner import ScanResult
 from .sections import NOT_RESOURCES, empty_collectors, section_of
 from .xlsxutil import (DATA_HEADER_ROW, _cell, _neutralise_formulas, _rewrite_app_props, banner, caller_name,
@@ -415,6 +416,8 @@ def write_summary_sheet(ws, res: ScanResult, account_name: str, ops, kit):
     # 1. What was scanned
     heading("What was scanned", "which accounts, regions and settings this report covers, so you know what is and "
                                 "is not in it.")
+    for line in note_lines(res):
+        kv("Scan type", line)
     accounts = list(res.accounts or [res.account])
     if len(accounts) == 1:
         kv("Account", res.account + (f" ({account_name})" if account_name else ""))

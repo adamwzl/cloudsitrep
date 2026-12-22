@@ -6,6 +6,10 @@ Builds delivered between 0.1.0 and 0.2.0 still reported version 0.1.0; they are 
 
 ## [Unreleased]
 
+### Added
+
+- **NO COST or FULL (COST) scan.** The menu now says what AWS charges for, what the no-cost scan leaves out and roughly what a full scan costs, then asks. On the command line use `--no-cost`. A no-cost scan can't send a request to a service AWS charges for: every AWS client refuses it first. S3 bucket checks stay in both (about $0.0003 for 100 buckets). What was left out is listed as not checked, never as OK, and never counts as fixed.
+
 ### Security
 
 - **Release pipeline:** the vulnerability report made by the separate audit job can no longer replace the files being signed. It is fetched after signing, into its own folder, and only that one file is used. The published 0.35.0 zip was compared with its source tag and the pinned PyPI packages and matches.
