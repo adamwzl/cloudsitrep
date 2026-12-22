@@ -112,8 +112,8 @@ _EB = {
     "undo": "Deploy the previous platform version.",
 }
 _RDS = {
-    "impact": "Changing backup retention from 0 to a nonzero value causes a brief I/O suspension (seconds to a few "
-              "minutes). The change waits for the next maintenance window.",
+    "impact": "Changing backup retention from 0 to a nonzero value causes an outage. Without --apply-immediately it "
+              "happens in the next maintenance window.",
     "before": "Check the maintenance window and PendingModifiedValues. Adding --apply-immediately makes it happen now "
               "and also applies every other pending change.",
     "undo": "Setting retention back to 0 causes another outage and deletes the automated backups.",
