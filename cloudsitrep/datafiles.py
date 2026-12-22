@@ -97,6 +97,9 @@ def write_json(res: ScanResult, path: Path, ops=None) -> Path:
                       for k, rows in res.rows.items()},
         "os_summary": os_summary(res),
     }
+    from .cost_mode import by_account, note_lines
+    if by_account(res):
+        doc["no_cost"] = {"accounts": by_account(res), "note": note_lines(res)}
     if "patch_compliance" in res.rows:
         from .patching import dashboard, missing_patch_rows, status_rows
         d = dashboard(res)

@@ -313,7 +313,9 @@ def _check_coverage(cov, own: set, denied: set, bad) -> None:
         bad("coverage record (missing, or for other accounts)", "")
     for entry in cov.values():
         if not (isinstance(entry, dict) and _aware(entry.get("started")) and isinstance(entry.get("fips"), bool)
-                and isinstance(entry.get("read"), dict)):
+                and isinstance(entry.get("read"), dict)
+                and isinstance(entry.get("no_cost", []), list)
+                and all(isinstance(k, str) for k in entry.get("no_cost", []))):
             bad("coverage entry", entry)
         for regions in entry["read"].values():
             if not (isinstance(regions, dict)

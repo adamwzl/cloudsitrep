@@ -20,6 +20,7 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 from .output import _cell, _columns, _csv_safe, owner_only, safe_filename
+from .cost_mode import by_account, keys_left_out
 from .coverage import SUSPECT
 from .registry import COLLECTORS, GROUPS, load_all
 from .util import file_part, inside
@@ -243,6 +244,7 @@ def save_snapshot(res, output: Path, views: dict[str, list[dict]], account_name:
            "arn": res.arn, "regions": res.regions, "started": res.started, "finished": res.finished,
            "marking": res.marking, "designation": res.designation, "status": scan_status(res),
            "account_name": account_name, "errors": res.errors, "unread": _unread(res),
+           **({"no_cost": by_account(res)} if by_account(res) else {}),
            "views": {k: {"title": view_title(k), "rows": v} for k, v in views.items()}}
     old = os.umask(0o077)
     try:
@@ -268,7 +270,7 @@ def save_snapshot(res, output: Path, views: dict[str, list[dict]], account_name:
 def _unread(res) -> list[str]:
     """Collectors that were not read in full for some account or Region."""
     from .coverage import gaps
-    return sorted({key for _, key, _ in gaps(res, [c.key for c in res.collectors])})
+    return sorted({key for _, key, _ in gaps(res, [c.key for c in res.collectors])} | set(keys_left_out(res)))
 
 
 def list_snapshots(output: Path) -> list[Path]:
@@ -329,7 +331,8 @@ class Snapshot:
         who = accts[0] + (f" +{len(accts) - 1} more" if len(accts) > 1 else "")
         name = f" ({self.meta['account_name']})" if self.meta.get("account_name") else ""
         when = self.started.astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
-        return f"{when}, account {who}{name}, {len(self.views)} sheets"
+        kind = ", no-cost scan" if self.meta.get("no_cost") else ""
+        return f"{when}, account {who}{name}, {len(self.views)} sheets{kind}"
 
 
 def load_snapshot(path: Path) -> Snapshot:
@@ -345,6 +348,10 @@ def load_snapshot(path: Path) -> Snapshot:
         if not isinstance(doc, dict) or not isinstance(doc.get("views") or {}, dict):
             raise ExportError(f"{path} is not saved scan data")
         scandata.strip_control(doc)
+        saved = doc.get("no_cost", {})
+        if not (isinstance(saved, dict) and all(isinstance(v, list) and all(isinstance(k, str) for k in v)
+                                                for v in saved.values())):
+            raise ExportError(f"{path} is not valid saved scan data: bad no-cost record")
     except (OSError, EOFError, ValueError, TypeError, RecursionError, MemoryError, scandata.ScanDataError) as exc:
         raise ExportError(f"could not read saved scan data {path}: {exc}") from None
     accts = doc.get("accounts") or []
@@ -366,6 +373,8 @@ def from_result(res, views: dict[str, list[dict]], account_name: str = "") -> Sn
             "arn": res.arn, "regions": res.regions, "started": res.started, "marking": res.marking,
             "designation": res.designation, "status": scan_status(res), "account_name": account_name,
             "errors": res.errors, "unread": _unread(res)}
+    if by_account(res):
+        meta["no_cost"] = by_account(res)
     return Snapshot(None, meta, views)
 
 
@@ -668,6 +677,8 @@ def _result_for(snap: Snapshot):
     res.accounts = list(m.get("accounts") or [])
     res.marking, res.designation = m.get("marking", ""), m.get("designation", "")
     res.errors = list(m.get("errors") or [])
+    if m.get("no_cost"):
+        res.extras["no_cost"] = m["no_cost"]
     if m.get("status") in ("Complete", "Partial", "Failed"):
         res.extras["saved_status"] = m["status"]       # the rows are not here to work it out again
     return res
@@ -683,7 +694,8 @@ class Part:
     unread: bool = False     # a source of this sheet could not be read: empty is not "none"
 
 
-UNREAD_NOTE = "Some of this sheet's data could not be read in the scan, so it may be incomplete (see Scan Errors)."
+UNREAD_NOTE = ("Some of this sheet's data could not be read in the scan, or was left out of a no-cost scan, so it "
+               "may be incomplete (see Scan Errors).")
 
 
 def _sheet_unread(snap: Snapshot, view: str) -> bool:

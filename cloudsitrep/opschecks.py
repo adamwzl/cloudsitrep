@@ -10,6 +10,7 @@ import re
 from dataclasses import dataclass
 from datetime import date, datetime
 
+from . import cost_mode
 from .runner import ScanResult
 from .util import days_since
 
@@ -102,7 +103,10 @@ def run_ops_checks(res: ScanResult) -> tuple[list[OpsFinding], list[CheckResult]
         cr = summary.setdefault(name, CheckResult(name, category, sources=tuple(sources)))
         missing = sources if not any(_ran(res, s) for s in sources) else ()
         failed = sorted({r for s in sources for r in _failed_regions(res, s)})
-        if missing:
+        skipped = cost_mode.not_checked(res, sources)
+        if skipped:
+            cr.not_checked = skipped
+        elif missing:
             cr.not_checked = f"not scanned ({', '.join(missing)})"
         elif failed:
             cr.not_checked = f"source data incomplete in {', '.join(failed)}"

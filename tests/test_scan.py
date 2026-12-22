@@ -391,7 +391,7 @@ def test_region_shortcut_govcloud(monkeypatch):
 def test_menu_us_regions(tmp_path, monkeypatch, capsys, menu_env):
     # 4 = custom; groups=1 (core), no per-type pick, regions choice 1 (US), format 1 (xlsx), folder, name,
     # FIPS=n, classification (commercial: 1 = FOR INTERNAL USE ONLY), start? (Enter = yes)
-    answers = iter(["4", "1", "n", "1", "1", str(tmp_path), "TestSystem", "n", "1", ""])
+    answers = iter(["4", "1", "n", "1", "1", str(tmp_path), "TestSystem", "n", "1", "", ""])
     monkeypatch.setattr("builtins.input", lambda *_: next(answers))
     import cloudsitrep.cli as cli
     seen = {}
@@ -1450,7 +1450,7 @@ def test_patch_compliance_matches_aws_states():
 @mock_aws
 def test_menu_cui_opt_in(tmp_path, monkeypatch, menu_env):
     """Choosing CUI in the menu's classification question marks the report CUI."""
-    answers = iter(["4", "1", "n", "1", "1", str(tmp_path), "TestSystem", "n", "2", "Acme Corp", ""])
+    answers = iter(["4", "1", "n", "1", "1", str(tmp_path), "TestSystem", "n", "2", "Acme Corp", "", ""])
     monkeypatch.setattr("builtins.input", lambda *_: next(answers))
     import cloudsitrep.cli as cli
     real = cli.run_scan
@@ -2809,7 +2809,7 @@ def test_menu_presets_remember_answers_and_repeat(tmp_path, monkeypatch, capsys,
     import cloudsitrep.cli as cli
     calls = []
     monkeypatch.setattr(cli, "do_scan", lambda *a, **k: calls.append((a, k)) or 0)
-    answers = iter(["2", "1", "Prod", "n", "2", "Acme Corp", ""])
+    answers = iter(["2", "1", "Prod", "n", "2", "Acme Corp", "", ""])
     monkeypatch.setattr("builtins.input", lambda *_: next(answers))
     assert main(["menu"]) == 0
     (profile, regions, services, formats, out), kw = calls[0]
@@ -2837,7 +2837,7 @@ def test_menu_validates_and_cancels_cleanly(tmp_path, monkeypatch, capsys, menu_
     monkeypatch.setattr(cli, "do_scan", lambda *a, **k: 0)
     # custom; groups "9,x" (invalid) then "1-2"; no types; regions 3 with a bad name, then a good one;
     # formats default; folder default; name blank; FIPS n; classification 2 (CUI), org blank; "n" at Start -> nothing runs
-    answers = iter(["4", "9,x", "1-2", "n", "3", "us-east-1,us-moon-1", "us-east-1", "", "", "", "n", "2", "", "n"])
+    answers = iter(["4", "9,x", "1-2", "n", "3", "us-east-1,us-moon-1", "us-east-1", "", "", "", "n", "2", "", "", "n"])
     monkeypatch.setattr("builtins.input", lambda *_: next(answers))
     assert main(["menu"]) == 1
     out = capsys.readouterr().out
@@ -3336,7 +3336,7 @@ def test_menu_back_steps_and_returns_to_main_menu(monkeypatch, capsys, menu_env)
     assert "b at any question goes back one step" in capsys.readouterr().out
     # back from regions, change the groups, and carry on to a scan; 'back' also works, and b at the
     # main menu itself is harmless
-    answers = iter(["b", "4", "1", "n", "back", "b", "1,2", "n", "1", "", "", "", "n", "", ""])
+    answers = iter(["b", "4", "1", "n", "back", "b", "1,2", "n", "1", "", "", "", "n", "", "", ""])
     assert main(["menu"]) == 0
     assert calls[0][0][2] == ["core", "ssm"] and calls[0][0][1] == ["us"]
 
@@ -3426,7 +3426,7 @@ def test_menu_export_filter_screen_hides_unique_columns_and_dateless_examples(mo
 def test_menu_scan_summary_names_the_groups(monkeypatch, capsys, menu_env):
     import cloudsitrep.cli as cli
     monkeypatch.setattr(cli, "do_scan", lambda *a, **k: 0)
-    answers = iter(["4", "1,3", "n", "1", "1", "", "", "n", "1", "n"])
+    answers = iter(["4", "1,3", "n", "1", "1", "", "", "n", "1", "", "n"])
     monkeypatch.setattr("builtins.input", lambda *_: next(answers))
     assert main(["menu"]) == 1
     out = capsys.readouterr().out
@@ -3544,7 +3544,7 @@ def _classification_run(monkeypatch, menu_env, partition, answers, saved=None):
 
 
 def test_menu_classification_commercial_offers_internal_and_cui(monkeypatch, capsys, menu_env):
-    prompts, calls = _classification_run(monkeypatch, menu_env, "aws", ["1", "1", "", "n", "1", ""])
+    prompts, calls = _classification_run(monkeypatch, menu_env, "aws", ["1", "1", "", "n", "1", "", ""])
     assert main(["menu"]) == 0
     out = capsys.readouterr().out
     assert "(commercial account)" in out and "1. FOR INTERNAL USE ONLY" in out and "2. CUI" in out
@@ -3556,7 +3556,7 @@ def test_menu_classification_commercial_offers_internal_and_cui(monkeypatch, cap
 
 def test_menu_classification_govcloud_is_cui_without_a_choice(monkeypatch, capsys, menu_env):
     prompts, calls = _classification_run(monkeypatch, menu_env, "aws-us-gov",
-                                         ["1", "1", "Prod", "n", "Acme Corp", ""])
+                                         ["1", "1", "Prod", "n", "Acme Corp", "", ""])
     assert main(["menu"]) == 0
     out = capsys.readouterr().out
     assert "Classification of this report: CUI" in out and "IL5" in out
@@ -3582,7 +3582,7 @@ def test_govcloud_refuses_classification_levels(monkeypatch):
 
 
 def test_menu_classification_unknown_partition_offers_both(monkeypatch, capsys, menu_env):
-    prompts, calls = _classification_run(monkeypatch, menu_env, None, ["1", "1", "", "n", "2", "", ""])
+    prompts, calls = _classification_run(monkeypatch, menu_env, None, ["1", "1", "", "n", "2", "", "", ""])
     assert main(["menu"]) == 0
     out = capsys.readouterr().out
     assert "every choice is offered" in out
@@ -3592,13 +3592,13 @@ def test_menu_classification_unknown_partition_offers_both(monkeypatch, capsys, 
 
 def test_menu_classification_default_is_saved_choice_and_old_cui_migrates(monkeypatch, capsys, menu_env):
     # an old settings file with cui=true defaults to CUI (Enter at the question), organization asked for the line
-    prompts, calls = _classification_run(monkeypatch, menu_env, "aws", ["1", "1", "", "n", "", "Acme", ""],
+    prompts, calls = _classification_run(monkeypatch, menu_env, "aws", ["1", "1", "", "n", "", "Acme", "", ""],
                                          saved={"cui": True, "organization": "Acme"})
     assert main(["menu"]) == 0
     assert calls[0][1]["marking"] == "CUI" and calls[0][1]["organization"] == "Acme"
     assert any(p.startswith("Choose 1-2 [2]") for p in prompts)
     # a saved choice that GovCloud doesn't allow becomes CUI, with nothing to choose
-    prompts, calls = _classification_run(monkeypatch, menu_env, "aws-us-gov", ["1", "1", "", "n", "", ""],
+    prompts, calls = _classification_run(monkeypatch, menu_env, "aws-us-gov", ["1", "1", "", "n", "", "", ""],
                                          saved={"classification": "internal"})
     assert main(["menu"]) == 0
     assert calls[0][1]["marking"] == "CUI" and not any(p.startswith("Choose 1-2") for p in prompts)
@@ -3608,7 +3608,7 @@ def test_menu_classification_back_and_repeat(monkeypatch, capsys, menu_env):
     # b at the classification question -> FIPS, b again -> the friendly name; then CUI, back from the organization
     # question -> the classification again (internal), no organization asked
     prompts, calls = _classification_run(monkeypatch, menu_env, "aws",
-                                         ["1", "1", "Prod", "n", "b", "b", "Prod2", "n", "2", "b", "1", ""])
+                                         ["1", "1", "Prod", "n", "b", "b", "Prod2", "n", "2", "b", "1", "", ""])
     assert main(["menu"]) == 0
     assert sum(p.startswith("Friendly") for p in prompts) == 2
     assert sum(p.startswith("Choose 1-2") for p in prompts) == 3

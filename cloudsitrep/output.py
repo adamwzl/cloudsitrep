@@ -58,6 +58,9 @@ def _nothing_note(res: ScanResult, key: str) -> str:
     codes = sorted({e.get("Code", "") for e in res.errors if e.get("Collector") == key and e.get("Severity") != "info"})
     if codes:
         return f"(not read: {', '.join(codes)} - see the Scan Errors workbook)"
+    from .cost_mode import keys_left_out
+    if keys_left_out(res, key):
+        return f"(not read for account(s) {', '.join(keys_left_out(res, key))}: left out of the no-cost scan)"
     if key == "zombie_instances":
         from datetime import timezone
         from .collectors.zombie import RED_DAYS, ZOMBIE_DAYS, ZOMBIE_LOW_DAYS, aged_running

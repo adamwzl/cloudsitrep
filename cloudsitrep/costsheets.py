@@ -1,6 +1,7 @@
 """Cost sheets: Cost Dashboard, Savings Recommendations and Delete Candidates."""
 from __future__ import annotations
 
+from .cost_mode import keys_left_out
 from .runner import ScanResult
 from .xlsxutil import DATA_HEADER_ROW, _cell, _num, banner, internal_link
 
@@ -64,7 +65,9 @@ def write_cost_dashboard(sh, res: ScanResult, Font, head_font, head_fill, link_f
             for i in (1, 2):
                 sh.cell(row=sh.max_row, column=i).font = Font(bold=True, color="375623")
     if c["last_month"] is None:
-        sh.append(("", "", "No billing data in this run: needs ce:GetCostAndUsage in the commercial (billing) account."))
+        sh.append(("", "", "No billing data in this run: Cost Explorer was left out of the no-cost scan."
+                   if keys_left_out(res, "cost_by_service") else
+                   "No billing data in this run: needs ce:GetCostAndUsage in the commercial (billing) account."))
     sh.append(())
     groups = defaultdict(lambda: [0, 0.0])
     for r in savings_rows(res):

@@ -12,6 +12,7 @@ from datetime import datetime, timezone
 
 from botocore.exceptions import BotoCoreError, ClientError, NoCredentialsError
 
+from . import cost_mode
 from .coverage import SUSPECT, read_anything
 from .registry import Collector
 from .session import AwsContext, RegionContext
@@ -158,12 +159,17 @@ def _run_log(msg: str) -> None:
 def run_scan(aws: AwsContext, collectors: list[Collector], regions: list[str],
              workers: int = 8, quiet: bool = False, timeout_minutes: float = 60,
              checkpoint=None) -> ScanResult:
+    skipped = None
+    if getattr(aws, "no_cost", False):    # not run, so missing from the coverage record: not read
+        skipped = cost_mode.left_out(collectors)
+        collectors = cost_mode.runnable(collectors)
     result = ScanResult(aws.account, aws.partition, aws.arn, regions,
                         started=datetime.now(timezone.utc), collectors=collectors,
                         fips=bool(getattr(aws, "fips", False)))
     tasks: list[tuple[Collector, str]] = []
     read: dict[str, dict] = {}
-    result.coverage = {aws.account: {"started": result.started, "fips": result.fips, "read": read}}
+    result.coverage = {aws.account: {"started": result.started, "fips": result.fips, "read": read,
+                                     **({} if skipped is None else {"no_cost": skipped})}}
     scope = getattr(aws, "scope", None)      # the boundary file's Regions, when one is in force
     for col in collectors:
         result.rows[col.key] = []
@@ -221,7 +227,7 @@ def run_scan(aws: AwsContext, collectors: list[Collector], regions: list[str],
         if not c.is_global:
             per_region[r] = per_region.get(r, 0) + 1
     result.extras["_tasks_per_region"] = per_region
-    log(f"Scanning account {aws.account} ({aws.partition}{', FIPS' if aws.fips else ''}) "
+    log(f"Scanning account {aws.account} ({aws.partition}{', FIPS' if aws.fips else ''}{'' if skipped is None else ', NO COST'}) "
         f"- {len(collectors)} collectors x {len(regions)} regions = {len(tasks)} tasks")
     t0 = time.monotonic()
     done = 0
@@ -281,6 +287,8 @@ def run_scan(aws: AwsContext, collectors: list[Collector], regions: list[str],
             except (ClientError, BotoCoreError) as exc:
                 code = error_code(exc)
                 severity = "info" if code in NOT_AVAILABLE else "error"
+                if isinstance(exc, cost_mode.NoCostRefused):
+                    code, severity = "NoCostSkipped", "info"
                 if code in NOT_AVAILABLE - SUSPECT:
                     read[col.key][where] = "na"
                 result.errors.append({"Account": aws.account, "Collector": col.key, "Region": where, "Severity": severity,

@@ -229,6 +229,7 @@ def empty_collectors(res) -> list:
     if keep_empty_sheets():
         return []
     problem = {e.get("Collector") for e in res.errors if e.get("Severity") != "info"}
+    from .cost_mode import keys_left_out      # part of the accounts not read: not "nothing found"
     return [c for c in res.collectors
             if section_of(c.key) not in ALWAYS_SECTIONS and c.key not in ALWAYS_KEYS and not res.rows.get(c.key)
-            and c.key not in problem]
+            and c.key not in problem and not keys_left_out(res, c.key)]

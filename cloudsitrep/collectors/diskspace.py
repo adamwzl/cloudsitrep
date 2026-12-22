@@ -298,9 +298,13 @@ def join_ec2(res) -> None:
     by_inst: dict = {}
     for d in res.rows["disk_space"]:
         by_inst.setdefault((str(d.get("Account", "")), d.get("InstanceId")), []).append(d)
+    from ..cost_mode import keys_left_out
+    no_cost = set(keys_left_out(res, "disk_space"))     # combined with a no-cost scan of another account
     for r in ec2:
         cols = _ec2_disk_cols(by_inst.get((str(r.get("Account", "")), r.get("InstanceId")), []),
                               r.get("State") == "running")
+        if str(r.get("Account", res.account)) in no_cost and r.get("State") == "running":
+            cols["DiskStatus"] = "Not checked"
         items = [(k, v) for k, v in r.items() if k not in EC2_COLUMNS]
         at = next((n for n, (k, _) in enumerate(items) if k == "AvailabilityZone"), len(items))
         r.clear()
