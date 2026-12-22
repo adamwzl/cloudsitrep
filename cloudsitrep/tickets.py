@@ -1,6 +1,6 @@
 """Finding IDs, due dates, fix commands and the ticket export.
 
-* Finding ID: a short hash of account + check + resource + region, so the same problem keeps the
+* Finding ID: a short hash of account + check + resource + region + resource type, so the same problem keeps the
   same ID from run to run (and a ticket can be updated instead of duplicated).
 * First seen: from the sitrep history (today on the first run or with --no-history).
 * Due date: for a missing patch that fixes a CISA known-exploited CVE, CISA's own dueDate from the
@@ -46,15 +46,10 @@ def due_days() -> dict[str, int]:
     return out
 
 
-def finding_id(account: str, check: str, resource: str, region: str) -> str:
-    raw = f"{account}|{check}|{resource}|{region}".encode()
-    return "CS-" + hashlib.sha256(raw).hexdigest()[:10].upper()
-
-
-def _kev_due(detail: str) -> str:
-    from .kev import cves, due_date
-    dates = sorted(d for d in (due_date(c) for c in cves(detail)) if d)
-    return dates[0] if dates else ""
+def finding_id(account: str, check: str, resource: str, region: str, resource_type: str = "") -> str:
+    # no type: a finding resolved from a history saved before the type was recorded
+    raw = f"{account}|{check}|{resource}|{region}" + (f"|{resource_type}" if resource_type else "")
+    return "CS-" + hashlib.sha256(raw.encode()).hexdigest()[:10].upper()
 
 
 # ---- fix commands -------------------------------------------------------------------------------
@@ -324,11 +319,10 @@ def enrich_findings(res: ScanResult, findings) -> None:
     for f in findings:
         if getattr(f, "finding_id", ""):
             continue
-        f.finding_id = finding_id(f.account, f.check, str(f.resource), f.region)
+        f.finding_id = finding_id(f.account, f.check, str(f.resource), f.region, f.resource_type)
         f.first_seen = first_seen_of(res, f) if res.extras.get("history") else today.isoformat()
-        kev_due = _kev_due(f.detail) if "known-exploited" in f.check.lower() else ""
-        if kev_due:
-            f.due = kev_due
+        if f.kev_due:
+            f.due = f.kev_due
             f.due_basis = "CISA KEV due date"
         else:
             start = date.fromisoformat(str(f.first_seen)[:10])
@@ -543,8 +537,9 @@ def write_ticket_csvs(res: ScanResult, findings, folder: Path, base: str, name: 
     resolved = []
     for r in chg.get("resolved", []):
         f = OpsFinding(r.get("account", ""), r.get("category", ""), r.get("severity", ""), r.get("check", ""),
-                       "", r.get("resource", ""), r.get("name", ""), r.get("region", ""), r.get("detail", ""), "")
-        f.finding_id = finding_id(f.account, f.check, str(f.resource), f.region)
+                       r.get("resource_type") or "", r.get("resource", ""), r.get("name", ""), r.get("region", ""),
+                       r.get("detail", ""), "")
+        f.finding_id = finding_id(f.account, f.check, str(f.resource), f.region, f.resource_type)
         resolved.append(f)
     grp = group_info(res, findings, name)
     jira = write_jira(res, findings, resolved, folder, base, grp)

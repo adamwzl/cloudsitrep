@@ -1777,7 +1777,7 @@ def test_finding_ids_due_dates_fix_commands_and_tickets(tmp_path):
     hdr = [c.value for c in ops_ws[hr]]
     rows = [dict(zip(hdr, [c.value for c in r])) for r in ops_ws.iter_rows(min_row=hr + 1) if r[0].value]
     kev_row = next(r for r in rows if r["Check"] == "Missing patch fixes a known-exploited CVE (CISA KEV)")
-    assert kev_row["Finding ID"] == finding_id("123456789012", kev_row["Check"], "i-1", REGION)
+    assert kev_row["Finding ID"] == finding_id("123456789012", kev_row["Check"], "i-1", REGION, "EC2 Instance")
     assert kev_row["Due"].startswith(cisa_due)                               # CISA's own due date
     assert "AWS-RunPatchBaseline" in kev_row["Fix command"] and "Values=i-1" in kev_row["Fix command"]
     assert "Operation=Install" in kev_row["Fix command"]

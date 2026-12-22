@@ -56,9 +56,10 @@ def test_due_basis_severity_days_and_env_override(monkeypatch):
 
 def test_kev_due_date_wins(monkeypatch):
     from cloudsitrep import tickets
-    monkeypatch.setattr(tickets, "_kev_due", lambda detail: "2026-12-01")
     res = _res()
-    (r,) = poam_rows(res, _enriched(res, [_f(KEV_CHECK, "High", "i-1", "EC2 Instance", "CVE-2024-1", cat="Patching")]))
+    f = _f(KEV_CHECK, "High", "i-1", "EC2 Instance", "CVE-2024-1", cat="Patching")
+    f.kev_due = "2026-12-01"
+    (r,) = poam_rows(res, _enriched(res, [f]))
     assert r["Due Basis"] == "CISA KEV due date" and r["Status"] == "Overdue"
     assert r["Detected By"] == "Systems Manager Patch Manager"
 

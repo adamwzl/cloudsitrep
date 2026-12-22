@@ -13,7 +13,7 @@ from datetime import timezone
 from . import version_label
 from .costsheets import money
 from .runner import ScanResult
-from .statusrules import STATUS_STYLE, VERDICT_COLOUR, figure_status, overall_status
+from .statusrules import STATUS_STYLE, VERDICT_COLOUR, figure_status, figure_text, overall_status
 from .xlsxutil import DATA_HEADER_ROW, banner, internal_link
 
 # summary key -> the label the Briefing (and the link table in navigation.py) uses
@@ -73,12 +73,15 @@ def _unread_regions(res: ScanResult, key: str) -> list[str]:
 
 def compliance_na_clause(res: ScanResult, now: dict) -> tuple[str, bool]:
     """Why patch compliance can't be stated: (clause, True if it is because data couldn't be read), or ('', False)."""
-    if now.get("compliance_pct") is not None or not now.get("in_scope"):
+    unread = now.get("cov_compliance_pct") == 0
+    if now.get("compliance_pct") is not None or not (now.get("in_scope") or unread):
         return "", False
-    regions = _unread_regions(res, "patch_compliance")
+    regions = _unread_regions(res, "patch_compliance") or _unread_regions(res, "ec2_instances")
     if regions:
         where = ", ".join(regions) if len(regions) <= 3 else f"{len(regions)} regions"
         return f"patch data couldn't be read in {where}", True
+    if unread:
+        return "the patch or instance data wasn't read", False
     return "no instance has a patch scan result yet (not managed by Systems Manager, or never scanned)", False
 
 
@@ -145,6 +148,12 @@ def _meaning(key: str, now: dict, res: ScanResult) -> str:
         "disks_warning": f"On {now.get('disk_instances_warning', 0)} instance(s). Plan to free space or grow the volume.",
     }
     text = fixed.get(key, "")
+    how = now.get(f"cov_{key}")
+    if how == 0:
+        clause = compliance_na_clause(res, now)[0] if key == "compliance_pct" else ""
+        return text.split(" On ")[0] + f" Not checked: {clause or 'its data was not read'}."
+    if how and now.get(key) is not None:
+        text += " Not all of its data was read, so this is not the whole picture."
     if key == "compliance_pct":
         clause, _ = compliance_na_clause(res, now)
         if now.get(key) is None:
@@ -162,34 +171,39 @@ def verdict_sentences(res: ScanResult, now: dict, findings) -> list[str]:
     from .patching import PATCH_SLA_DAYS
     cand: list[tuple[int, str, bool]] = []          # (priority, sentence, must keep)
     clause, unread = compliance_na_clause(res, now)
+
+    def n(key):
+        return figure_text(now, key, now[key])
     if now.get("compliance_pct") is not None:
-        cand.append((1, f"Patch compliance is {now['compliance_pct']}% of the instances Patch Manager has scanned.", False))
+        partial = " (not all patch data was read)" if "cov_compliance_pct" in now else ""
+        cand.append((1, f"Patch compliance is {now['compliance_pct']}% of the instances Patch Manager has scanned"
+                        f"{partial}.", False))
     elif clause:
         cand.append((1, f"Patch compliance can't be stated: {clause}" + (" (see Scan Errors)." if unread else "."), True))
     bits = []
     if now.get("kev_instances"):
-        bits.append(f"{now['kev_instances']} instance(s) miss a patch for an actively exploited CVE")
+        bits.append(f"{n('kev_instances')} instance(s) miss a patch for an actively exploited CVE")
     if now.get("overdue_instances"):
-        bits.append(f"{now['overdue_instances']} have a patch missing for over {PATCH_SLA_DAYS} days")
+        bits.append(f"{n('overdue_instances')} have a patch missing for over {PATCH_SLA_DAYS} days")
     if bits:
         cand.append((2, " and ".join(bits) + ".", True))
     bits = []
     if now.get("not_managed"):
-        bits.append(f"{now['not_managed']} running instance(s) aren't managed by Systems Manager, so Patch Manager "
+        bits.append(f"{n('not_managed')} running instance(s) aren't managed by Systems Manager, so Patch Manager "
                     "can't see them")
     if now.get("unscheduled_gap"):
-        bits.append(f"{now['unscheduled_gap']} have missing patches that no schedule installs")
+        bits.append(f"{n('unscheduled_gap')} have missing patches that no schedule installs")
     if bits:
         cand.append((3, "; ".join(bits) + ".", False))
     if now.get("eos_past"):
-        text = f"{now['eos_past']} resource(s) are past end of support"
+        text = f"{n('eos_past')} resource(s) are past end of support"
         if now.get("eos_soon"):
-            text += f" and {now['eos_soon']} more reach it within {SOON_DAYS} days"
+            text += f" and {n('eos_soon')} more reach it within {SOON_DAYS} days"
         cand.append((4, text + ".", False))
     elif now.get("eos_soon"):
-        cand.append((4, f"{now['eos_soon']} resource(s) reach end of support within {SOON_DAYS} days.", False))
+        cand.append((4, f"{n('eos_soon')} resource(s) reach end of support within {SOON_DAYS} days.", False))
     if now.get("disks_critical"):
-        cand.append((4, f"{now['disks_critical']} EC2 disk(s) on {now.get('disk_instances_critical', 0)} instance(s) "
+        cand.append((4, f"{n('disks_critical')} EC2 disk(s) on {now.get('disk_instances_critical', 0)} instance(s) "
                         "are 90% or more full: free space or grow the volume before they fill.", True))
     high = now.get("high", 0)
     if high:
@@ -198,19 +212,21 @@ def verdict_sentences(res: ScanResult, now: dict, findings) -> list[str]:
             if f.severity == "High":
                 counts[f.check] = counts.get(f.check, 0) + 1
         top = [c for c, _ in sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))[:2]]
-        cand.append((5, f"{high} High finding(s), mainly: {'; '.join(top)}.", True))
+        cand.append((5, f"{n('high')} High finding(s), mainly: {'; '.join(top)}.", True))
     else:
-        cand.append((5, "No High findings.", False))
+        cand.append((5, "No High findings in what was checked." if "cov_high" in now else "No High findings.", False))
     if now.get("status") != "Complete":
         cand.append((6, f"The scan is {str(now.get('status')).lower()}: figures from the data that couldn't be read "
                         "are missing, not zero (see Scan Errors).", True))
+    elif any(k.startswith("cov_") for k in now):
+        cand.append((6, "Some data was not read: those figures show \"at least\" or \"not checked\".", True))
     keep = [c for c in cand if c[2]]
     for c in cand:
         if len(keep) >= 4:
             break
         if not c[2]:
             keep.append(c)
-    return [text for _, text, _ in sorted(keep)]
+    return [text[:1].upper() + text[1:] for _, text, _ in sorted(keep)]      # "at least N ..." starts a sentence
 
 
 def _lines(text: str, chars: int) -> int:
@@ -222,7 +238,7 @@ def write_briefing(sh, res: ScanResult, ops, account_name, Font, head_font, head
     from openpyxl.styles import Alignment, PatternFill
     from openpyxl.utils import get_column_letter
     from .checkdocs import reference_for
-    from .fixfirst import fix_first_rows, unranked_note
+    from .fixfirst import fix_first_rows, is_minimum, unranked_note
     from .kev import as_of as kev_as_of
     from .marking import handling_note
     from .opschecks import CATEGORY_ORDER
@@ -300,6 +316,8 @@ def write_briefing(sh, res: ScanResult, ops, account_name, Font, head_font, head
             why = r["Why"]
             sh.append((f"{r['Rank']}. {r['Name'] or r['InstanceId']} ({r['InstanceId']})", r["Score"], r["Account"], why))
             row = sh.max_row
+            if is_minimum(r):
+                sh.cell(row=row, column=2).number_format = '0"+"'
             if "Fix First" in names:
                 internal_link(sh.cell(row=row, column=1), "Fix First", r["Rank"] + DATA_HEADER_ROW)
                 sh.cell(row=row, column=1).font = link_font
@@ -339,15 +357,18 @@ def write_briefing(sh, res: ScanResult, ops, account_name, Font, head_font, head
             money_row = key.startswith("cost_")
             fmt = (lambda x: f"{x}%") if key == "compliance_pct" else (lambda x: money(x)) if money_row else (lambda x: x)
             delta = ""
-            if have_prev and isinstance(v, (int, float)) and isinstance(p, (int, float)) and v != p:
+            # a change from or to a partial figure says nothing
+            if (have_prev and isinstance(v, (int, float)) and isinstance(p, (int, float)) and v != p
+                    and f"cov_{key}" not in now and f"cov_{key}" not in prev):
                 delta = f"{'+' if v - p > 0 else '-'}{money(abs(round(v - p, 2)))}" if money_row else f"{v - p:+}"
             if key == "ttp_median":
                 fmt = lambda x: f"{x:g} day{'' if x == 1 else 's'}"   # noqa: E731
-            shown = "n/a" if v is None else fmt(v)
+            shown = figure_text(now, key, "n/a" if v is None else fmt(v))
             if key == "ttp_median" and v is not None and now.get("ttp_count"):
                 n = now["ttp_count"]
                 shown += f" ({n} patch{'' if n == 1 else 'es'} fixed)"
-            before = "" if not have_prev or p is None else fmt(p)
+            before = "" if not have_prev or (p is None and f"cov_{key}" not in prev) else \
+                figure_text(prev, key, "n/a" if p is None else fmt(p))
             status = figure_status(key, now)
             sh.append((LABELS[key], shown, before, delta, status, _meaning(key, now, res)))
             row = sh.max_row
@@ -366,10 +387,13 @@ def write_briefing(sh, res: ScanResult, ops, account_name, Font, head_font, head
                 sh.cell(row=sh.max_row, column=c).alignment = wrap if c in (1, 6) else left
             sh.cell(row=sh.max_row, column=6).font = Font(size=10, color="444444")
         if title == "Patching":
-            trend = [t for t in res.extras.get("trend") or [] if t.get("compliance_pct") is not None]
+            trend = [t for t in res.extras.get("trend") or []
+                     if t.get("compliance_pct") is not None and "cov_compliance_pct" not in t]
             if trend:
                 line = " -> ".join(f"{t['taken'][5:10]} {t['compliance_pct']}%" for t in trend)
-                sh.append(("Patch compliance trend", f"{line} -> now {now.get('compliance_pct')}%"))
+                latest = now.get("compliance_pct")
+                latest = figure_text(now, "compliance_pct", "n/a" if latest is None else f"{latest}%")
+                sh.append(("Patch compliance trend", f"{line} -> now {latest}"))
         sh.append(())
 
     # Top actions: High findings grouped by check (patching first), topped up with Medium

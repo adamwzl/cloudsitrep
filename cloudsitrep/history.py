@@ -59,6 +59,12 @@ def finding_key(f) -> str:
     return f"{f.account}|{f.check}|{f.resource}|{f.region}"
 
 
+def _by_identity(entries: list) -> dict:
+    """Saved findings by (key, resource type): two types can share a key. Snapshots from before the type was
+    stored have "" there, which matches any type."""
+    return {(x["key"], x.get("resource_type") or ""): x for x in entries}
+
+
 def unread(res: ScanResult, sources, account: str, region: str) -> bool:
     """True unless every source collector was read in full for this account and region (coverage.py)."""
     return not was_read(res, sources, account, region)
@@ -146,7 +152,7 @@ def _well_formed(prev) -> bool:
             and isinstance(part("patch_fixed", list), list)
             and isinstance(findings, list)
             and all(texts(f, "key", "check", "severity") and all(isinstance(f.get(k), (str, type(None)))
-                                                                 for k in ("resource", "region"))
+                                                                 for k in ("resource", "region", "resource_type"))
                     and all(not f.get(k) or _day(f[k]) for k in ("first_seen", "taken")) for f in findings)
             and isinstance(ips, list)
             and all(isinstance(e, dict) and all(v is None or isinstance(v, str) for v in e.values()) for e in ips))
@@ -266,7 +272,8 @@ def changes(res: ScanResult, findings, status_rows: list[dict], summary: dict, c
     if not h:
         return None
     prev = h["previous"]
-    current = {finding_key(f): f for f in findings}
+    current = {(finding_key(f), f.resource_type): f for f in findings}
+    keys = {k for k, _ in current}
     out = {"previous_taken": (prev or {}).get("taken", ""), "first_run": prev is None,
            "summary_prev": (prev or {}).get("summary", {}), "summary_now": summary,
            "new": [], "resolved": [], "not_rechecked": [], "status": []}
@@ -277,10 +284,10 @@ def changes(res: ScanResult, findings, status_rows: list[dict], summary: dict, c
     # data missing for one account or Region is judged per finding by unread()
     sources = {c.check: c.sources for c in checks
                if not c.not_checked or c.not_checked.startswith("source data incomplete")}
-    before = {f["key"]: f for f in prev.get("findings", [])}
-    out["new"] = [f for k, f in current.items() if k not in before]
-    for k, f in before.items():
-        if k in current:
+    before = _by_identity(prev.get("findings", []))
+    out["new"] = [f for (k, t), f in current.items() if (k, t) not in before and (k, "") not in before]
+    for (k, t), f in before.items():
+        if (k, t) in current or (not t and k in keys):
             continue
         src = sources.get(f.get("check"))
         own = f.get("inputs")               # what this finding in particular was built from
@@ -312,8 +319,9 @@ def first_seen_of(res: ScanResult, f) -> str:
     """The date this finding was first reported (today for a new one)."""
     h = res.extras.get("history") or {}
     if "_prev_by_key" not in h:          # built once per run, not once per finding
-        h["_prev_by_key"] = {x["key"]: x for x in (h.get("previous") or {}).get("findings", [])}
-    p = h["_prev_by_key"].get(finding_key(f))
+        h["_prev_by_key"] = _by_identity((h.get("previous") or {}).get("findings", []))
+    by, k = h["_prev_by_key"], finding_key(f)
+    p = by.get((k, f.resource_type)) or by.get((k, ""))
     taken = scan_day(res, f.account).isoformat()
     if p:
         return p.get("first_seen") or str(p.get("taken", ""))[:10] or str((h.get("previous") or {}).get("taken", ""))[:10] or taken
@@ -330,7 +338,8 @@ def save(res: ScanResult, findings, status_rows: list[dict], summary: dict) -> P
         "taken": res.started.astimezone(timezone.utc).isoformat(timespec="seconds"),
         "accounts": sorted(res.accounts or [res.account]),
         "summary": summary,
-        "findings": [{"key": finding_key(f), "severity": f.severity, "category": f.category, "check": f.check,
+        "findings": [{"key": finding_key(f), "resource_type": f.resource_type, "severity": f.severity,
+                      "category": f.category, "check": f.check,
                       "resource": str(f.resource), "name": f.name, "account": f.account, "region": f.region,
                       "detail": f.detail, "first_seen": first_seen_of(res, f), "inputs": list(f.inputs)}
                      for f in findings]

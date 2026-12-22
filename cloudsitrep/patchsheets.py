@@ -55,6 +55,23 @@ def write_patch_dashboard(sh, res: ScanResult, Font, head_font, head_fill, link_
     sh.append(())
 
     header("Key figures", "Value")
+    from .coverage import extent
+    from .statusrules import figure_text
+    from .summarysheets import figure_flags
+    flags = figure_flags(res)
+
+    def marked(label, value):
+        """The value, or how much of it was read."""
+        key = ("kev_instances" if "known-exploited" in label else "overdue_instances" if "missing over" in label
+               else "compliance_pct" if label.startswith("Compliance") else "critical")
+        how = flags.get(f"cov_{key}")
+        if label == "Patching schedules found":
+            got = extent(res, ("patch_schedules",))
+            how = None if got == "all" else int(got == "some")
+        return value if how is None else figure_text({f"cov_{key}": how}, key, value)
+    if "cov_compliance_pct" in flags:
+        sh.append(("Not all patch data was read: the fleet status counts above are not the whole fleet.",))
+        sh.cell(row=sh.max_row, column=1).font = Font(italic=True, color="C00000")
     pct = "n/a (nothing scanned)" if d["compliance_pct"] is None else f"{d['compliance_pct']}% of {d['scanned']} scanned"
     for label, value in (("Compliance rate (AWS definition: reboot-pending and rejected count as non-compliant)", pct),
                          ("Critical patches missing", d["critical"]),
@@ -68,7 +85,7 @@ def write_patch_dashboard(sh, res: ScanResult, Font, head_font, head_fill, link_
                          (f"Instances with a critical/security patch missing over {PATCH_SLA_DAYS} days",
                           d["overdue_instances"]),
                          ("Patching schedules found", len(d["schedules"]))):
-        sh.append((label, value))
+        sh.append((label, marked(label, value)))
         sh.cell(row=sh.max_row, column=2).alignment = left
     sh.append(())
 
@@ -219,9 +236,11 @@ def write_fix_first(wb, res: ScanResult, kit) -> None:
     cols = ["Rank", "Score", "InstanceId", "ResourceType", "Name", "Account", "Region", "OS", "PatchStatus",
             "KnownExploitedCVEs", "CriticalSecurityMissing", "OldestMissingDays", "Exposure", "Why"]
     start_table(sh, cols)
+    from .fixfirst import is_minimum, unranked_note
     for r in ff:
         sh.append([_cell(r[c]) for c in cols])
-    from .fixfirst import unranked_note
+        if is_minimum(r):
+            sh.cell(row=sh.max_row, column=2).number_format = '0"+"'     # still sorts as a number
     if not ff:
         sh.append(("", "", "Nothing to rank" if unranked_note(res) else "Nothing to patch on running instances, and nothing past end of support"))
     if unranked_note(res):

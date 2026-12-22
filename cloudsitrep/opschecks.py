@@ -10,6 +10,7 @@ import re
 from dataclasses import dataclass
 from datetime import date, datetime
 
+from .coverage import extent, of, was_read
 from .runner import ScanResult
 from .util import days_since
 
@@ -50,6 +51,7 @@ class OpsFinding:
     fix: str = ""
     replaced_by: str = ""   # "asg:<name>" / "eb:<name>": replaced from an image, so patch the image, not the instance
     inputs: tuple = ()      # collectors this finding was built from (history: all read before it counts as fixed)
+    kev_due: str = ""       # earliest CISA due date over every known-exploited CVE, not only those in the detail
 
 
 @dataclass
@@ -93,6 +95,31 @@ def _admin_open(proto: str, ports: str) -> bool:
         int(lo) <= p <= int(hi) for p in (22, 3389))
 
 
+def _unread_value(v) -> bool:
+    """A setting the collector could not read: "<ErrorCode>"."""
+    return str(v).startswith("<")
+
+
+def _merge(findings: list[OpsFinding]) -> list[OpsFinding]:
+    """One finding per (account, check, resource type, resource, Region). Two conditions on one resource would
+    otherwise share one history entry and one ticket, and one of them would be lost."""
+    groups: dict[tuple, list] = {}
+    for f in findings:
+        groups.setdefault((f.account, f.check, f.resource_type, str(f.resource), f.region), []).append(f)
+    out = []
+    for g in groups.values():
+        g.sort(key=lambda f: SEVERITY_ORDER.get(f.severity, 9))
+        first = g[0]
+        if len(g) > 1:
+            first.name = next((x.name for x in g if x.name), "")
+            first.detail = "; ".join(dict.fromkeys(x.detail for x in g))
+            first.action = " ".join(dict.fromkeys(x.action for x in g))
+            first.kev_due = min((x.kev_due for x in g if x.kev_due), default="")
+            first.inputs = tuple(dict.fromkeys(k for x in g for k in x.inputs))
+        out.append(first)
+    return out
+
+
 def run_ops_checks(res: ScanResult) -> tuple[list[OpsFinding], list[CheckResult]]:
     R = res.rows
     findings: list[OpsFinding] = []
@@ -102,16 +129,32 @@ def run_ops_checks(res: ScanResult) -> tuple[list[OpsFinding], list[CheckResult]
         cr = summary.setdefault(name, CheckResult(name, category, sources=tuple(sources)))
         missing = sources if not any(_ran(res, s) for s in sources) else ()
         failed = sorted({r for s in sources for r in _failed_regions(res, s)})
+        # a collector that was left out on purpose has no errors, only no read in the coverage record
+        skipped = [s for s in sources if any(s in a["read"] for a in of(res).values()) and extent(res, (s,)) == "none"]
         if missing:
             cr.not_checked = f"not scanned ({', '.join(missing)})"
         elif failed:
             cr.not_checked = f"source data incomplete in {', '.join(failed)}"
+        elif skipped:
+            cr.not_checked = f"source data incomplete: {', '.join(skipped)} not read"
         return cr
 
-    def add(cr: CheckResult, severity, rtype, rid, name, region, detail, action, acct=None, inputs=None):
-        cr.findings += 1
+    gaps: dict[str, tuple[set, set]] = {}       # check -> (collectors, Regions) where it could not be judged
+
+    def readable(cr: CheckResult, keys: tuple, acct, region) -> bool:
+        """For a conclusion drawn from something being absent: every input must have been read in full for
+        this account and Region, else the check is marked not checked there."""
+        acct = acct or res.account
+        if was_read(res, keys, acct, region):
+            return True
+        unread, regions = gaps.setdefault(cr.check, (set(), set()))
+        unread.update(k for k in keys if not was_read(res, (k,), acct, region))
+        regions.add(str(region))
+        return False
+
+    def add(cr: CheckResult, severity, rtype, rid, name, region, detail, action, acct=None, inputs=None, kev_due=""):
         findings.append(OpsFinding(acct or res.account, cr.category, severity, cr.check, rtype, rid, name or "",
-                                   region or "", detail, action, inputs=tuple(inputs or cr.sources)))
+                                   region or "", detail, action, inputs=tuple(inputs or cr.sources), kev_due=kev_due))
 
     instances = R.get("ec2_instances", [])
     running = [i for i in instances if i.get("State") == "running"]
@@ -183,6 +226,7 @@ def run_ops_checks(res: ScanResult) -> tuple[list[OpsFinding], list[CheckResult]
                 f"{crit} critical, {sec} security non-compliant ({miss} missing, {failed} failed)",
                 "Install now (Patch Manager Install, or Patch now in the console); see Patch Details.", acct=r.get("Account"))
 
+    from .kev import due_date
     from .patching import PATCH_SLA_DAYS
     details = [d for d in R.get("patch_details", []) if d.get("State") in ("Missing", "Failed")
                and instance_key(res, d) not in gone]
@@ -206,7 +250,8 @@ def run_ops_checks(res: ScanResult) -> tuple[list[OpsFinding], list[CheckResult]
                 f"{len(kev)} known-exploited CVE(s): {', '.join(kev[:6])}{' ...' if len(kev) > 6 else ''}"
                 + (" - used in ransomware campaigns" if ransom else ""),
                 "Patch first: these vulnerabilities are being exploited in the wild (see Missing Patches).",
-                acct=acct, inputs=("patch_details", "kev"))
+                acct=acct, inputs=("patch_details", "kev"),
+                kev_due=min(filter(None, map(due_date, kev)), default=""))
 
     cr = check(f"Critical or security patch missing over {PATCH_SLA_DAYS} days", "Patching", ("patch_details",))
     for (acct, iid), items in sorted(by_inst.items(), key=str):
@@ -271,6 +316,9 @@ def run_ops_checks(res: ScanResult) -> tuple[list[OpsFinding], list[CheckResult]
         for r in cov:
             if r["State"] != "running":
                 continue
+            # a gap is real evidence; "no gap" counts only where every input was read
+            if not r["Gap"] and not readable(cr, cr.sources, r.get("Account"), r["Region"]):
+                continue
             cr.checked += 1
             if r["Gap"]:
                 add(cr, "High", "EC2 Instance", r["InstanceId"], r["Name"], r["Region"],
@@ -281,7 +329,7 @@ def run_ops_checks(res: ScanResult) -> tuple[list[OpsFinding], list[CheckResult]
                     acct=r.get("Account"))
         cr = check("Instance has no patching schedule", "Patching", ("patch_schedules", "ec2_instances"))
         for r in cov:
-            if r["State"] != "running":
+            if r["State"] != "running" or not readable(cr, cr.sources, r.get("Account"), r["Region"]):
                 continue
             cr.checked += 1
             if r["Coverage"] in ("Not scheduled", "Schedule disabled") and not r["Gap"]:
@@ -326,10 +374,9 @@ def run_ops_checks(res: ScanResult) -> tuple[list[OpsFinding], list[CheckResult]
     from .schedule import is_schedule
     sched = {(s.get("Account") or res.account, s.get("Region")) for s in R.get("patch_schedules", [])
              if s.get("Patching") and s.get("Enabled") and is_schedule(s, res.started)}
-    bad_sched = _failed(res, "patch_schedules")
     managed = [p for p in R.get("patch_compliance", []) if instance_key(res, p) not in gone]
     for acct, region in sorted({(p.get("Account") or res.account, p.get("Region")) for p in managed}, key=str):
-        if (acct, region) in bad_sched:
+        if (acct, region) not in sched and not readable(cr, cr.sources, acct, region):
             continue
         cr.checked += 1
         if (acct, region) not in sched:
@@ -446,7 +493,8 @@ def run_ops_checks(res: ScanResult) -> tuple[list[OpsFinding], list[CheckResult]
 
     # Not protected by AWS Backup: compared by ARN, only in regions where the Backup list was read.
     cr = check("Resource not protected by AWS Backup", "Reliability & backup", ("backup_protected_resources",))
-    if not cr.not_checked or cr.not_checked.startswith("source data incomplete"):
+    if (not cr.not_checked or cr.not_checked.startswith("source data incomplete")) \
+            and not cr.not_checked.endswith("not read"):        # left out: an empty list protects nothing
         bad = _failed(res, "backup_protected_resources")
         protected = {r.get("ResourceArn") for r in R.get("backup_protected_resources", [])}
         p = res.partition
@@ -632,8 +680,11 @@ def run_ops_checks(res: ScanResult) -> tuple[list[OpsFinding], list[CheckResult]
             add(cr, "High", "RDS Instance", d.get("DBInstanceIdentifier"), "", d.get("Region"),
                 "Database is publicly accessible", "Set PubliclyAccessible to false.", acct=d.get("Account"))
     for b in R.get("s3_buckets", []):
+        public = b.get("PolicyIsPublic") is True or b.get("AclPublic") is True
+        if not public and (_unread_value(b.get("PolicyIsPublic")) or _unread_value(b.get("AclPublic"))):
+            continue                                    # not checked (the scan errors say why)
         cr.checked += 1
-        if b.get("PolicyIsPublic") is True or b.get("AclPublic") is True:
+        if public:
             add(cr, "High", "S3 Bucket", b.get("Bucket"), "", b.get("BucketRegion"),
                 f"Public by {'policy' if b.get('PolicyIsPublic') is True else 'ACL'}",
                 "Remove public access unless the bucket is meant to be public; turn on Block Public Access.", acct=b.get("Account"))
@@ -699,7 +750,7 @@ def run_ops_checks(res: ScanResult) -> tuple[list[OpsFinding], list[CheckResult]
         if str(settings.get("Summary.AccountMFAEnabled")) == "0":
             add(cr, "High", "AWS Account", acct, "", "global", "Root user has no MFA", "Enable MFA on root.", acct=acct)
         if str(settings.get("Summary.AccountAccessKeysPresent")) == "1":
-            add(cr, "High", "AWS Account", acct, "", "global", "Root user has access keys", "Delete them.", acct=acct)
+            add(cr, "High", "AWS Account", acct, "", "global", "Root user has access keys", "Delete the root access keys.", acct=acct)
 
     cr = check("Unencrypted storage", "Security", ("ebs_volumes", "rds_instances", "s3_buckets"))
     for v in R.get("ebs_volumes", []):
@@ -713,14 +764,24 @@ def run_ops_checks(res: ScanResult) -> tuple[list[OpsFinding], list[CheckResult]
             add(cr, "Medium", "RDS Instance", d.get("DBInstanceIdentifier"), "", d.get("Region"), "Not encrypted",
                 "Restore from an encrypted snapshot copy.", acct=d.get("Account"))
     for b in R.get("s3_buckets", []):
+        if _unread_value(b.get("DefaultEncryption")):
+            continue
         cr.checked += 1
         if str(b.get("DefaultEncryption")) == "none":
             add(cr, "Low", "S3 Bucket", b.get("Bucket"), "", b.get("BucketRegion"), "No default encryption",
                 "Set default encryption.", acct=b.get("Account"))
 
     from .morechecks import mark_replaced, run_more
-    run_more(res, check, add, R, instances)
+    run_more(res, check, add, R, instances, readable)
+    findings = _merge(findings)
     mark_replaced(findings, instances, res.account)
+    for cr in summary.values():
+        cr.findings = sum(f.check == cr.check for f in findings)
+        if cr.check in gaps and not cr.not_checked:
+            unread, regions = gaps[cr.check]
+            # "source data incomplete": history then judges each finding by its own account and Region
+            cr.not_checked = (f"source data incomplete: {', '.join(sorted(unread))} not read in "
+                              f"{', '.join(sorted(regions))}")
 
     # Checks whose source collector was not part of this scan at all are not listed.
     results = [c for c in summary.values() if not c.not_checked.startswith("not scanned")]

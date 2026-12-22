@@ -178,7 +178,7 @@ def write_errors_xlsx(res: ScanResult, path: Path, account_name: str = "") -> Pa
                    e["Message"]))
     ws.auto_filter.ref = f"A{hdr}:E{ws.max_row}"
     ws.freeze_panes = f"A{hdr + 1}"
-    from .permissions import missing_permissions
+    from .permissions import missing_permissions, unconfirmed_denials
     miss = missing_permissions(res)
     if miss:         # the full list the Briefing truncates
         ws.append(())
@@ -190,6 +190,17 @@ def write_errors_xlsx(res: ScanResult, path: Path, account_name: str = "") -> Pa
             cell.font, cell.fill = font(bold=True, color="FFFFFF"), PatternFill("solid", fgColor="1F3B57")
         for m in miss:
             ws.append((m["Action"], "", "", ", ".join(m["Accounts"]), ", ".join(m["Sheets"])))
+    unsure = unconfirmed_denials(res)
+    if unsure:
+        ws.append(())
+        ws.append(("Access denied, action not named (one of these, or another policy)",))
+        ws.cell(row=ws.max_row, column=1).font = font(bold=True)
+        ws.append(("Sheet", "", "", "Accounts", "Actions the sheet uses"))
+        for c in (1, 4, 5):
+            cell = ws.cell(row=ws.max_row, column=c)
+            cell.font, cell.fill = font(bold=True, color="FFFFFF"), PatternFill("solid", fgColor="1F3B57")
+        for u in unsure:
+            ws.append((u["Sheet"], "", "", ", ".join(u["Accounts"]), ", ".join(u["Candidates"])))
     for i, w in enumerate((32, 16, 10, 28, 100), 1):
         ws.column_dimensions[get_column_letter(i)].width = w
     ws.sheet_view.showGridLines = False
@@ -227,15 +238,57 @@ def disk_summary(res: ScanResult) -> dict:
             "disk_instances_unread": len(unread)}
 
 
+_PATCH_SOURCES = ("patch_compliance", "ec2_instances")
+# Briefing figure -> the collectors its number comes from
+FIGURE_SOURCES = {
+    "in_scope": ("ec2_instances",),
+    **dict.fromkeys(("compliance_pct", "critical", "not_managed"), _PATCH_SOURCES),
+    **dict.fromkeys(("kev_instances", "overdue_instances"), ("patch_details", "ec2_instances")),
+    "unscheduled_gap": ("patch_schedules", *_PATCH_SOURCES),
+    **dict.fromkeys(("disks_critical", "disks_warning"), ("disk_space",)),
+    "zombies": ("zombie_instances",),
+}
+
+
+def _asked(res: ScanResult, key: str) -> bool:
+    """Was this collector part of the scan, whether or not it could be read?"""
+    from .coverage import of
+    return key in res.rows or any(key in a["read"] for a in of(res).values())
+
+
+def figure_flags(res: ScanResult, checks=()) -> dict:
+    """{"cov_<figure>": 1 (a lower bound: not everything was read) or 0 (not checked)}, only for figures whose
+    sources weren't fully read. Numbers, so the run history keeps them beside the figures."""
+    from .coverage import extent, read_anything
+    from .sections import LIFECYCLE_SOURCES
+    eos = tuple(k for k in LIFECYCLE_SOURCES if _asked(res, k))
+    out = {}
+    for key, sources in {**FIGURE_SOURCES, "eos_past": eos, "eos_soon": eos}.items():
+        if not sources:
+            continue
+        got = extent(res, sources)
+        if key.startswith("eos") and got == "none" and any(extent(res, (k,)) != "none" for k in sources):
+            got = "some"                # a register of many resource types: one of them is enough for "at least"
+        if got != "all":
+            out[f"cov_{key}"] = 1 if got == "some" else 0
+    if any(e.get("Collector") == "kev" for e in res.errors):     # no catalog: no CVE can be called exploited
+        out["cov_kev_instances"] = 0
+        out.setdefault("cov_overdue_instances", 1)
+    sources = {s for c in checks for s in c.sources if _asked(res, s)}
+    if any(extent(res, (s,)) != "all" for s in sources):
+        out.update(dict.fromkeys(("cov_high", "cov_medium", "cov_low"), 1 if read_anything(res) else 0))
+    return out
+
+
 def sitrep_summary(res: ScanResult, ops) -> dict:
     """The handful of numbers the briefing compares from run to run."""
     from .runner import scan_status
-    findings, _ = ops
+    findings, checks = ops
     out = {"status": scan_status(res), "accounts": len(res.accounts or [res.account]),
            "high": sum(f.severity == "High" for f in findings),
            "medium": sum(f.severity == "Medium" for f in findings),
            "low": sum(f.severity == "Low" for f in findings)}
-    if "patch_compliance" in res.rows:
+    if _asked(res, "patch_compliance"):
         from .patching import dashboard
         d = dashboard(res)
         out.update({"in_scope": d["in_scope"], "compliance_pct": d["compliance_pct"], "critical": d["critical"],
@@ -244,24 +297,23 @@ def sitrep_summary(res: ScanResult, ops) -> dict:
         from .history import time_to_patch
         ttp = time_to_patch(res)
         out.update({"ttp_median": ttp["median"] if ttp["count"] else None, "ttp_count": ttp["count"] or None})
-    if "patch_schedules" in res.rows and "ec2_instances" in res.rows:
+    if _asked(res, "patch_schedules") and _asked(res, "ec2_instances"):
         from .schedule import coverage_rows, coverage_summary
         out["unscheduled_gap"] = coverage_summary(coverage_rows(res))["gap"]
-    from .sections import _has_lifecycle
-    if _has_lifecycle(res):      # the End of Support register's own PAST / SOON (180-day) statuses
+    from .sections import LIFECYCLE_SOURCES
+    if any(_asked(res, k) for k in LIFECYCLE_SOURCES):      # the End of Support register's own PAST / SOON (180-day) statuses
         from .lifecycle import PAST, SOON, support_rows
         sup = support_rows(res)
         out.update({"eos_past": sum(r["Status"] == PAST for r in sup), "eos_soon": sum(r["Status"] == SOON for r in sup)})
-    if "zombie_instances" in res.rows and not any(e.get("Collector") == "zombie_instances" and e.get("Severity") != "info"
-                                                  for e in res.errors):       # unread is not "zero zombies"
-        zs = [z for z in res.rows["zombie_instances"] if z.get("Verdict") == "Zombie"]
+    if _asked(res, "zombie_instances"):
+        zs = [z for z in res.rows.get("zombie_instances", []) if z.get("Verdict") == "Zombie"]
         out["zombies"] = len(zs)
         out["zombie_cost"] = round(sum(z["EstMonthlyCost"] for z in zs if isinstance(z.get("EstMonthlyCost"), (int, float))), 2)
         red = [z for z in zs if z.get("Level") == "Red"]
         out["zombies_red"] = len(red)
         out["zombie_red_cost"] = round(sum(z["EstMonthlyCost"] for z in red
                                            if isinstance(z.get("EstMonthlyCost"), (int, float))), 2)
-    if "disk_space" in res.rows:
+    if _asked(res, "disk_space"):
         out.update(disk_summary(res))
     if any(k in res.rows for k in ("cost_by_service", "cost_optimization_hub", "compute_optimizer")):
         from .cost import cost_summary
@@ -273,6 +325,14 @@ def sitrep_summary(res: ScanResult, ops) -> dict:
             g = govcloud_estimate(res)
             if g:
                 out["cost_gov_estimate"] = g["total"]
+    for flag, how in figure_flags(res, checks).items():
+        key = flag[4:]
+        if key in out:
+            out[flag] = how
+            if not how:
+                out[key] = None          # nothing read: there is no number, not a zero
+    if out.get("cov_zombies") == 0:
+        out.pop("zombie_cost", None)
     return out
 
 
@@ -474,11 +534,16 @@ def write_summary_sheet(ws, res: ScanResult, account_name: str, ops, kit):
     patch_link_row = None
     if "patch_compliance" in res.rows:
         from .patching import dashboard as _dash
+        from .statusrules import figure_text
         d = _dash(res)
-        now = {"compliance_pct": d["compliance_pct"], "in_scope": d["in_scope"]}
+        now = {"compliance_pct": d["compliance_pct"], "in_scope": d["in_scope"], **figure_flags(res)}
         pct = "n/a" if d["compliance_pct"] is None else f"{d['compliance_pct']}%"
-        patch_link_row = kv("Patching", f"{pct} of scanned instances compliant; {d['critical']} critical missing; "
-                            f"{dict(d['status'])['Not managed (no SSM agent)']} not managed ->")
+        patch_link_row = kv("Patching", "not checked: the patch or instance data wasn't read ->"
+                            if now.get("cov_compliance_pct") == 0 else
+                            f"{figure_text(now, 'compliance_pct', pct)} of scanned instances compliant; "
+                            f"{figure_text(now, 'critical', d['critical'])} critical missing; "
+                            f"{figure_text(now, 'not_managed', dict(d['status'])['Not managed (no SSM agent)'])} "
+                            "not managed ->")
         clause, _ = compliance_na_clause(res, now)
         explain("Compliance is measured on instances Patch Manager has scanned." +
                 (f" It is n/a because {clause}." if clause else ""))
@@ -495,7 +560,9 @@ def write_summary_sheet(ws, res: ScanResult, account_name: str, ops, kit):
     if "disk_space" in res.rows:
         from .collectors.diskspace import CRIT_PCT, WARN_PCT
         ds = disk_summary(res)
-        kv("Disk space", f"{ds['disks_critical']} disk(s) {CRIT_PCT}% or more full on {ds['disk_instances_critical']} "
+        unread = figure_flags(res).get("cov_disks_critical")
+        kv("Disk space", "not checked: the disk data wasn't read" if unread == 0 else
+           ("Not all disk data was read, so these are minimums. " if unread else "") + f"{ds['disks_critical']} disk(s) {CRIT_PCT}% or more full on {ds['disk_instances_critical']} "
            f"instance(s); {ds['disks_warning']} disk(s) {WARN_PCT}% or more full on {ds['disk_instances_warning']}; "
            f"{ds['disk_instances_measured']} running instance(s) measured, {ds['disk_instances_unread']} without "
            "disk data")

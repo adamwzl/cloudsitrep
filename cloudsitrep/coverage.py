@@ -83,6 +83,26 @@ def was_read(res, keys, account, region, partial: bool = False) -> bool:
     return True
 
 
+def extent(res, keys) -> str:
+    """How much of `keys` together was read, over every account: "all", "some" or "none". A Region the
+    organization blocks, or with no network route, is left out (the report lists it as not scanned)."""
+    cov = of(res)
+    skip = {(str(e.get("Account")), e.get("Region")) for e in res.errors if e.get("Severity") in ("policy", "noroute")}
+    full, some = True, False
+    for account in requested_accounts(res):
+        read = cov.get(account, {}).get("read", {})
+        maps = [read.get(k) or {} for k in keys]
+        regions = {r for m in maps for r in m if r != "global"} or {"global"}
+        for region in regions:
+            if (account, region) in skip:
+                continue
+            states = [m.get(region) or m.get("global") for m in maps]
+            full &= all(s in ("ok", "na") for s in states)
+            some |= all(s in ("ok", "partial", "na") for s in states)
+        full &= all(maps)
+    return "all" if full and some else "some" if some else "none"
+
+
 def read_anything(res) -> bool:
     return any(s in ("ok", "partial") for a in of(res).values() for m in a["read"].values() for s in m.values())
 
