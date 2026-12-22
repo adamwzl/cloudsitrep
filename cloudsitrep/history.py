@@ -36,7 +36,7 @@ from pathlib import Path
 
 from .coverage import requested_accounts, scan_day, was_read
 from .runner import ScanResult
-from .util import file_part, inside, join
+from .util import file_part, inside, join, own_only
 
 VERSION = 1
 FIXED_KEEP_DAYS = 365      # fixed patches are kept this long for the time-to-patch figures
@@ -346,6 +346,7 @@ def save(res: ScanResult, findings, status_rows: list[dict], summary: dict) -> P
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     tmp = path.with_suffix(".tmp")
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    own_only(fd)
     with os.fdopen(fd, "w", encoding="utf-8") as fh:
         json.dump(snap, fh, default=str)
     os.replace(tmp, path)
@@ -359,6 +360,7 @@ def save(res: ScanResult, findings, status_rows: list[dict], summary: dict) -> P
         except OSError:
             pass
     fd = os.open(trend, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+    own_only(fd)
     with os.fdopen(fd, "a", encoding="utf-8") as fh:
         fh.write(json.dumps({"taken": snap["taken"], **summary}, default=str) + "\n")
     return path

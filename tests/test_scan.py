@@ -51,9 +51,10 @@ MOTO_GAPS = {
 
 @pytest.fixture
 def menu_env(tmp_path, monkeypatch):
-    """Menu tests: no AWS profiles, no saved answers, settings kept in a temporary output root."""
+    """Menu tests: no AWS profiles or credentials, no saved answers, settings kept in a temporary output root."""
     for v in ("CLOUDSITREP_FIPS", "CLOUDSITREP_ORGANIZATION", "CLOUDSITREP_MARKING", "CLOUDSITREP_OUTPUT",
-              "CLOUDSITREP_BOUNDARY", "AWS_PROFILE"):
+              "CLOUDSITREP_BOUNDARY", "AWS_PROFILE", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY",
+              "AWS_SESSION_TOKEN"):
         monkeypatch.delenv(v, raising=False)
     monkeypatch.setenv("AWS_CONFIG_FILE", str(tmp_path / "no-config"))
     monkeypatch.setenv("AWS_SHARED_CREDENTIALS_FILE", str(tmp_path / "no-credentials"))
@@ -903,7 +904,9 @@ def test_privileged_users_detected_and_flagged():
 
 
 
-def test_multi_region_trail_deduped_to_home_region():
+def test_dedupe_key_keeps_only_the_home_region_row_synthetic_collector():
+    """The runner's dedupe helper only: no registered collector sets a dedupe key (CloudTrail is read as a
+    per-region status)."""
     from cloudsitrep.registry import Collector
     from cloudsitrep.runner import run_scan as rs
 

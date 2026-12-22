@@ -1,9 +1,10 @@
 # Portable, offline CloudSitrep
 
-`cloudsitrep-portable.zip` is the whole tool in one file: CloudSitrep, boto3, botocore, openpyxl,
+`cloudsitrep-portable.zip` is the whole tool in one file: CloudSitrep, boto3, botocore, urllib3, openpyxl,
 the CISA KEV catalog, list prices, launchers for every OS, an SBOM and a SHA-256 manifest. Copy it to
 any machine with **Python 3.10 or newer**, unzip it and run it. Nothing is downloaded or installed, and
-CloudSitrep makes no internet calls: the only network traffic is HTTPS to the AWS API endpoints it reads,
+CloudSitrep makes no internet calls: the only network traffic is HTTPS to the AWS API endpoints it reads
+(custom endpoint URLs from your AWS settings are honoured, and must be `https`),
 except `run.sh update` / menu choice 7 (Check for updates), which contacts github.com and only when you start it.
 On a host with no internet it prints the manual steps instead; updating by hand means copying a new zip across
 as in step 1. [Updating without internet](OFFLINE-UPDATE.md) has the whole procedure and the folders to keep.
@@ -109,9 +110,21 @@ Errors names the VPC endpoint to create. `CLOUDSITREP_PROBE=off` turns the conne
 - **Isolated Python:** it runs with `-I` (no `PYTHON*` variables, no user site, neither the current folder nor
   the bundle folder on the import path until the check passes), `-B` (no `.pyc` written) and `-X utf8`.
   A `boto3.py` or `hashlib.py` in the folder you start from is never imported.
-- **boto3:** the copy already installed for that Python is used if there is one (CloudShell keeps its own
-  current); otherwise the bundled, pinned copy. `CLOUDSITREP_BUNDLED_BOTO3=1` always uses the bundled copy,
-  so what runs is exactly what the SBOM lists.
+- **AWS SDK:** the bundled, pinned boto3, botocore and urllib3, also where another boto3 is installed, so what
+  runs is what the SBOM lists and `verify` checked. `PYTHON*` variables have no effect. A Region or endpoint AWS
+  adds after a release needs a newer CloudSitrep release, or `CLOUDSITREP_BUNDLED_BOTO3=0`.
+- **Using the installed boto3:** `CLOUDSITREP_BUNDLED_BOTO3=0` uses the boto3 installed for that Python (system
+  packages, then the default user site), which is not checked. With none installed it says so and uses the
+  bundled copy. `run.sh verify` / `run.cmd verify` prints which one a run would use, and the audit log records
+  the versions.
+- **`aws login` credentials** need the AWS Common Runtime (`awscrt`), which isn't bundled. The bundled SDK uses
+  an `awscrt` installed for the Python itself, but not one in the user site. To use that one:
+  `python3 -m pip install --user "boto3[crt]"`, then run with `CLOUDSITREP_BUNDLED_BOTO3=0`.
+- **HTTPS inspection:** set `AWS_CA_BUNDLE` (or `ca_bundle` in `~/.aws/config`) to a PEM file holding your
+  network's certificate authority. The bundled SDK has its own list of authorities and doesn't read the system's
+  store.
+- This is about `run.sh` and `run.cmd`. `pip install` and a git checkout don't use the launcher: they use the
+  boto3 installed for Python.
 - **Private output:** files are created owner-only (umask 077 on Linux; on Windows the output folder
   inherits your profile's permissions).
 - `run.cmd` is a batch file, so PowerShell execution policy doesn't block it.

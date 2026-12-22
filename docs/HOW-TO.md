@@ -19,7 +19,7 @@ Contents:
 
 ## 1. What you get
 
-CloudSitrep reads one account, or a whole AWS Organization, and writes one report that answers three questions: is the fleet patched, what do I fix first, and what needs doing. It only reads. Every AWS call is a Describe, List or Get, and nothing in your account is changed.
+CloudSitrep reads one account, or a whole AWS Organization, and writes one report that answers three questions: is the fleet patched, what do I fix first, and what needs doing. It only reads. Every AWS call is a Describe, List, Get or BatchGet, plus `iam:GenerateCredentialReport` (asks IAM to build its credential report), and nothing in your account is changed.
 
 Each run produces one zip, `<Name> - AWS Situation Report - <D Mon YYYY>.zip` (the day the scan started, UTC; a second run the same day adds ` (2)`), in `~/cloudsitrep-output` (Windows: `%USERPROFILE%\cloudsitrep-output`). Inside:
 
@@ -40,7 +40,9 @@ Pick one.
 
 ### Option A: the release zip (recommended, and the only option for production)
 
-Download `cloudsitrep-portable.zip` from the [latest release](https://github.com/adamwzl/cloudsitrep/releases/latest). Nothing else is downloaded or installed when you run it: boto3 and openpyxl are inside.
+Download `cloudsitrep-portable.zip` from the [latest release](https://github.com/adamwzl/cloudsitrep/releases/latest). Nothing else is downloaded or installed when you run it: boto3, urllib3 and openpyxl are inside.
+
+The portable zip uses its own bundled copy of the AWS SDK (boto3, botocore, urllib3), so what runs is what was checked and signed, even where another boto3 is installed. A Region or endpoint AWS adds after a release needs a newer CloudSitrep release, or `CLOUDSITREP_BUNDLED_BOTO3=0` (for example in CloudShell, which keeps its own boto3 current). On a network that inspects HTTPS, set `AWS_CA_BUNDLE` to a PEM file holding its certificate authority: the bundled SDK has its own list of authorities and doesn't read the system's store. See [PORTABLE.md](PORTABLE.md).
 
 ```bash
 curl -fsSLO https://github.com/adamwzl/cloudsitrep/releases/latest/download/cloudsitrep-portable.zip
@@ -136,25 +138,28 @@ CloudSitrep uses whatever credentials the AWS SDK finds: CloudShell, `aws config
 The identity that runs the scan needs read access. There are two ways to give it:
 
 - AWS's managed `ReadOnlyAccess` policy, or
-- the least-privilege policy in `policies/cloudsitrep-readonly.json` (185 read-only actions). It never grants secret values: no `GetSecretValue`, `GetParameter` or `Decrypt`.
+- the least-privilege policy in `policies/` (188 actions, all reads apart from `iam:GenerateCredentialReport`). It never grants secret values: no `GetSecretValue`, `GetParameter` or `Decrypt`.
 
 You can regenerate the policy from the installed version at any time:
 
 ```bash
-./run.sh policy > cloudsitrep-readonly.json
+./run.sh policy --part 1 > cloudsitrep-readonly-1.json
+./run.sh policy --part 2 > cloudsitrep-readonly-2.json
 ```
+
+`./run.sh policy` without `--part` prints the same list as one document, for an inline role policy.
 
 The Cost sheets also need Cost Explorer turned on and billing access for the role.
 
 ### One account
 
-Create an IAM policy from `cloudsitrep-readonly.json`, attach it to the user or role you scan with, and you are done.
+In IAM, create two policies (**Policies > Create policy > JSON**), one from `cloudsitrep-readonly-1.json` and one from `cloudsitrep-readonly-2.json`, attach both to the user or role you scan with, and you are done. It comes in two because one managed policy holds 6,144 characters.
 
 ### Several accounts: a hub and a member role
 
 One run can scan every account in an Organization and write one combined report. You run it from a **hub** account and it assumes a read-only role in each **member** account.
 
-1. **Deploy the member role** to every member account. The template creates a role named `CloudSitrepReadOnly` that trusts one role in your hub account, not every principal there. Print it, then deploy it as a CloudFormation StackSet (or a stack per account) and set the `HubAccountId` parameter to the hub account's ID and `HubRoleName` to the name of the role that runs CloudSitrep (default `CloudSitrepHub`; `*` and `?` match any characters, for example `*/AWSReservedSSO_Admin_*` for an SSO role). The trust policy is limited with `aws:PrincipalArn`, so run CloudSitrep from an IAM role, not an IAM user:
+1. **Deploy the member role** to every member account. The template creates a role named `CloudSitrepReadOnly` that trusts one role in your hub account, not every principal there. Print it, then deploy it as a CloudFormation StackSet (or a stack per account) and set the `HubAccountId` parameter to the hub account's ID and `HubRoleName` to the name of the role that runs CloudSitrep (default `CloudSitrepHub`; it needs at least three letters or digits in a row; `*` and `?` match any characters, for example `*/AWSReservedSSO_Admin_*` for an SSO role). The trust policy is limited with `aws:PrincipalArn`, so run CloudSitrep from an IAM role, not an IAM user:
 
    ```bash
    ./run.sh policy --member-role-template > cloudsitrep-member-role.cfn.json
@@ -162,7 +167,7 @@ One run can scan every account in an Organization and write one combined report.
 
    The same file is in the repo as `policies/cloudsitrep-member-role.cfn.json`.
 
-2. **Give the hub identity the hub policy**: the read-only actions, plus permission to assume the member role and list the Organization's accounts.
+2. **Give the hub role the hub policy**: the read-only actions, plus permission to assume the member role and list the Organization's accounts. Add it as an inline policy: **IAM > Roles >** your hub role **> Add permissions > Create inline policy > JSON**, and paste the file. (It is too big for a managed policy; an inline role policy holds 10,240 characters.)
 
    ```bash
    ./run.sh policy --hub > cloudsitrep-hub.json
@@ -202,7 +207,7 @@ The menu's **8. Combine scans** does the same and finds the zips for you (it lis
 
 For a master list of one kind of resource across all accounts, run the export after combining: `./run.sh export -s ec2_instances -o <same folder>`. Every row has its `Account` column.
 
-`combine` takes report `.zip` files or the `... - Scan Data.json.gz` files inside them, and can combine its own output again. It refuses: fewer than two scans, scans of different partitions (aws and aws-us-gov), the same account in two scans, and scans with different markings unless you pass `--marking`. It warns when the scans came from different CloudSitrep versions. Zips made by versions before 0.30.0, or with `CLOUDSITREP_SCANDATA=off`, have no scan data: scan that account again.
+`combine` takes report `.zip` files or the `... - Scan Data.json.gz` files inside them, and can combine its own output again. It refuses: fewer than two scans, scans of different partitions (aws and aws-us-gov), the same account in two scans, and scans with different markings unless you pass `--marking`. It warns when the scans came from different CloudSitrep versions. Only zips made by 0.36.0 or later can be combined, for every 1.x release. Scan an account again if its zip is older, or was made with `CLOUDSITREP_SCANDATA=off`.
 
 ### GovCloud
 
@@ -293,7 +298,7 @@ It remembers every answer (never credentials) in `~/cloudsitrep-output/.cloudsit
 ### The command line
 
 ```bash
-./run.sh scan                                     # everything, all enabled regions, Excel + HTML
+./run.sh scan                                     # everything, all enabled regions, Excel + HTML + CSV
 ./run.sh -s patching,ec2_instances                # patch report only (fast)
 ./run.sh -r us-gov-west-1,us-gov-east-1 -n "PROD-GOV"
 ./run.sh -r us,eu-west-1                          # all enabled US regions plus one more
@@ -303,7 +308,7 @@ It remembers every answer (never credentials) in `~/cloudsitrep-output/.cloudsit
 ./run.sh list                                     # every group and resource type you can pass to -s
 ```
 
-The groups for `-s` are `core`, `ssm`, `patching`, `ops`, `iam`, `stack` and `cost`. You can also pass resource-type keys such as `ec2_instances`. Formats for `-f` are `xlsx`, `html`, `csv` and `json` (default `xlsx,html`).
+The groups for `-s` are `core`, `ssm`, `patching`, `ops`, `iam`, `stack` and `cost`. You can also pass resource-type keys such as `ec2_instances`. Formats for `-f` are `xlsx`, `html`, `csv` and `json` (default `xlsx,html,csv` with `./run.sh` and `run.cmd`, `xlsx,html` with an installed `cloudsitrep`).
 
 `./run.sh` on its own opens the menu; with options (`./run.sh -s ...`) it scans, the same as `./run.sh scan -s ...`. With no terminal, as in cron or a scheduled task, a bare `./run.sh` runs a full scan, but a schedule should call `./run.sh scan` explicitly: a bare `./run.sh` opens the menu whenever it has a terminal (for example under `ssh -t` or tmux). See `./run.sh scan --help` for every option.
 
@@ -436,8 +441,8 @@ It names the first six actions. The **Scan Errors** workbook has a **Missing per
 
 To fix it:
 
-1. Regenerate the policy from the version you now run: `./run.sh policy > cloudsitrep-readonly.json` (add `--hub` for the hub identity).
-2. Replace the policy on the scan role. Policy changes apply at once.
+1. Regenerate the policy from the version you now run: `./run.sh policy --part 1 > cloudsitrep-readonly-1.json` and `./run.sh policy --part 2 > cloudsitrep-readonly-2.json`. For a hub role, `./run.sh policy --hub > cloudsitrep-hub.json`.
+2. Replace the two managed policies (or, on the hub role, the inline policy). Policy changes apply at once.
 3. For several accounts, redeploy the member role stack (`./run.sh policy --member-role-template`) and the hub policy. The role in each member account carries the same permissions.
 4. Run the scan again.
 

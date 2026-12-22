@@ -1,12 +1,22 @@
 """Small helpers shared by collectors."""
 from __future__ import annotations
 
+import contextlib
+import os
 import re
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable, Iterator
 
 from botocore.exceptions import ClientError
+
+
+def own_only(target) -> None:
+    """Mode 0600 for one of the tool's own files (path, or an open descriptor), also when it already existed.
+    POSIX only: Windows uses the folder's permissions."""
+    if os.name == "posix":
+        with contextlib.suppress(OSError):
+            os.chmod(target, 0o600)
 
 
 def file_part(text) -> str:

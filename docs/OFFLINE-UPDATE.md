@@ -33,7 +33,7 @@ Inside the output folder:
 Don't rename the history files. Their names come from the partition and the account list, so a scan of
 a different set of accounts starts its own history; that is expected.
 
-Everything in the output folder is written owner-only. It holds no credentials, but it does describe your
+The tool writes its files in the output folder owner-only on Linux; on Windows they take the folder's permissions. `--history` and `--audit-log` can put files elsewhere, and the launcher makes a temporary bytecode folder that it removes at exit. It holds no credentials, but it does describe your
 estate (instance IDs, IP addresses, findings), so handle copies like the reports.
 
 ## 2. On a connected machine: download and check
@@ -131,7 +131,8 @@ A new version can read more services. Regenerate the policy from the new copy an
 scan role (and redeploy the member role in each account for several accounts):
 
 ```bash
-./run.sh policy > cloudsitrep-readonly.json
+./run.sh policy --part 1 > cloudsitrep-readonly-1.json          # two managed policies (attach both)
+./run.sh policy --part 2 > cloudsitrep-readonly-2.json
 ./run.sh policy --hub > cloudsitrep-hub.json                    # several accounts
 ./run.sh policy --member-role-template > member-role.yaml       # several accounts
 ```
@@ -148,7 +149,10 @@ Run a scan as usual, then check the Briefing:
   the history wasn't found: check the output folder setting and that the same accounts were scanned.
 - No line saying the scan role is missing permissions (or fix the role as in step 4).
 
-Once a run looks right, delete `cloudsitrep.old` and, when you no longer need it, the backup.
+Once a run looks right, delete `cloudsitrep.old` and, when you no longer need it, the backup. (`update` itself
+removes an earlier `cloudsitrep.old` only if it is an unchanged CloudSitrep bundle.)
+
+The portable zip uses its own bundled copy of the AWS SDK (boto3, botocore, urllib3), so what runs is what was checked and signed, even where another boto3 is installed. A Region or endpoint AWS adds after a release needs a newer CloudSitrep release, or `CLOUDSITREP_BUNDLED_BOTO3=0` (for example in CloudShell, which keeps its own boto3 current). On a network that inspects HTTPS, set `AWS_CA_BUNDLE` to a PEM file holding its certificate authority: the bundled SDK has its own list of authorities and doesn't read the system's store.
 
 ## 6. Roll back
 

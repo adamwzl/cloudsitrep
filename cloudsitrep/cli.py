@@ -69,8 +69,8 @@ def build_parser() -> argparse.ArgumentParser:
                         "one per line; the scan is limited to them and refuses other accounts")
     s.add_argument("-q", "--quiet", action="store_true", help="no progress output")
     s.add_argument("--accounts", type=_csv_list, default=None,
-                   help="scan these account IDs instead of the caller's own, by assuming --role-name in each "
-                        "(comma-separated; include the caller's ID to scan it too)")
+                   help="scan exactly these account IDs (comma-separated), by assuming --role-name in each; your "
+                        "own account is scanned only if listed")
     s.add_argument("--org", action="store_true",
                    help="scan every active account in the AWS Organization (run from the management or a "
                         "delegated administrator account) by assuming --role-name in each")
@@ -108,11 +108,14 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_parser("list", help="list collectors and groups")
     pol = sub.add_parser("policy", help="print a least-privilege read-only IAM policy")
     pol.add_argument("-s", "--services", type=_csv_list, default=["all"])
-    pol.add_argument("--hub", action="store_true",
-                     help="also allow assuming the read-only role in other accounts and listing the "
-                          "Organization (for --accounts / --org scans)")
+    kind = pol.add_mutually_exclusive_group()
+    kind.add_argument("--hub", action="store_true",
+                      help="also allow assuming the read-only role in other accounts and listing the "
+                           "Organization (for --accounts / --org scans); add it as an inline role policy")
+    kind.add_argument("--part", type=int, choices=(1, 2),
+                      help="print one of two smaller policies that together equal the full one")
     pol.add_argument("--role-name", default="CloudSitrepReadOnly")
-    pol.add_argument("--member-role-template", action="store_true",
+    kind.add_argument("--member-role-template", action="store_true",
                      help="print a CloudFormation template (deployable as a StackSet) that creates the read-only "
                           "role in each member account, trusting your hub account")
     pre = sub.add_parser("preflight",
@@ -295,6 +298,22 @@ def cmd_list() -> int:
     return 0
 
 
+# A customer managed policy holds 6,144 characters, white space not counted. The documents carry no optional
+# Sids, and `policy --part 1|2` prints the same actions as two policies for when one no longer fits.
+MANAGED_POLICY_LIMIT = 6144
+
+
+def policy_size(policy: dict) -> int:
+    return len(json.dumps(policy, separators=(",", ":")))
+
+
+def split_policy(policy: dict) -> list[dict]:
+    first, rest = policy["Statement"][0], policy["Statement"][1:]
+    half = (len(first["Action"]) + 1) // 2
+    return [dict(policy, Statement=[dict(first, Action=first["Action"][:half])]),
+            dict(policy, Statement=[dict(first, Action=first["Action"][half:]), *rest])]
+
+
 # Actions that would reach more than metadata on Resource "*" are scoped to the list calls used.
 # apigateway:GET on "*" could read API key values (GET /apikeys?includeValues=true).
 SCOPED_ACTIONS = {"apigateway:GET": ["arn:*:apigateway:*::/restapis", "arn:*:apigateway:*::/apis"]}
@@ -303,12 +322,11 @@ SCOPED_ACTIONS = {"apigateway:GET": ["arn:*:apigateway:*::/restapis", "arn:*:api
 def iam_policy(services: list[str]) -> dict:
     actions = sorted({a for c in select(services) for a in c.actions} | {"ec2:DescribeRegions",
                                                                        "sts:GetCallerIdentity"})
-    statements = [{"Sid": "CloudSitrepReadOnly", "Effect": "Allow",
+    statements = [{"Effect": "Allow",
                    "Action": [a for a in actions if a not in SCOPED_ACTIONS], "Resource": "*"}]
     for action, resources in SCOPED_ACTIONS.items():
         if action in actions:
-            statements.append({"Sid": "CloudSitrepApiGatewayListOnly", "Effect": "Allow",
-                               "Action": [action], "Resource": resources})
+            statements.append({"Effect": "Allow", "Action": [action], "Resource": resources})
     return {"Version": "2012-10-17", "Statement": statements}
 
 
@@ -320,9 +338,12 @@ def member_role_template(policy: dict, role_name: str) -> dict:
         "Parameters": {
             "HubAccountId": {"Type": "String", "AllowedPattern": "^[0-9]{12}$",
                              "Description": "Account that runs CloudSitrep"},
-            "HubRoleName": {"Type": "String", "Default": "CloudSitrepHub", "AllowedPattern": "^[A-Za-z0-9+=,.@_/*?-]+$",
+            "HubRoleName": {"Type": "String", "Default": "CloudSitrepHub",
+                            # three literal letters or digits in a row, so a bare * can't match every role
+                            "AllowedPattern": "^[A-Za-z0-9+=,.@_/*?-]*[A-Za-z0-9]{3}[A-Za-z0-9+=,.@_/*?-]*$",
                             "Description": "Only this role in the hub account can assume the read-only role. The "
-                                           "role name; * and ? match any characters (for example */AWSReservedSSO_Admin_*)"}},
+                                           "role name, with at least three letters or digits in a row; * and ? match "
+                                           "any characters (for example */AWSReservedSSO_Admin_*)"}},
         "Resources": {"CloudSitrepRole": {"Type": "AWS::IAM::Role", "Properties": {
             "RoleName": role_name,
             "MaxSessionDuration": 3600,
@@ -673,6 +694,8 @@ def do_scan(*args, **kwargs) -> int:
             out = Path(bound.get("output") or default_output()).expanduser()
             out.mkdir(parents=True, exist_ok=True)
             (out / "last-run.log").write_text("", encoding="utf-8")
+            if os.name == "posix":                    # an existing file keeps its old mode otherwise
+                os.chmod(out / "last-run.log", 0o600)
             os.environ["CLOUDSITREP_RUN_LOG"] = str(out / "last-run.log")
         except OSError:
             own_log = False
@@ -742,11 +765,14 @@ def main(argv: list[str] | None = None) -> int:
             print(json.dumps(member_role_template(pol, args.role_name), indent=2))
             return 0
         if args.hub:
-            pol["Statement"].append({"Sid": "CloudSitrepAssumeMemberRole", "Effect": "Allow",
-                                     "Action": ["sts:AssumeRole"],
+            pol["Statement"].append({"Effect": "Allow", "Action": ["sts:AssumeRole"],
                                      "Resource": f"arn:*:iam::*:role/{args.role_name}"})
-            pol["Statement"].append({"Sid": "CloudSitrepListAccounts", "Effect": "Allow",
-                                     "Action": ["organizations:ListAccounts"], "Resource": "*"})
+            pol["Statement"].append({"Effect": "Allow", "Action": ["organizations:ListAccounts"], "Resource": "*"})
+        elif args.part:
+            pol = split_policy(pol)[args.part - 1]
+        elif policy_size(pol) > MANAGED_POLICY_LIMIT:
+            print(f"note: over the {MANAGED_POLICY_LIMIT:,} characters of a managed policy; use --part 1 and --part 2",
+                  file=sys.stderr)
         print(json.dumps(pol, indent=2))
         return 0
     if getattr(args, "jira_issues", None):

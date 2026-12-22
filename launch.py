@@ -3,6 +3,9 @@
 Started by run.sh / run.cmd as `python -I -B -X utf8 launch.py [command] [options]`:
   -I    isolated: no PYTHON* variables, no user site, neither this folder nor the current
         directory on the import path, so a stray boto3.py or zipfile.py can't be imported
+  AWS SDK: the bundled boto3, botocore and urllib3, so what runs is what was checked. Set
+        CLOUDSITREP_BUNDLED_BOTO3=0 to use the boto3 installed for this Python instead (it is not
+        checked); that is the one case where the user site is added, after everything else.
   -B    no .pyc files written into the bundle (and none read: see private_bytecode_cache)
   -X utf8  UTF-8 for files and the console on every OS (Windows consoles default to cp1252)
 
@@ -28,6 +31,7 @@ import hashlib  # noqa: E402
 import importlib.machinery  # noqa: E402
 import os  # noqa: E402
 import shutil  # noqa: E402
+import stat  # noqa: E402
 import tempfile  # noqa: E402
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -51,8 +55,15 @@ def private_bytecode_cache() -> str:
 
 
 def _is_link(path: str) -> bool:
-    """A symlink, or on Windows a junction (islink() is false for those before Python 3.12)."""
-    return os.path.islink(path) or getattr(os.path, "isjunction", lambda p: False)(path)
+    """A symlink, or on Windows a junction (islink() is false for those). Only the junction's own reparse tag
+    counts: OneDrive placeholders are reparse points too, and are ordinary files."""
+    if os.path.islink(path):
+        return True
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return False
+    return getattr(st, "st_reparse_tag", 0) == getattr(stat, "IO_REPARSE_TAG_MOUNT_POINT", -1)
 
 
 # files Windows Explorer drops into a folder on its own
@@ -94,6 +105,7 @@ def verify(verbose: bool = False) -> int:
         for name in dirs + files:
             if _is_link(os.path.join(d, name)):
                 bad.append("unexpected link: " + os.path.relpath(os.path.join(d, name), HERE).replace(os.sep, "/"))
+        dirs[:] = [n for n in dirs if not _is_link(os.path.join(d, n))]     # reported; never walked into
         for f in files:
             rel = os.path.relpath(os.path.join(d, f), HERE).replace(os.sep, "/")
             if rel == "SHA256SUMS" or rel in listed:
@@ -124,6 +136,7 @@ def verify(verbose: bool = False) -> int:
         if compiled:
             print("note: %d compiled .pyc file(s) found in the bundle - ignored: compiled files are never loaded"
                   % compiled)
+        print(sdk_line())
         with open(man, "rb") as fh:
             print("SHA256SUMS digest: " + hashlib.sha256(fh.read()).hexdigest())
     return 0
@@ -136,34 +149,81 @@ def _has(module: str, paths) -> bool:
 LATE: list = []     # import_path() puts the user site here: main() appends it after the standard library
 
 
-def import_path() -> list:
-    """The tool, the bundled openpyxl, and boto3: the one already installed for this Python if
-    there is one (CloudShell keeps it current), otherwise the bundled, pinned copy. The user site, when
-    that is where boto3 is, is not in the returned list but in LATE, to go after everything else."""
-    paths = [HERE, os.path.join(HERE, "vendor")]
-    del LATE[:]
-    system = [p for p in sys.path if p and os.path.isdir(p)]
-    user = ""
+def _wants_installed() -> bool:
+    """CLOUDSITREP_BUNDLED_BOTO3=0. Unset, 1 or anything unrecognised means the bundled copy."""
+    return os.environ.get("CLOUDSITREP_BUNDLED_BOTO3", "").strip().lower() in ("0", "off", "no", "false")
+
+
+def _user_site() -> str:
+    """The platform's default user site. -I does not stop site from reading PYTHONUSERBASE (it has already
+    done so at startup), so PYTHON* variables are set aside and the folder is worked out again."""
     try:
         import site
-        user = site.getusersitepackages()   # -I hides the user site; still use its boto3 if that's where it is
+        saved = {k: os.environ.pop(k) for k in list(os.environ) if k.upper().startswith("PYTHON")}
+        try:
+            site.USER_BASE = site.USER_SITE = None
+            return site.getusersitepackages()
+        finally:
+            os.environ.update(saved)
     except Exception:  # noqa: BLE001 - some embedded Pythons have no user site
-        user = ""
-    if os.environ.get("CLOUDSITREP_BUNDLED_BOTO3", "").lower() in ("1", "on", "yes", "true"):
-        installed = False
-    elif _has("boto3", system):
-        installed = True
-    elif user and _has("boto3", [user]):
-        # LATE, not `paths`: the user site goes after the standard library, so a json.py or ssl.py that is
-        # sitting in it can never shadow the real module (boto3 is still found there)
+        return ""
+
+
+def _installed_sdk() -> tuple:
+    """(folder of the installed boto3 to use or "", user site to add or ""). Both empty: the bundled copy."""
+    if not _wants_installed():
+        return "", ""
+    system = [p for p in sys.path if p and os.path.isdir(p)]
+    user = _user_site()
+    found = next((p for p in system + [user] if _has("boto3", [p])), "")
+    if not found:
+        return "", ""
+    # awscrt (needed by `aws login` credentials) may be in the user site even when boto3 is not
+    return found, user if found == user or _has("awscrt", [user]) else ""
+
+
+def sdk_line() -> str:
+    """For `verify`: which AWS SDK a run from here would use."""
+    found = _installed_sdk()[0]
+    if found:
+        return "AWS SDK for a run: the boto3 installed in %s (not covered by SHA256SUMS)" % found
+    if _wants_installed():
+        return "AWS SDK for a run: bundled (CLOUDSITREP_BUNDLED_BOTO3=0, but no boto3 is installed)"
+    return "AWS SDK for a run: bundled (CLOUDSITREP_BUNDLED_BOTO3=0 uses an installed boto3 instead)"
+
+
+def import_path() -> list:
+    """The tool, the bundled openpyxl and the bundled AWS SDK; with CLOUDSITREP_BUNDLED_BOTO3=0 the boto3
+    installed for this Python, when there is one. A user site that is needed then is not in the returned
+    list but in LATE, to go after everything else."""
+    paths = [HERE, os.path.join(HERE, "vendor")]
+    del LATE[:]
+    found, user = _installed_sdk()
+    if user:
+        # LATE, not `paths`: after the standard library, so a json.py or ssl.py sitting in the user site can
+        # never shadow the real module (boto3 is still found there)
         LATE.append(user)
-        installed = True
-    else:
-        installed = False
-    if not installed:
+    if not found:
         paths += [os.path.join(HERE, "vendor-aws"), os.path.join(HERE, "vendor-urllib3")]
-        print("Using bundled boto3 (none installed for this Python).", file=sys.stderr)
+        if _wants_installed():
+            print("CLOUDSITREP_BUNDLED_BOTO3=0, but no boto3 is installed for this Python: using the bundled "
+                  "copy.", file=sys.stderr)
     return paths
+
+
+def _bundled_sdk_only() -> None:
+    """Drop any copy a .pth file imported at startup, and say what to do when the bundled SDK lacks an extra."""
+    if sys.flags.isolated:          # a real run (run.sh / run.cmd), not an import of this file
+        for name in [n for n in sys.modules if n.split(".")[0] in ("boto3", "botocore", "s3transfer", "urllib3")]:
+            del sys.modules[name]
+    try:
+        from botocore.exceptions import MissingDependencyException
+    except ImportError:
+        return
+    hint = (" (CloudSitrep is using its bundled AWS SDK: install boto3[crt] for this Python and set "
+            "CLOUDSITREP_BUNDLED_BOTO3=0.)")
+    if hint not in MissingDependencyException.fmt:
+        MissingDependencyException.fmt += hint
 
 
 def usage() -> None:
@@ -211,6 +271,8 @@ def main(argv) -> int:
     os.umask(0o077)       # reports describe the whole account: every file written is private
     front = import_path()
     sys.path[:] = front + [p for p in sys.path if p not in ("", ".", HERE)] + LATE
+    if os.path.join(HERE, "vendor-aws") in front:
+        _bundled_sdk_only()
     import warnings
     from cloudsitrep.cli import main as cli
 

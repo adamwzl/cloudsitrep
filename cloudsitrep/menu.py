@@ -227,10 +227,12 @@ def save_settings(s: dict) -> None:
                               "combine_name") if k in s}
     path = _settings_path()
     try:
-        path.parent.mkdir(parents=True, exist_ok=True)
         old = os.umask(0o077)
         try:
+            path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(json.dumps(keep, indent=1), encoding="utf-8")
+            if os.name == "posix":
+                os.chmod(path, 0o600)
         finally:
             os.umask(old)
     except OSError:

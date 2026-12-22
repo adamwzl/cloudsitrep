@@ -264,13 +264,14 @@ def test_release_update_swaps_the_folder(tmp_path, monkeypatch, home):
     assert f"Updated to {NEW}" in text and "old copy kept at" in text and "menu" in text and "gh release verify-asset" in text and "Sigstore" in text
 
 
-def test_release_update_replaces_a_previous_old_copy(tmp_path, monkeypatch, home):
+def test_release_update_keeps_an_old_folder_that_is_not_its_own(tmp_path, monkeypatch, home):
     root, _ = home
     (root.parent / "cloudsitrep.old").mkdir()
     (root.parent / "cloudsitrep.old" / "stale").write_text("1")
     Release(tmp_path, monkeypatch)
     out, _ = _run(root, lambda s: None)
-    assert out.code == 0 and not (root.parent / "cloudsitrep.old" / "stale").exists()
+    assert out.code == 0 and (root.parent / "cloudsitrep.old" / "stale").read_text() == "1"
+    assert (root.parent / "cloudsitrep.old-2" / "keep.txt").read_text() == "old copy"
 
 
 def test_release_update_declined_changes_nothing(tmp_path, monkeypatch, home):
