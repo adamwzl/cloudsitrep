@@ -36,6 +36,16 @@ def report_title(res: ScanResult, account_name: str = "") -> str:
     return f"{name} - AWS Situation Report - {month}" if name else f"AWS Situation Report - {month}"
 
 
+def _endpoint_words(res: ScanResult) -> str:
+    """FIPS, standard, or both: a combined report says which account used which."""
+    from .coverage import of
+    used = {a: e["fips"] for a, e in of(res).items() if e["read"]}
+    if len(set(used.values())) > 1:
+        return (f"Mixed: FIPS for {', '.join(sorted(a for a, f in used.items() if f))}; standard (non-FIPS) for "
+                f"{', '.join(sorted(a for a, f in used.items() if not f))}")
+    return "FIPS" if next(iter(used.values()), res.fips) else "Standard (non-FIPS)"
+
+
 def _status_text(res: ScanResult) -> str:
     from .runner import scan_status
     from .runner import policy_blocked_regions, no_route_regions
@@ -418,7 +428,7 @@ def write_summary_sheet(ws, res: ScanResult, account_name: str, ops, kit):
     kv("Scope", f"Authorization boundary file {res.boundary}" if res.boundary
        else "Regions chosen at scan time (no boundary file)")
     kv("Partition", partition_words(res.partition))
-    kv("API endpoints", "FIPS" if res.fips else "Standard (non-FIPS)")
+    kv("API endpoints", _endpoint_words(res))
     kv("Marking", res.marking or "none")
     kv("Started (UTC)", ts(res.started))
     if res.finished:

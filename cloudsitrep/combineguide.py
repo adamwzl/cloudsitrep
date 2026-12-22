@@ -23,7 +23,8 @@ These reports can hold sensitive information (CUI or internal). Only copy them t
 approved to hold them.
 
 You need:
-  - the report zip of each account (this one is one of them), made by CloudSitrep {version} or newer
+  - the report zip of each account. This one was made by CloudSitrep {version}: scan the others with that
+    version too, and combine with it (or a newer one)
   - a Windows or Linux workstation with Python 3.10 or newer
   - about 10 minutes the first time, 1 minute after that
 
@@ -106,8 +107,8 @@ Put each zip's full path in quotes. Linux: ./run.sh combine ~/path/account-A.zip
 IF SOMETHING GOES WRONG
 -----------------------
 "needs Python 3.10 or newer"         Python is missing or too old: see Step 2.
-"... has no scan data"              That zip was made by an older version. Scan that account again with
-                                    CloudSitrep {version} or newer, then combine the new zip.
+"... has no scan data" or "older"    That zip was made by an older version. Scan that account again with
+                                    this version of CloudSitrep, then combine the new zip.
 "... is in both ... and ..."        Two zips of the same account: choose only one of them (the newest).
 "can't combine aws and aws-us-gov"  Commercial and GovCloud reports can't be joined: combine each separately.
 "different markings"                The reports have different handling banners: the menu asks which one to
@@ -126,8 +127,8 @@ def guide_text(version: str) -> str:
 
 def write_guide(directory: Path) -> Path:
     """Write the guide into `directory` (the zip's staging folder) and return its path."""
-    from .scandata import FIRST_VERSION
+    from . import version_label
     path = Path(directory) / FILE_NAME
     with open(path, "w", encoding="utf-8", newline="\r\n") as fh:
-        fh.write(guide_text(FIRST_VERSION))
+        fh.write(guide_text(version_label()))
     return path

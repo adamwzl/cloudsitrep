@@ -129,7 +129,7 @@ def run_more(res, check, add, R, instances) -> None:
         for table, key in (("lambda_runtimes", "lambda_functions"), ("engine_support", "elasticache_clusters"),
                            ("engine_support", "opensearch_domains")):
             if key in sources and table in check_tables(res):
-                cr.not_checked = cr.not_checked or f"{table}.csv unreadable"
+                cr.not_checked = f"{table}.csv unreadable"
         for r in sup:
             if not r["ResourceType"].startswith(prefix):
                 continue
@@ -137,9 +137,12 @@ def run_more(res, check, add, R, instances) -> None:
             if r["Status"] in (PAST, EXTENDED, SOON, DEPRECATED):
                 sev = "High" if r["Status"] in (PAST, EXTENDED) else "Medium"
                 when = f" (ends {r['StandardSupportEnds']})" if r["Status"] == SOON and r["StandardSupportEnds"] else ""
+                # an RDS row needs the database list as well as the support dates
+                own = {"RDS Cluster": "rds_clusters", "RDS Instance": "rds_instances"}.get(r["ResourceType"])
                 add(cr, sev, r["ResourceType"], r["Resource"], r["Name"], r["Region"],
                     f"{r['Version']}: {r['Status']}{when}. {r['Note']}",
-                    action.format("see the End of Support sheet"), acct=r["Account"])
+                    action.format("see the End of Support sheet"), acct=r["Account"],
+                    inputs=(*sources, own) if own else None)
 
     # ---- Patching: did it actually run? ----------------------------------------------------------------
     from .collectors.patchops import FAILED
@@ -248,7 +251,7 @@ def run_more(res, check, add, R, instances) -> None:
     try:
         catalog()
     except KevUnavailable as exc:
-        cr.not_checked = cr.not_checked or "CISA KEV catalog unreadable - " + str(exc)[:120]
+        cr.not_checked = "CISA KEV catalog unreadable - " + str(exc)[:120]
     for r in [] if cr.not_checked.startswith("CISA KEV") else insp:
         cr.checked += 1
         kev = known_exploited(" ".join(r.get("_cve_list") or []) or r.get("CriticalHighCVEs", ""))
@@ -257,7 +260,7 @@ def run_more(res, check, add, R, instances) -> None:
                 f"{len(kev)} known-exploited CVE(s) found by Inspector: {', '.join(kev[:6])}"
                 + (" ..." if len(kev) > 6 else "") + (" - used in ransomware campaigns" if ransomware(kev) else ""),
                 "Patch first (CISA KEV due dates apply); for Lambda and container images rebuild with fixed packages.",
-                acct=acct_of(r))
+                acct=acct_of(r), inputs=("inspector", "kev"))
     cr = check("Lambda function or container image with critical vulnerabilities", "Patching", ("inspector",))
     for r in insp:
         if r.get("ResourceType") == "EC2 Instance":

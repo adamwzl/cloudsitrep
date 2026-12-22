@@ -12,7 +12,7 @@ import pytest
 from moto import mock_aws
 from openpyxl import load_workbook
 
-from cloudsitrep import scandata
+from cloudsitrep import scandata, version_label
 from cloudsitrep.cli import main
 from cloudsitrep.registry import load_all, select
 from cloudsitrep.runner import run_scan
@@ -60,6 +60,8 @@ def _as_account(base, account, marking="FOR INTERNAL USE ONLY", partition=None):
     for e in res.errors:
         if e.get("Account") == old:
             e["Account"] = account
+    if old in res.coverage:
+        res.coverage[account] = res.coverage.pop(old)
     return res
 
 
@@ -115,7 +117,7 @@ def test_scan_zip_contains_scan_data(tmp_path, capsys):
     guide = zipfile.ZipFile(zpath).read("Combine All Reports/How to Combine All Reports.txt").decode("utf-8")
     assert "\r\n" in guide and "\n" not in guide.replace("\r\n", "")
     for step in ("STEP 1", "STEP 2", "STEP 3", "STEP 4", "STEP 5", "run.cmd menu", "Combine scans",
-                 "cloudsitrep-portable.zip", f"CloudSitrep {scandata.FIRST_VERSION} or newer",
+                 "cloudsitrep-portable.zip", f"made by CloudSitrep {version_label()}",
                  "Use admin privileges when installing py.exe", 'Asset Type=EC2 Instance'):
         assert step in guide, step
     assert "{" not in guide and "}" not in guide        # every placeholder filled
@@ -234,8 +236,8 @@ def test_refuse_zip_without_scan_data(tmp_path, capsys):
         z.writestr("Report/x.xlsx", b"x")
     assert _combine(tmp_path, a, old) == 2
     err = capsys.readouterr().err
-    assert "old.zip has no scan data - it was made by a version before 0.30.0 or with CLOUDSITREP_SCANDATA=off; " \
-           "scan that account again" in err
+    assert "old.zip has no scan data - it was made by an older CloudSitrep version or with CLOUDSITREP_SCANDATA=off; " \
+           "run the scan again with this version" in err
     assert _nothing_written(tmp_path)
 
 
@@ -271,6 +273,7 @@ def test_version_mismatch_warns(tmp_path, capsys):
     doc["tool_version"] = "0.0.1"
     doc["result"]["account"] = B
     doc["result"]["accounts"] = []
+    doc["result"]["coverage"][B] = doc["result"]["coverage"].pop(A)
     for rows in doc["result"]["rows"].values():
         for r in rows:
             r["Account"] = B

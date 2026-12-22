@@ -6,15 +6,11 @@ be read, the instance is listed as Unknown so a permissions gap never looks like
 """
 from __future__ import annotations
 
+from .coverage import was_read
 from .runner import ScanResult
 from .util import days_since
 
 OFFLINE = ("ConnectionLost", "Inactive")
-
-
-def _unreadable(res: ScanResult) -> set[tuple[str, str]]:
-    return {(e.get("Account", res.account), e.get("Region", "")) for e in res.errors
-            if e.get("Collector") == "ssm_managed_nodes" and e.get("Severity") == "error"}
 
 
 def _ec2(res: ScanResult) -> dict[tuple[str, str], dict]:
@@ -63,13 +59,12 @@ def unmanaged_rows(res: ScanResult) -> list[dict]:
     if "ssm_managed_nodes" not in res.rows:
         return []
     known = {(n.get("Account") or res.account, n["InstanceId"]) for n in res.rows.get("ssm_managed_nodes", [])}
-    unreadable = _unreadable(res)
     rows = []
     for (acct, iid), i in _ec2(res).items():
         if (acct, iid) in known:
             continue
         region = i.get("Region", "")
-        if (acct, region) in unreadable:
+        if not was_read(res, ("ssm_managed_nodes",), acct, region, partial=True):
             status, cause, fix = ("Unknown (SSM data unreadable)",
                                   "ssm:DescribeInstanceInformation failed in this region - see Scan Errors",
                                   "Fix the scan role's permissions and re-run.")

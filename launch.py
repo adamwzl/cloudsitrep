@@ -230,6 +230,8 @@ def main(argv) -> int:
         rest = list(argv[1:])
         if not any(a in ("-o", "--output") or a.startswith("--output=") for a in rest):
             rest = ["-o", out] + rest
+        if cmd == "export" and not any(a == "--audit-log" or a.startswith("--audit-log=") for a in rest):
+            rest = ["--audit-log", audit] + rest
         return cli([cmd] + rest)
     if cmd == "menu":
         os.environ["CLOUDSITREP_OUTPUT"] = out

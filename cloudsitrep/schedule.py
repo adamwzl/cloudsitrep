@@ -13,6 +13,7 @@ import calendar
 import re
 from datetime import datetime, timedelta, timezone
 
+from .coverage import was_read
 from .runner import ScanResult
 
 COVERAGE_ORDER = ("Not scheduled", "Scan only", "Schedule disabled", "Unknown (schedule data unreadable)",
@@ -160,11 +161,6 @@ def matches(target_set: list[dict] | None, inst: dict) -> bool | None:
 
 # ---- coverage -----------------------------------------------------------------------------------
 
-def _unread(res: ScanResult) -> set[tuple[str, str]]:
-    return {(str(e.get("Account", res.account)), e.get("Region", "")) for e in res.errors
-            if e.get("Collector") == "patch_schedules" and e.get("Severity") != "info"}
-
-
 def _window_next_utc(value, tz_name) -> datetime | None:
     """A maintenance window's NextExecutionTime as an aware UTC datetime, or None if it can't be read.
 
@@ -198,7 +194,6 @@ def coverage_rows(res: ScanResult, now: datetime | None = None) -> list[dict]:
     now = now or res.started
     status = {(str(r.get("Account")), r["InstanceId"]): r for r in status_rows(res)} \
         if "patch_compliance" in res.rows else {}
-    unread = _unread(res)
     scheds = res.rows.get("patch_schedules", [])
     rows = []
     for inst in res.rows.get("ec2_instances", []):
@@ -236,7 +231,8 @@ def coverage_rows(res: ScanResult, now: datetime | None = None) -> list[dict]:
             unknown = True          # a matching task whose Operation couldn't be read
         if installs:
             cov = "Installs"
-        elif (acct, region) in unread or "patch_schedules" not in res.rows or unknown:
+        elif ("patch_schedules" not in res.rows or unknown
+              or not was_read(res, ("patch_schedules",), acct, region)):     # part of a list can hide a schedule
             cov = "Unknown (schedule data unreadable)"
         elif scans:
             cov = "Scan only"

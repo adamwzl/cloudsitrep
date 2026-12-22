@@ -21,6 +21,7 @@ from . import version_label
 from .output import FORMATS, write_all
 from .registry import COLLECTORS, GROUPS, load_all, select
 from .runner import run_scan
+from .scandata import _REGION
 from .session import AwsContext
 
 
@@ -68,7 +69,8 @@ def build_parser() -> argparse.ArgumentParser:
                         "one per line; the scan is limited to them and refuses other accounts")
     s.add_argument("-q", "--quiet", action="store_true", help="no progress output")
     s.add_argument("--accounts", type=_csv_list, default=None,
-                   help="scan these account IDs too, by assuming --role-name in each (comma-separated)")
+                   help="scan these account IDs instead of the caller's own, by assuming --role-name in each "
+                        "(comma-separated; include the caller's ID to scan it too)")
     s.add_argument("--org", action="store_true",
                    help="scan every active account in the AWS Organization (run from the management or a "
                         "delegated administrator account) by assuming --role-name in each")
@@ -158,6 +160,8 @@ def build_parser() -> argparse.ArgumentParser:
                     help="organization name for the CUI \"Controlled by\" line (with --scan)")
     ex.add_argument("--cui-designation", default=os.environ.get("CLOUDSITREP_CUI_DESIGNATION", ""),
                     help="CUI designation indicator (with --scan)")
+    ex.add_argument("--audit-log", type=Path, default=None,
+                    help="append a JSON audit record of this run to this file (with --scan)")
     ex.add_argument("-q", "--quiet", action="store_true", help="no progress output")
     up = sub.add_parser("update", help="check for a newer release on GitHub and update this copy "
                                        "(the only thing CloudSitrep contacts besides AWS)")
@@ -198,7 +202,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 def run_export(views, filters, formats, output, *, columns=None, source=None, scan=False, profile=None,
                regions=None, account_name="", fips=None, marking=None, organization="", designation="",
-               quiet=False, interactive=None) -> int:
+               quiet=False, interactive=None, audit_log=None) -> int:
     """Export chosen sheets. `interactive(snapshot) -> (filters, formats)` lets the menu pick filters
     from the real values once the data is there."""
     from . import export as ex
@@ -212,6 +216,7 @@ def run_export(views, filters, formats, output, *, columns=None, source=None, sc
         parts = ex.prepare(snap, views, filters, columns)
         paths = ex.write_export(snap, parts, out, formats)
         ex.report(parts, paths, snap)
+        return paths
 
     if not scan:
         try:
@@ -234,16 +239,19 @@ def run_export(views, filters, formats, output, *, columns=None, source=None, sc
             ops = run_ops_checks(result)
             enrich_findings(result, ops[0])
         built = ex.build_views(result, ops, log=log)
-        ex.save_snapshot(result, out, built, account_name)
+        saved = ex.save_snapshot(result, out, built, account_name)
+        wrote = [saved] if saved else []
         try:
-            finish(ex.from_result(result, built, account_name))
+            wrote += finish(ex.from_result(result, built, account_name))
         except ex.ExportError as exc:
             failed.append(str(exc))
+        return wrote                    # for the audit record
 
     b = os.environ.get("CLOUDSITREP_BOUNDARY")
     code = do_scan(profile, regions or ["all"], ex.scan_services(views), ["xlsx"], out, account_name,
                    fips=fips, quiet=quiet, boundary=Path(b) if b else None, marking=marking,
-                   designation=designation, use_history=False, organization=organization, on_result=on_result)
+                   designation=designation, use_history=False, organization=organization, on_result=on_result,
+                   audit_log=audit_log)
     if failed:
         print(f"error: {failed[0]}\n  The scan data was saved: fix the filter and run the same command "
               f"without --scan to export it.", file=sys.stderr)
@@ -274,7 +282,7 @@ def cmd_export(args) -> int:
     return run_export(views, filters, args.format, args.output, columns=args.columns, source=args.source,
                       scan=args.scan, profile=args.profile, regions=args.regions, account_name=args.account_name,
                       fips=args.fips, marking=args.marking, organization=args.organization,
-                      designation=args.cui_designation, quiet=args.quiet)
+                      designation=args.cui_designation, quiet=args.quiet, audit_log=args.audit_log)
 
 
 def cmd_list() -> int:
@@ -329,6 +337,9 @@ def member_role_template(policy: dict, role_name: str) -> dict:
     }
 
 
+ASSUMED_SCAN_MINUTES = 55     # under the one-hour role session that AwsContext.assume asks for
+
+
 def resolve_regions(aws, requested: list[str] | None) -> list[str]:
     """Expand shortcuts: 'all' = every enabled region, 'us' = enabled US regions (us-*, incl. us-gov-*).
     Shortcuts and explicit region names can be mixed, e.g. 'us,eu-west-1'."""
@@ -375,10 +386,14 @@ def read_boundary(path: Path) -> tuple[list[str], list[str]]:
             continue
         kind, _, value = line.partition(":") if ":" in line else ("", "", line)
         value = value.strip()
+        if not value:       # "region:" would otherwise count as listed and then widen to every Region
+            raise ValueError(f"{path}: no value in line {raw.strip()!r}")
         if kind == "account" or (not kind and value.isdigit() and len(value) == 12):
             accounts.append(value)
-        elif kind in ("", "region"):
+        elif kind in ("", "region") and (value in ("all", "us") or _REGION.fullmatch(value)):
             regions.append(value)
+        elif kind in ("", "region"):
+            raise ValueError(f"{path}: {value!r} is not a Region name")
         else:
             raise ValueError(f"{path}: unrecognised line {raw.strip()!r}")
     if not regions:
@@ -391,7 +406,7 @@ def target_accounts(aws, accounts: list[str] | None, org: bool) -> list[str]:
     if org:
         orgs = aws.client("organizations", aws.home_region)
         found = [a["Id"] for page in orgs.get_paginator("list_accounts").paginate()
-                 for a in page["Accounts"] if a.get("Status") == "ACTIVE"]
+                 for a in page["Accounts"] if (a.get("State") or a.get("Status")) == "ACTIVE"]
         return sorted(set(found))
     return sorted(set(accounts or []))
 
@@ -440,6 +455,9 @@ def _do_scan(profile, regions, services, formats, output, account_name="", worke
     except (ClientError, BotoCoreError) as exc:
         print(f"error: could not list the Organization's accounts: {exc}", file=sys.stderr)
         return 2
+    if org and not others:      # never fall back to scanning just the caller
+        print("error: the Organization lists no active accounts; nothing was scanned", file=sys.stderr)
+        return 2
     wanted = others or [aws.account]
     if baccounts:
         outside = [a for a in wanted if a not in baccounts]
@@ -456,6 +474,7 @@ def _do_scan(profile, regions, services, formats, output, account_name="", worke
             outside = [r for r in asked if r not in in_scope]
             if outside:
                 raise ValueError(f"region(s) {', '.join(outside)} are outside the boundary file {boundary}")
+            ctx.scope = set(in_scope)     # global collectors (S3) keep to it too
             return asked
         return resolve_regions(ctx, regions)
 
@@ -475,8 +494,7 @@ def _do_scan(profile, regions, services, formats, output, account_name="", worke
             access_errors.append({"Account": acct, "Collector": "account-access", "Region": "global",
                                   "Severity": "error", "Code": "AssumeRoleFailed",
                                   "Message": f"could not assume {role_name} in {acct}: {exc}"[:500]})
-            if not quiet:
-                print(f"  account {acct}: could not assume {role_name} - skipped", file=sys.stderr)
+            print(f"  account {acct}: could not assume {role_name} - skipped", file=sys.stderr)
             continue
         try:
             scan_regions = regions_for(ctx)
@@ -485,12 +503,23 @@ def _do_scan(profile, regions, services, formats, output, account_name="", worke
             return 2
         contexts.append(ctx)
         cp = resume.Checkpoint(output, ctx.account, ctx.partition, getattr(ctx, "fips", None), collectors,
-                               scan_regions) if resume.enabled() else None
+                               scan_regions, getattr(ctx, "scope", None)) if resume.enabled() else None
         if cp is not None:
             checkpoints.append(cp)
-        results.append(run_scan(ctx, collectors, scan_regions, workers=workers, quiet=quiet, checkpoint=cp))
+        # a member account's role session lasts an hour: stop before it expires
+        limit = {} if ctx is aws else {"timeout_minutes": ASSUMED_SCAN_MINUTES}
+        results.append(run_scan(ctx, collectors, scan_regions, workers=workers, quiet=quiet, checkpoint=cp, **limit))
     if not results:
+        for e in access_errors:
+            print(f"  {e['Message']}", file=sys.stderr)
         print("error: no account could be scanned", file=sys.stderr)
+        if audit_log:                   # the attempt is still on record
+            from datetime import datetime, timezone
+            from .audit import append_audit_record
+            from .runner import ScanResult
+            nothing = ScanResult(aws.account, aws.partition, aws.arn, [], started=datetime.now(timezone.utc),
+                                 errors=access_errors, collectors=collectors, accounts=list(wanted))
+            append_audit_record(Path(audit_log), aws, nothing, [], account_name)
         return 4
     result = merge_results(results, access_errors, arn=aws.arn)
     from .marking import clean_org
@@ -506,11 +535,15 @@ def _do_scan(profile, regions, services, formats, output, account_name="", worke
     if on_result is not None:
         # Export / drill-down: the caller writes what it needs from the data; no full report.
         from .runner import scan_status
+        outputs = []
         try:
-            on_result(result)
+            outputs = on_result(result) or []
         finally:
             for cp in checkpoints:
                 cp.clear()
+            if audit_log:
+                from .audit import append_audit_record
+                append_audit_record(Path(audit_log), aws, result, outputs, account_name, contexts)
         status = scan_status(result)
         if not quiet and status != "Complete":
             print(f"WARNING: scan {status.upper()} - some data could not be read "

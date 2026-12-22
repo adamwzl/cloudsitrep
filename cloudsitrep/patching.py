@@ -14,6 +14,7 @@ from __future__ import annotations
 import os
 from collections import Counter, defaultdict
 
+from .coverage import was_read
 from .runner import ScanResult
 from .util import days_since
 
@@ -56,9 +57,7 @@ def urgent(d: dict) -> bool:
 
 def ec2_scanned(res: ScanResult, account: str, region: str) -> bool:
     """Was the EC2 instance list read for this account and region?"""
-    return any(c.key == "ec2_instances" for c in res.collectors) and not any(
-        e.get("Collector") == "ec2_instances" and e.get("Severity") not in ("info", "partial")
-        and (e.get("Account", res.account), e.get("Region", "")) == (account, region) for e in res.errors)
+    return was_read(res, ("ec2_instances",), account, region, partial=True)
 
 
 def instance_key(res: ScanResult, row: dict) -> tuple[str, str]:
@@ -101,11 +100,6 @@ def enrich(res: ScanResult) -> None:
         r["Ransomware"] = "Known" if hits and ransomware(hits) else ""
 
 
-def _unreadable(res: ScanResult, key: str) -> set[tuple[str, str]]:
-    return {(e.get("Account", res.account), e.get("Region", "")) for e in res.errors
-            if e.get("Collector") == key and e.get("Severity") == "error"}
-
-
 def _baseline_names(res: ScanResult) -> dict[str, str]:
     out = {}
     for b in res.rows.get("patch_baselines", []):
@@ -130,7 +124,6 @@ def status_rows(res: ScanResult) -> list[dict]:
                 kev_missing[key] += 1
             if isinstance(d.get("DaysMissing"), int):
                 oldest[key] = max(oldest.get(key, 0), d["DaysMissing"])
-    unreadable = _unreadable(res, "patch_compliance")
     names = _baseline_names(res)
     ec2 = {instance_key(res, i): i for i in R.get("ec2_instances", []) if i.get("State") != "terminated"}
     gone = gone_instances(res)
@@ -158,7 +151,8 @@ def status_rows(res: ScanResult) -> list[dict]:
                 status = "Reboot pending"      # only a reboot is outstanding; AWS still says NON_COMPLIANT
             else:
                 status = "Compliant"
-        elif (i.get("Account", res.account), region) in unreadable or "patch_compliance" not in R:
+        elif "patch_compliance" not in R or not was_read(res, ("patch_compliance",), i.get("Account"), region,
+                                                        partial=True):     # no record is not "no agent"
             status = UNKNOWN_PATCH
         else:
             status = "Not managed (no SSM agent)"

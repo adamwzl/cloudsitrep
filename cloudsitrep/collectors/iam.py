@@ -148,7 +148,8 @@ def iam_users(ctx):
         })
     if absent:
         ctx.note("CredentialReportStale", f"{len(absent)} user(s) are not in the IAM credential report (it can be "
-                 f"up to 4 hours old), so MFA and key data were not checked: {join(absent[:10])}")
+                 f"up to 4 hours old), so MFA and key data were not checked: {join(absent[:10])}",
+                 severity="info", truncated=True)
     return rows
 
 

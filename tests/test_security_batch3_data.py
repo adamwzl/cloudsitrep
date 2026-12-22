@@ -22,6 +22,8 @@ def _doc(**over):
          "finished": None, "rows": {}, "errors": [], "collectors": [], "fips": False, "boundary": "",
          "accounts": [A], "marking": "", "designation": "", "extras": {}}
     r.update(over)
+    r.setdefault("coverage", {x: {"started": {"__dt__": NOW.isoformat()}, "fips": False, "read": {}}
+                              for x in r["accounts"] or [r["account"]]})
     return {"format": scandata.FORMAT, "version": scandata.VERSION, "tool_version": "1.0", "account_name": "", "result": r}
 
 
