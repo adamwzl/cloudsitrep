@@ -103,7 +103,8 @@ def test_check_filters_needs_a_column():
     assert [r["Name"] for r in ex.apply_filters(ROWS, [ex.parse_where("launchtime<30d")])] == ["new"]
 
 
-def test_command_line_round_trip():
+def test_command_line_round_trip(monkeypatch):
+    monkeypatch.setattr(ex.os, "name", "posix")     # Windows shows no line for < and > (test_security_batch4_data)
     for spec in ("LaunchTime<2025-01-01", "LaunchTime>30d", "ec2_instances.DaysMissing>=30", "State=a,b"):
         f = ex.parse_where(spec)
         cmd = ex.command_line(["ec2_instances"], [f], ["xlsx"], False)

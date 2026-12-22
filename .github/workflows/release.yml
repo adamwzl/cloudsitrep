@@ -37,8 +37,8 @@ jobs:
         run: pytest -q
 
   # pip-audit is unpinned and runs code, so it runs here with a read-only token and no signing identity, not in
-  # the `bundle` job below. It audits the pins in tools/requirements (the same lists make_bundle.py puts in the
-  # requirements-bundled*.txt files); the bundle job only picks up the two JSON reports.
+  # the `bundle` job below. It audits the pins in tools/requirements (the same list make_bundle.py puts in
+  # requirements-bundled.txt); the bundle job takes only vulnerability-report.json from it, after signing.
   audit:
     needs: test
     runs-on: ubuntu-latest
@@ -84,15 +84,23 @@ jobs:
           python-version: "3.12"
       - name: Build bundle, SBOM and digests
         run: python3 tools/make_bundle.py dist
-      - name: Fetch the vulnerability reports (made by the read-only audit job)
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
-        with:
-          name: vulnerability-reports
-          path: dist
       - name: Sign (Sigstore keyless)
         uses: sigstore/gh-action-sigstore-python@790bc6befb9d733738f18d8f895854b453640ec9  # v3.5.0
         with:
           inputs: dist/cloudsitrep-portable.zip dist/sbom.cdx.json dist/DIGESTS.txt
+      # The audit job ran unpinned code, so what it uploaded is not trusted: it is fetched only after signing,
+      # into its own folder, and one regular JSON file is copied out. Nothing else from it reaches dist/.
+      - name: Fetch the vulnerability report (made by the read-only audit job)
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: vulnerability-reports
+          path: audit-report
+      - name: Add the vulnerability report (that one file only)
+        run: |
+          f=audit-report/vulnerability-report.json
+          if [ -L "$f" ] || [ ! -f "$f" ]; then echo "$f is not a regular file" >&2; exit 1; fi
+          python3 -I -c 'import json, sys; json.load(open(sys.argv[1], encoding="utf-8"))' "$f"
+          cp -- "$f" dist/vulnerability-report.json
       - name: Attach the assets to a draft release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -100,7 +108,7 @@ jobs:
         run: |
           shopt -s nullglob
           assets=(dist/cloudsitrep-portable.zip dist/*.sigstore.json dist/sbom.cdx.json
-                  dist/DIGESTS.txt dist/vulnerability-report*.json)
+                  dist/DIGESTS.txt dist/vulnerability-report.json)
           if draft=$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft 2>/dev/null); then
             # a re-run: only a draft may still change; a published release is immutable and stays as it is
             [ "$draft" = "true" ] || { echo "release $TAG is already published - not touching it" >&2; exit 1; }

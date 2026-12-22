@@ -6,6 +6,21 @@ Builds delivered between 0.1.0 and 0.2.0 still reported version 0.1.0; they are 
 
 ## [Unreleased]
 
+### Security
+
+- **Release pipeline:** the vulnerability report made by the separate audit job can no longer replace the files being signed. It is fetched after signing, into its own folder, and only that one file is used. The published 0.35.0 zip was compared with its source tag and the pinned PyPI packages and matches.
+- **Integrity check:** any file added inside the program folders (`cloudsitrep/`, `vendor*/`, `policies/`, `docs/`) now stops the portable zip from running (exit 5), not only added code. An added AWS SDK data file could redirect requests without being noticed. Files you save at the top of the folder are still fine.
+- **"Same command" line on Windows:** it is shown only when every value is safe to paste into both cmd.exe and PowerShell; otherwise the menu says why. Filters using `~`, `<`, `>` or `!=` therefore show no command line on Windows.
+- **`combine`** refuses a file holding rows for an account it doesn't cover, resource IDs that aren't shaped like AWS's, or far more values than a real scan. Scans from 0.30.0 on still load.
+- **Fix commands:** a value starting with `-` is never put in a command, where it would be read as an option.
+- **`update`** on Windows never runs `git` or `bash` from the current folder, and a git update takes exactly the commits it showed you.
+- **SECURITY.md** lists more of the sensitive fields the scan role can read (VPN pre-shared keys, Direct Connect keys, CloudFront origin headers and others; none is kept), and the action count is now checked by a test.
+
+### Fixed
+
+- A malformed patch schedule, Jira `Issue id`, history file or scan file no longer hangs or crashes a run.
+- A network diagram too large to draw is left out of the workbook with a note, instead of using up memory; the draw.io file and the HTML report still have it.
+
 ### Changed
 
 - **Price tables refreshed (as of 2026-12-21)** from AWS's Price List bulk API: 82 new commercial instance types and the new G7 types in GovCloud (US-West); no existing price changed. The hand-kept US East storage, snapshot, public IPv4 and load balancer prices, and the old-generation GovCloud prices, were all checked against AWS's Price List and still match.

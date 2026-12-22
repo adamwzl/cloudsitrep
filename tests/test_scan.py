@@ -2839,7 +2839,7 @@ def test_menu_validates_and_cancels_cleanly(tmp_path, monkeypatch, capsys, menu_
     assert main(["menu"]) == 1
     out = capsys.readouterr().out
     assert "Not on the list: 9, x" in out and "Unknown region(s): us-moon-1" in out and "Cancelled" in out
-    assert "--marking CUI" in out and "-s core,ssm" in out
+    assert "--marking CUI" in out and _shown("-s", "core,ssm") in out
     assert not (menu_env / ".cloudsitrep-menu.json").exists()      # nothing saved for a cancelled scan
 
     def interrupt(*_):
@@ -3172,6 +3172,12 @@ def test_export_filters_and_views():
     assert "ec2_instances" in views and "end_of_support" in views
 
 
+def _shown(*args):
+    """These arguments as the "same command" line shows them on this system (quoting differs)."""
+    from cloudsitrep.export import shell_line
+    return shell_line(list(args)).split(" ", 1)[1]
+
+
 def _sheet_no(key):
     """What to type in the export menu to pick a sheet: its title (a search; an exact title wins)."""
     from cloudsitrep import export as ex
@@ -3392,10 +3398,12 @@ def test_menu_export_typed_contains_undo_and_review_cancel(monkeypatch, capsys, 
     # All; Name~web (2 rows); u undoes it (3); Name~db (1 row, so nothing more to narrow); Excel; n = cancel
     answers = ["6", "1", _sheet_no("ec2_instances"), "1", "Name~web", "u", "Name~db", "", "n"]
     assert _sheet_menu(monkeypatch, menu_env, {"ec2_instances": rows}, answers) == 1
+    from cloudsitrep import export as ex
     out = capsys.readouterr().out
     assert "-> 2 of 3 rows" in out and "Undone: Name contains web" in out and "-> 1 of 3 rows" in out
     assert "Filters so far: Name contains db" not in out         # one row left: the loop ended
-    assert "Cancelled - nothing was written." in out and "ec2_instances.Name~db" in out
+    assert "Cancelled - nothing was written." in out
+    assert (ex.NO_COMMAND_LINE if os.name == "nt" else "ec2_instances.Name~db") in out    # ~ isn't shown on Windows
     assert not glob.glob(str(menu_env / "exports" / "*"))        # nothing written
     # the examples use this sheet's columns; the date example appears because LaunchTime holds dates
     assert "Name~web" in out and "LaunchTime>30d" in out and "LaunchTime<2025-01-01" in out
@@ -3419,7 +3427,7 @@ def test_menu_scan_summary_names_the_groups(monkeypatch, capsys, menu_env):
     monkeypatch.setattr("builtins.input", lambda *_: next(answers))
     assert main(["menu"]) == 1
     out = capsys.readouterr().out
-    assert "Scan:       Core infrastructure, Patch Manager" in out and "-s core,patching" in out
+    assert "Scan:       Core infrastructure, Patch Manager" in out and _shown("-s", "core,patching") in out
     from cloudsitrep.menu import GROUP_INFO
     from cloudsitrep.registry import GROUPS
     assert set(GROUP_INFO) == set(GROUPS)

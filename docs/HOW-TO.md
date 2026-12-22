@@ -123,7 +123,7 @@ After `git pull`, run `./tools/from-git.sh` again so `~/cloudsitrep-bundle` gets
 
 Menu choice **7. Check for updates** (or `./run.sh update`; `./run.sh update --check` only reports, exit 10 = newer release exists, 4 = GitHub not reachable) does the manual steps for you:
 
-- **A copy built from git** (`~/cloudsitrep-bundle` from `./tools/from-git.sh`): shows the incoming commits, asks, runs `git pull --ff-only` in the checkout (`~/cloudsitrep`) and rebuilds `~/cloudsitrep-bundle`. It won't pull a checkout with uncommitted changes or local commits.
+- **A copy built from git** (`~/cloudsitrep-bundle` from `./tools/from-git.sh`): shows the incoming commits, asks, fast-forwards the checkout (`~/cloudsitrep`) to exactly those commits and rebuilds `~/cloudsitrep-bundle`. It won't pull a checkout with uncommitted changes or local commits.
 - **The release zip**: downloads the new zip and `DIGESTS.txt` from github.com/adamwzl/cloudsitrep, checks the SHA-256, unpacks it beside the current folder, runs its integrity check, then swaps the folders and keeps the old one as `cloudsitrep.old`.
 - **A pip install from a git clone** (Option C): pulls the clone the same way, then tells you to run `pip install .` again in it (`pip install -e .` if you installed it editable). pip runs its own copy of the code, so the update isn't used until you do. `cloudsitrep --version` then shows the new version.
 

@@ -55,8 +55,16 @@ def _is_link(path: str) -> bool:
     return os.path.islink(path) or getattr(os.path, "isjunction", lambda p: False)(path)
 
 
+# files Windows Explorer drops into a folder on its own
+OS_DROPPINGS = ("Thumbs.db", "desktop.ini")
+
+
 def verify(verbose: bool = False) -> int:
-    """0 when every file listed in SHA256SUMS matches and there is no unlisted code file, link or build-info.json."""
+    """0 when every file listed in SHA256SUMS matches and nothing was added. In the program folders (any top-level
+    folder that holds a listed file) every unlisted file fails, data included: botocore reads its endpoints and
+    API models from there. Elsewhere (the bundle's top level, a folder of your own) an unlisted code file, link
+    or build-info.json fails, so a saved report or note doesn't stop the tool. Compiled .pyc files in a
+    __pycache__ folder are never loaded and are only counted."""
     man = os.path.join(HERE, "SHA256SUMS")
     if not os.path.isfile(man):
         print("integrity: SHA256SUMS manifest is missing - refusing to run", file=sys.stderr)
@@ -78,21 +86,28 @@ def verify(verbose: bool = False) -> int:
                 h.update(chunk)
         if h.hexdigest() != digest:
             bad.append("modified: " + rel)
+    # folded case: on Windows "Vendor-AWS" and "vendor-aws" are the same folder
+    program = {rel.split("/")[0].casefold() for rel in listed if "/" in rel}
     for d, dirs, files in os.walk(HERE):
         # os.walk lists a symlinked folder in `dirs` but does not enter it, while an import would: a link to
         # elsewhere would bring in code that was never hashed. Any link in the bundle fails.
         for name in dirs + files:
             if _is_link(os.path.join(d, name)):
                 bad.append("unexpected link: " + os.path.relpath(os.path.join(d, name), HERE).replace(os.sep, "/"))
-        if "__pycache__" in dirs and not _is_link(os.path.join(d, "__pycache__")):
-            # not walked (never loaded), only counted for the note
-            compiled += sum(f.lower().endswith(".pyc") for f in os.listdir(os.path.join(d, "__pycache__")))
-        dirs[:] = [x for x in dirs if x != "__pycache__"]
         for f in files:
             rel = os.path.relpath(os.path.join(d, f), HERE).replace(os.sep, "/")
-            if rel != "SHA256SUMS" and rel not in listed and f.lower().endswith(CODE):
+            if rel == "SHA256SUMS" or rel in listed:
+                continue
+            # only .pyc files are excused: botocore would read a data folder that is merely named __pycache__
+            if os.path.basename(d) == "__pycache__" and f.lower().endswith(".pyc"):
+                compiled += 1
+                continue
+            top, inside, _ = rel.partition("/")
+            if f.lower().endswith(CODE):
                 bad.append("unexpected code: " + rel)
-    # build-info.json is not code, but it decides what `update` does (git pull in a folder it names), so
+            elif inside and top.casefold() in program and f not in OS_DROPPINGS:
+                bad.append("unexpected file: " + rel)
+    # build-info.json is not code, but it decides what `update` does (fetch and merge in a folder it names), so
     # it is covered by the manifest like the code is: present only when listed
     if os.path.lexists(os.path.join(HERE, "build-info.json")) and "build-info.json" not in listed:
         bad.append("unexpected file: build-info.json")

@@ -4,11 +4,12 @@ The one thing CloudSitrep contacts besides AWS, and only when you start it (menu
 `./run.sh update`). Standard library only. What an update does depends on how this copy was made:
 
   git bundle      built by tools/from-git.sh (build-info.json says where the checkout is):
-                  `git pull --ff-only` in the checkout, then tools/from-git.sh rebuilds this folder
+                  fetches in the checkout, shows the new commits, fast-forwards to the last one shown,
+                  then tools/from-git.sh rebuilds this folder
   release zip     downloads the release's cloudsitrep-portable.zip and DIGESTS.txt from
                   github.com/adamwzl/cloudsitrep, checks the SHA-256, unpacks next to this folder,
                   runs the new copy's integrity check (SHA256SUMS), then swaps the folders
-  git checkout    `python -m cloudsitrep` from a clone: `git pull --ff-only` only
+  git checkout    `python -m cloudsitrep` from a clone: the same fetch and fast-forward, no rebuild
   pip install     reports the latest release and how to upgrade
 
 Nothing is changed without a yes (`--check` never changes anything). Reports and settings live in
@@ -118,6 +119,7 @@ class GitState:
     dirty: bool = False
     log: list = field(default_factory=list)
     version: str = ""
+    target: str = ""               # full SHA of the upstream as listed; only this is merged
 
 
 # ---- pure helpers (no network, no subprocess) --------------------------------------------------
@@ -381,11 +383,35 @@ def require_immutable(rel: Release) -> None:
             "follow docs/OFFLINE-UPDATE.md.")
 
 
+_WINDOWS = os.name == "nt"
+
+
+def _which(name: str) -> Optional[str]:
+    """Full path of a program on PATH, or None. Windows looks in the current folder first (for CreateProcess,
+    and for shutil.which before Python 3.12 whatever the setting below says), so a git.exe planted there would
+    run. There PATH is read here: only its absolute entries count."""
+    if not _WINDOWS:
+        return shutil.which(name)
+    os.environ["NoDefaultCurrentDirectoryInExePath"] = "1"      # inherited by git, bash and their children
+    for entry in os.environ.get("PATH", "").split(os.pathsep):
+        entry = entry.strip('"')
+        if not (os.path.isabs(entry) and os.path.splitdrive(entry)[0]):
+            continue                                            # empty, ".", relative or without a drive
+        for ext in (".exe", ".cmd", ".bat"):
+            path = os.path.join(entry, name + ext)
+            if os.path.isfile(path):
+                return path
+    return None
+
+
 def _git(src: Path, *args: str, timeout: int = 120) -> tuple:
     """(returncode, text): stdout when it worked, else stderr. Never prompts."""
+    git = _which("git")
+    if not git:
+        return 127, "git was not found on PATH"
     env = dict(os.environ, GIT_TERMINAL_PROMPT="0")
     try:
-        p = subprocess.run(["git", "-C", str(src), *args], capture_output=True, text=True,  # nosec B603 B607
+        p = subprocess.run([git, "-C", str(src), *args], capture_output=True, text=True,  # nosec B603
                            encoding="utf-8", errors="replace", timeout=timeout, env=env,
                            stdin=subprocess.DEVNULL)
     except (OSError, subprocess.SubprocessError) as e:
@@ -394,12 +420,12 @@ def _git(src: Path, *args: str, timeout: int = 120) -> tuple:
 
 
 def _have_git() -> bool:
-    return shutil.which("git") is not None
+    return _which("git") is not None
 
 
 def _rebuild(src: Path, dest: Path) -> int:
     """tools/from-git.sh DEST, output streamed. It replaces `dest` only after the new build worked."""
-    bash = shutil.which("bash")
+    bash = _which("bash")
     script = src / "tools" / "from-git.sh"
     if not bash or not script.is_file():
         print(f"  Cannot rebuild: {'bash' if not bash else str(script)} not found.")
@@ -544,12 +570,16 @@ def read_git_state(src: Path) -> GitState:
     if rc != 0:
         return st
     st.upstream = up.strip()
-    rc, counts = _git(src, "rev-list", "--left-right", "--count", "HEAD...@{u}")
+    rc, sha = _git(src, "rev-parse", "@{u}")
+    if rc != 0:
+        raise UpdateError(f"could not read {st.upstream} ({sha.strip()[:80]})")
+    st.target = sha.strip()
+    rc, counts = _git(src, "rev-list", "--left-right", "--count", f"HEAD...{st.target}")
     if rc == 0:
         st.ahead, st.behind = parse_counts(counts)
     if st.behind:
-        st.log = [ln for ln in _git(src, "log", "--oneline", "-n", "10", "HEAD..@{u}")[1].splitlines() if ln][:10]
-        rc, init = _git(src, "show", "@{u}:cloudsitrep/__init__.py")
+        st.log = [ln for ln in _git(src, "log", "--oneline", "-n", "10", f"HEAD..{st.target}")[1].splitlines() if ln][:10]
+        rc, init = _git(src, "show", f"{st.target}:cloudsitrep/__init__.py")
         m = _VERSION_LINE.search(init) if rc == 0 else None
         st.version = m.group(1) if m else ""
     return st
@@ -600,9 +630,10 @@ def git_update(inst: Install, check_only: bool, confirm: Optional[Confirm], say:
     if not (confirm and confirm(q)):
         say("Nothing was changed.")
         return Outcome(EXIT_OK)
-    rc, out = _git(src, "pull", "--ff-only", timeout=300)
+    # not `git pull`: it would fetch again and take commits that arrived after the list above was shown
+    rc, out = _git(src, "merge", "--ff-only", st.target, timeout=300)
     if rc != 0:
-        say(f"git pull failed ({out.strip()[:200]}). Nothing was changed.")
+        say(f"git merge failed ({out.strip()[:200]}). Nothing was changed.")
         return Outcome(EXIT_FAILED)
     say(f"  Pulled {st.behind} commits.")
     if not rebuild:

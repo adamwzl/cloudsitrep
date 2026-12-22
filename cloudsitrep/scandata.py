@@ -25,6 +25,11 @@ KEEP_EXTRAS = ("resumed",)
 # Files come from other people (combine), so they are limited and checked, never trusted. A big scan's data is
 # tens of MB; 256 MiB leaves a wide margin and still stops a decompression bomb.
 MAX_BYTES = 256 << 20
+# Parsed, "[]," takes ~60x its size in memory, so the values are counted before parsing. A real scan has about
+# 2 brackets and 15 commas in each ~400-byte row, so even a MAX_BYTES file stays near half of these; a file at
+# both limits needs at most about 3 GB.
+MAX_CONTAINERS = 5_000_000      # "[" and "{"
+MAX_COMMAS = 20_000_000
 _PARTITION = re.compile(r"aws(-[a-z]+)*")
 _ACCOUNT = re.compile(r"[0-9]{12}")
 _MULTI = re.compile(r"[0-9]{1,6} accounts")        # runner/combine name a multi-account result "N accounts"
@@ -34,7 +39,12 @@ _CONTROL = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\ud800-\udfff\u061c\u
 # resource IDs and Regions end up in generated commands: check their shape (lenient, any partition)
 _REGION = re.compile(r"[a-z]{2}(-[a-z]+)+-\d{1,2}")
 _ID_FIELDS = {"InstanceId": re.compile(r"(i|mi)-[0-9a-f]{1,17}"), "VolumeId": re.compile(r"vol-[0-9a-f]{1,17}"),
-              "SnapshotId": re.compile(r"snap-[0-9a-f]{1,17}"), "AllocationId": re.compile(r"eipalloc-[0-9a-f]{1,17}")}   # ImageId is left out: launch templates can hold resolve:ssm:..., and it never reaches a command
+              "SnapshotId": re.compile(r"snap-[0-9a-f]{1,17}"), "AllocationId": re.compile(r"eipalloc-[0-9a-f]{1,17}"),
+              "GroupId": re.compile(r"sg-[0-9a-f]{1,17}"), "NetworkInterfaceId": re.compile(r"eni-[0-9a-f]{1,17}"),
+              "SubnetId": re.compile(r"subnet-[0-9a-f]{1,17}")}
+# ImageId is left out: launch templates can hold resolve:ssm:..., and it never reaches a command.
+# VpcId can list several (internet gateways, ", "-joined) or be "(public)" (OpenSearch domains).
+_VPC = re.compile(r"vpc-[0-9a-f]{1,17}|\(public\)")
 
 
 class ScanDataError(Exception):
@@ -130,9 +140,18 @@ def _inflate(raw: bytes, label: str) -> bytes:
     return out
 
 
+def check_structure(data: bytes, label: str) -> None:
+    """Refuse JSON with far more values than any real scan, before parsing it (memory)."""
+    if data.count(b"[") + data.count(b"{") > MAX_CONTAINERS or data.count(b",") > MAX_COMMAS:
+        raise ScanDataError(f"{label} is not a valid scan data file: it holds far more lists and values "
+                            f"than a real scan")
+
+
 def _parse(raw: bytes, label: str):
     try:
-        doc = json.loads(_inflate(raw, label).decode("utf-8"), object_hook=_decode)
+        data = _inflate(raw, label)
+        check_structure(data, label)
+        doc = json.loads(data.decode("utf-8"), object_hook=_decode)
         if isinstance(doc, dict):
             strip_control(doc)
     except ScanDataError:
@@ -178,15 +197,26 @@ def _read_bytes(path: Path) -> bytes:
         raise ScanDataError(f"could not read {path}: {exc}") from None
 
 
-def _check_row(row: dict, bad) -> None:
+def _check_row(row: dict, bad, sheet: str = "") -> None:
     """Refuse a row whose Region or resource ID is not shaped like AWS's (empty is fine)."""
     for field, pat in _ID_FIELDS.items():
         v = row.get(field)
         if v not in (None, "") and (not isinstance(v, str) or not pat.fullmatch(v)):
             bad(field, v)
+    v = row.get("VpcId")
+    if v not in (None, "") and (not isinstance(v, str) or not all(map(_VPC.fullmatch, v.split(", ")))):
+        bad("VpcId", v)
+    v = row.get("ResourceId")     # Compute Optimizer's EC2 rows put it in a command
+    if (sheet == "compute_optimizer" and row.get("ResourceType") == "EC2 Instance" and v not in (None, "")
+            and (not isinstance(v, str) or not _ID_FIELDS["InstanceId"].fullmatch(v))):
+        bad("ResourceId", v)
     v = row.get("Region")
     if v not in (None, "", "global") and (not isinstance(v, str) or not _REGION.fullmatch(v)):
         bad("Region", v)
+
+
+def _aware(v) -> bool:
+    return isinstance(v, datetime) and v.utcoffset() is not None
 
 
 def _check(r: dict, name: str) -> None:
@@ -208,17 +238,39 @@ def _check(r: dict, name: str) -> None:
     for key, kind in (("rows", dict), ("errors", list), ("regions", list), ("collectors", list), ("extras", dict)):
         if r.get(key) is not None and not isinstance(r[key], kind):
             bad(key, type(r[key]).__name__)
-    if not all(isinstance(k, str) for k in r.get("collectors") or []):
-        bad("collectors", "")
-    for rows in (r.get("rows") or {}).values():
-        for row in rows if isinstance(rows, list) else []:
-            if isinstance(row, dict):
-                _check_row(row, bad)
-    for row in r.get("errors") or []:
-        if isinstance(row, dict):
-            _check_row({"Region": row.get("Region")}, bad)
-    if not isinstance(r.get("started"), datetime) or (r.get("finished") is not None
-                                                      and not isinstance(r["finished"], datetime)):
+    for key in ("regions", "collectors"):
+        if not all(isinstance(k, str) for k in r.get(key) or []):
+            bad(key, "")
+    for key in ("arn", "boundary", "marking", "designation"):
+        if r.get(key) is not None and not isinstance(r[key], str):
+            bad(key, r[key])
+    # A row is only ever stamped with the account that was scanned: another account's ID would put findings and
+    # fix commands under an account this file does not cover.
+    own = {a, *accts}
+
+    def check_account(row):
+        v = row.get("Account")
+        if v not in (None, "") and (not isinstance(v, str) or v not in own):
+            bad("Account (not one of this file's accounts)", v)
+    for sheet, rows in (r.get("rows") or {}).items():
+        if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
+            bad("rows of", sheet)
+        for row in rows:
+            _check_row(row, bad, sheet)
+            check_account(row)
+    for e in r.get("errors") or []:
+        if not isinstance(e, dict):
+            bad("errors entry", e)
+        _check_row({"Region": e.get("Region")}, bad)
+        for k, missing in (("Collector", ""), ("Region", ""), ("Severity", "error")):    # the report reads these
+            if not isinstance(e.setdefault(k, missing), str):
+                bad("errors entry", e)
+        if e["Collector"] != "account-access":    # names an account that could not be scanned
+            check_account(e)
+    res = (r.get("extras") or {}).get("resumed")
+    if res and not (isinstance(res, dict) and isinstance(res.get("tasks"), int) and _aware(res.get("oldest"))):
+        bad("resumed", res)
+    if not _aware(r.get("started")) or (r.get("finished") is not None and not _aware(r["finished"])):
         bad("start/finish time", r.get("started"))
 
 
@@ -232,6 +284,9 @@ def load(path: Path):
     if not isinstance(r, dict):
         raise ScanDataError(f"{name} is not a valid scan data file: no scan result")
     _check(r, name)
+    for key in ("account_name", "tool_version"):
+        if doc.get(key) is not None and not isinstance(doc[key], str):
+            raise ScanDataError(f"{name} is not a valid scan data file: bad {key}")
     try:
         load_all()
         keys = list(r.get("collectors") or [])
@@ -239,14 +294,14 @@ def load(path: Path):
         if unknown:
             print(f"  note: {Path(path).name}: skipping unknown collector(s) {', '.join(unknown)} "
                   f"(made by another version?)", file=sys.stderr)
-        res = ScanResult(account=r["account"], partition=r["partition"], arn=r.get("arn", ""),
+        res = ScanResult(account=r["account"], partition=r["partition"], arn=r.get("arn") or "",
                          regions=list(r.get("regions") or []), started=r["started"], finished=r.get("finished"),
                          rows=r.get("rows") or {}, errors=r.get("errors") or [],
                          collectors=[COLLECTORS[k] for k in keys if k in COLLECTORS],
-                         fips=bool(r.get("fips")), boundary=r.get("boundary", ""),
+                         fips=bool(r.get("fips")), boundary=r.get("boundary") or "",
                          accounts=list(r.get("accounts") or []),
-                         marking=r.get("marking", ""), designation=r.get("designation", ""),
+                         marking=r.get("marking") or "", designation=r.get("designation") or "",
                          extras=dict(r.get("extras") or {}))
     except (KeyError, AttributeError, TypeError) as exc:
         raise ScanDataError(f"{Path(path).name} is damaged: missing {exc}") from None
-    return res, doc.get("account_name", ""), str(doc.get("tool_version", ""))
+    return res, doc.get("account_name") or "", str(doc.get("tool_version") or "")

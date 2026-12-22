@@ -971,13 +971,17 @@ def canvas_size(d: Diagram, marking: str = "") -> tuple:
     return d.width, d.height + (2 * BANNER_H if marking else 0)
 
 
-def to_png(d: Diagram, scale: int = 2, marking: str = "", notes: list | None = None) -> bytes:
-    """The diagram as PNG bytes at `scale` x its logical size; `marking` adds a banner strip top and bottom."""
+def to_png(d: Diagram, scale: int = 2, marking: str = "", notes: list | None = None) -> bytes | None:
+    """The diagram as PNG bytes at `scale` x its logical size; `marking` adds a banner strip top and bottom.
+    None (with a note) when even 1x is over MAX_PIXELS."""
     lw, lh = canvas_size(d, marking)
     if lw * lh * scale * scale > MAX_PIXELS and scale > 1:
         scale = 1                                  # too big to render sharp: fall back to 1x
-    if lw * lh > MAX_PIXELS and notes is not None:
-        notes.append(f"Diagram {d.title} is very large ({lw}x{lh}); rendered anyway at 1x.")
+    if lw * lh > MAX_PIXELS:
+        if notes is not None:
+            notes.append(f"Diagram {d.title} is too large to draw as a picture ({lw}x{lh}); use the draw.io "
+                         f"file or the HTML report.")
+        return None
     oy = BANNER_H * scale if marking else 0
     c = _Canvas(lw * scale, lh * scale)
 

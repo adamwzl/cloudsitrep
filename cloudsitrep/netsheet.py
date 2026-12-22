@@ -43,9 +43,17 @@ def write_network_sheet(ws, res, diagrams: list, account_name: str, Font, notes:
         ws.cell(row=row, column=1, value=clean(d.title)).font = Font(bold=True, size=12)
         w, h = canvas_size(d, res.marking)
         # sharp when zoomed: drawn at 2x, shown at its logical size
-        ws.add_image(png_image(to_png(d, 2, res.marking, notes), w, h), f"A{row + 1}")
-        row += 2 + -(-h // ROW_PX)
-        widest = max(widest, w)
+        said: list = []
+        png = to_png(d, 2, res.marking, said)
+        if png is None:                        # too large: say so where the picture would be
+            ws.cell(row=row + 1, column=1, value=clean(said[-1]))
+            row += 3
+        else:
+            ws.add_image(png_image(png, w, h), f"A{row + 1}")
+            row += 2 + -(-h // ROW_PX)
+            widest = max(widest, w)
+        if notes is not None:
+            notes.extend(said)
         if d.hidden:
             ws.cell(row=row, column=1, value=clean(f"Not drawn on the diagram ({len(d.hidden)})")).font = Font(bold=True)
             for c, name in enumerate(HIDDEN_COLUMNS, 1):

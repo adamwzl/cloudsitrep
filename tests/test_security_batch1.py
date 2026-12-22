@@ -148,13 +148,14 @@ def test_load_accepts_real_shapes(tmp_path):
 
 def test_load_strips_control_characters(tmp_path):
     doc = _doc(rows={"ec2_instances": [{"Name": "a\x07b\x1b[31m\tc\nd\x7f", "k\x01ey": ["x\x00y", {"n": "p\x08q"}]}]},
-               errors=[{"Message": "m\x0bn"}], marking="CU\x00I", extras={"resumed": {"z\x03": "v\x03"}})
+               errors=[{"Message": "m\x0bn"}], marking="CU\x00I",
+               extras={"resumed": {"z\x03": "v\x03", "tasks": 1, "oldest": {"__dt__": "2026-12-01T00:00:00+00:00"}}})
     doc["tool_version"] = "1.0\x1b]0;x\x07"
     doc["account_name"] = "A\x07cme"
     res, name, ver = scandata.load(_write(tmp_path, doc))
     row = res.rows["ec2_instances"][0]
     assert row["Name"] == "ab[31m\tc\nd" and row["key"] == ["xy", {"n": "pq"}]
-    assert res.errors[0]["Message"] == "mn" and res.marking == "CUI" and res.extras["resumed"] == {"z": "v"}
+    assert res.errors[0]["Message"] == "mn" and res.marking == "CUI" and res.extras["resumed"]["z"] == "v"
     assert name == "Acme" and ver == "1.0]0;x"
 
 

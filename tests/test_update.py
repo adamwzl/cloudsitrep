@@ -529,19 +529,21 @@ class FakeGit:
             return 0, " M cloudsitrep/cli.py\n" if self.dirty else ""
         if a[:3] == ("rev-parse", "--abbrev-ref", "@{u}"):
             return (0, self.upstream + "\n") if self.upstream else (128, "fatal: no upstream")
+        if a == ("rev-parse", "@{u}"):
+            return 0, "f" * 40 + "\n"
         if a[0] == "rev-list":
             return 0, f"{self.ahead}\t{self.behind}\n"
         if a[0] == "log":
             return 0, "".join(f"c{i:06d} commit {i}\n" for i in range(min(self.behind, 10)))
         if a[0] == "show":
             return 0, '__version__ = "99.0.0"\n'
-        if a[0] == "pull":
+        if a[0] == "merge":
             return 0, "Fast-forward\n"
         raise AssertionError(a)
 
     @property
     def pulled(self):
-        return [c for c in self.calls if c[0] == "pull"]
+        return [c for c in self.calls if c[0] == "merge"]
 
 
 def _git_run(monkeypatch, tmp_path, kind="git-bundle", check_only=False, answer=True, pip="", **kw):
@@ -560,7 +562,7 @@ def test_git_bundle_behind_pulls_and_rebuilds(monkeypatch, tmp_path):
     out, fg, lines, asked, root, src = _git_run(monkeypatch, tmp_path)
     assert out.code == 0 and out.stop
     assert asked == [f"Pull these 3 commits and rebuild {root}?"]
-    assert fg.pulled == [("pull", "--ff-only")] and fg.rebuilds == [(src, root)]
+    assert fg.pulled == [("merge", "--ff-only", "f" * 40)] and fg.rebuilds == [(src, root)]
     assert ("fetch", "--tags", "--quiet") in fg.calls
     text = "\n".join(lines)
     assert "3 new commits on origin/main, version 99.0.0" in text and "c000000 commit 0" in text

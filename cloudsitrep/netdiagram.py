@@ -32,6 +32,7 @@ MAX_ITEMS = 8         # resources listed per subnet, then "+N more"
 MAX_SUBNETS_PER_AZ = 12
 MAX_TGWS = 6
 MAX_PEERINGS = 20
+PEER_LABEL_PX = 30 * CHAR_W     # a real pcx- ID is 21 characters; longer text from a data file is cut
 
 # kind -> (fill, outline, text)
 PALETTE = {
@@ -618,13 +619,13 @@ def _scope(account, region, d, keep=None, part=None) -> Diagram:
         right_y[a] += 16
         right_y[b] += 16
         tx = right + 16 * (n + 1)
-        lines.append(Line([(right, ya), (tx, ya), (tx, yb), (right, yb)], "peering", pid,
+        lines.append(Line([(right, ya), (tx, ya), (tx, yb), (right, yb)], "peering", fit(pid, PEER_LABEL_PX),
                           (tx + 5, (ya + yb) / 2)))
     shapes.extend(lines)
 
     # ---- title, canvas size, notes, legend
     # room for the last trunk plus its full pcx- label (labels are drawn right of the trunk)
-    label_w = max((len(pid) * CHAR_W for pid, _a, _b in peer_lines), default=0)
+    label_w = max((len(fit(pid, PEER_LABEL_PX)) * CHAR_W for pid, _a, _b in peer_lines), default=0)
     width = int(max(right + 16 * (len(peer_lines) + 1) + max(120, label_w + 20), MARGIN + 700))
     height = int(max(y, 56 + len(lane) * (NODE_H + NODE_GAP)))
     title = f"{account} {region}"

@@ -103,7 +103,8 @@ Errors names the VPC endpoint to create. `CLOUDSITREP_PROBE=off` turns the conne
 
 - **Integrity (SI-7):** every file is re-hashed against `SHA256SUMS` before anything runs. A changed,
   missing or unexpected code file (`.py .sh .cmd .bat .ps1 .pth .so .pyd .dll .pyc`) stops the run with
-  exit code 5. `run.sh verify` / `run.cmd verify` prints the result and the manifest digest, to compare with
+  exit code 5, and so does any added file at all, data included, inside the program folders (`cloudsitrep/`,
+  `vendor*/`, `policies/`, `docs/`). `run.sh verify` / `run.cmd verify` prints the result and the manifest digest, to compare with
   `DIGESTS.txt` from the release.
 - **Isolated Python:** it runs with `-I` (no `PYTHON*` variables, no user site, neither the current folder nor
   the bundle folder on the import path until the check passes), `-B` (no `.pyc` written) and `-X utf8`.

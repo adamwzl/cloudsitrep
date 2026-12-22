@@ -333,11 +333,12 @@ def load_snapshot(path: Path) -> Snapshot:
             raw = fh.read(scandata.MAX_BYTES + 1)
         if len(raw) > scandata.MAX_BYTES:
             raise ExportError(f"{path} is too large to be saved scan data (over {scandata.MAX_BYTES >> 20} MiB)")
+        scandata.check_structure(raw, str(path))
         doc = json.loads(raw.decode("utf-8"))
         if not isinstance(doc, dict) or not isinstance(doc.get("views") or {}, dict):
             raise ExportError(f"{path} is not saved scan data")
         scandata.strip_control(doc)
-    except (OSError, EOFError, ValueError, TypeError, RecursionError, MemoryError) as exc:
+    except (OSError, EOFError, ValueError, TypeError, RecursionError, MemoryError, scandata.ScanDataError) as exc:
         raise ExportError(f"could not read saved scan data {path}: {exc}") from None
     accts = doc.get("accounts") or []
     if not (isinstance(doc.get("partition", "aws"), str) and scandata._PARTITION.fullmatch(doc.get("partition", "aws"))
@@ -820,10 +821,37 @@ def report(parts: list[Part], paths: list[Path], snap: Snapshot) -> None:
         print(p)
 
 
+# Windows: what reads the same in cmd.exe and PowerShell. Anything else (& | < > ^ % ! $ ` ' " ( ) ; ~, non-ASCII)
+# means no command line is shown.
+_WIN_SAFE = re.compile(r"[A-Za-z0-9 ._:/\\@+=,-]+")
+_WIN_BARE = re.compile(r"[A-Za-z0-9._:/\\=+-]+")      # space, comma (a list in PowerShell) and @ get double quotes
+NO_COMMAND_LINE = ("(no command line shown: a value has characters that aren't safe to paste in a Windows console"
+                   " - use the menu)")
+
+
+def shell_line(args: list[str]) -> str:
+    """run.sh / run.cmd and these arguments as one line to copy, or a sentence saying why there is none."""
+    from .scandata import _CONTROL
+    args = [str(a) for a in args]
+    if any(_CONTROL.search(a) or set("\t\r\n") & set(a) for a in args):     # never to the terminal
+        return "(no command line shown: a value has control characters - use the menu)"
+    if os.name != "nt":
+        import shlex
+        return " ".join(shlex.quote(a) for a in ["./run.sh", *args])
+    out = ["run.cmd"]
+    for a in args:
+        if _WIN_BARE.fullmatch(a):
+            out.append(a)
+        elif _WIN_SAFE.fullmatch(a) and not a.endswith("\\"):    # \" would be read as a literal quote
+            out.append(f'"{a}"')
+        else:
+            return NO_COMMAND_LINE
+    return " ".join(out)
+
+
 def command_line(views: list[str], filters: list[Filter], formats: list[str], scan: bool,
                  regions: list[str] | None = None, profile: str | None = None, columns: list[str] | None = None) -> str:
-    import shlex
-    args = ["run.cmd" if os.name == "nt" else "./run.sh", "export", "-s", ",".join(views)]
+    args = ["export", "-s", ",".join(views)]
     for f in filters:
         col = f"{f.view}.{f.column}" if f.view else f.column
         args += ["--where", f"{col}{f.op}{','.join(f.values)}"]
@@ -837,7 +865,7 @@ def command_line(views: list[str], filters: list[Filter], formats: list[str], sc
             args += ["-r", ",".join(regions)]
     if profile:
         args += ["-p", profile]
-    return " ".join(shlex.quote(a) for a in args)
+    return shell_line(args)
 
 
 def list_text(output: Path) -> str:

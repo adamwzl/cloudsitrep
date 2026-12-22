@@ -62,21 +62,27 @@ def _kev_due(detail: str) -> str:
 _PLAIN = re.compile(r"[A-Za-z0-9._:/@+=,-]*")
 _OPEN, _CLOSE = "\x02", "\x03"      # wrap a quoted value that is only safe in bash; flag_commands() resolves them
 _FLAG = "# check first: a name has special characters - bash only: "
+_DASH = "\x01"                      # inside _OPEN: the value starts with "-", so a command would read it as an option
+_DASH_FLAG = "# not run: a value starts with a dash and would be read as an option: "
 BASH_ONLY = "Bash only (CloudShell, Linux). Do not paste these into PowerShell or cmd.exe."
 
 
 def _q(v) -> str:
     """shlex.quote for a value that came from AWS. Quoting is right for bash only: a value outside the plain
-    set is marked, and flag_commands() then comments out the command line that holds it."""
+    set is marked, and flag_commands() then comments out the command line that holds it. A value starting with "-"
+    is commented out in the bash form too."""
     text = str(v if v is not None else "")
-    quoted = shlex.quote(text.replace(_OPEN, "").replace(_CLOSE, ""))
+    quoted = shlex.quote(text.replace(_OPEN, "").replace(_CLOSE, "").replace(_DASH, ""))
+    if text.startswith("-"):
+        return _OPEN + _DASH + quoted + _CLOSE
     return quoted if _PLAIN.fullmatch(text) else _OPEN + quoted + _CLOSE
 
 
 def q_text(v) -> str:
     """A value inside a sentence of advice (not a command line): quoted when plain, else a pointer to the column."""
     text = str(v if v is not None else "")
-    return shlex.quote(text) if _PLAIN.fullmatch(text) else "<ID from the Resource column: it has special characters>"
+    plain = _PLAIN.fullmatch(text) and not text.startswith("-")
+    return shlex.quote(text) if plain else "<ID from the Resource column: it has special characters>"
 
 
 def _printable(text: str) -> str:
@@ -90,10 +96,19 @@ def flag_commands(cmd: str, raw: bool = False) -> str:
     be pasted by mistake into PowerShell or cmd.exe, where quoting works differently."""
     if _OPEN not in cmd:
         return cmd
-    if raw:
+    if raw and _DASH not in cmd:
         return cmd.replace(_OPEN, "").replace(_CLOSE, "")
-    cmd = re.sub(_OPEN + "(.*?)" + _CLOSE, lambda m: _OPEN + _printable(m.group(1)), cmd, flags=re.S)
-    return "\n".join(_FLAG + line.replace(_OPEN, "").strip() if _OPEN in line else line for line in cmd.split("\n"))
+    # newlines in a value are escaped first, so it can't run past the line that gets commented out
+    cmd = re.sub(_OPEN + "(.*?)" + _CLOSE, lambda m: (_DASH if m.group(1).startswith(_DASH) else _OPEN)
+                 + _printable(m.group(1).lstrip(_DASH)), cmd, flags=re.S)
+    out = []
+    for line in cmd.split("\n"):
+        if _DASH in line:
+            line = _DASH_FLAG + line.replace(_DASH, "").replace(_OPEN, "").strip()
+        elif _OPEN in line:
+            line = line.replace(_OPEN, "") if raw else _FLAG + line.replace(_OPEN, "").strip()
+        out.append(line)
+    return "\n".join(out)
 
 
 def _one_line(text) -> str:
@@ -563,7 +578,7 @@ def read_jira_epics(path: Path) -> dict[str, dict]:
             r[summ_i] if summ_i is not None and summ_i < len(r) else "")
         num = r[id_i].strip() if id_i is not None and id_i < len(r) else ""
         for gid in _CSG_ID.findall(text):
-            out.setdefault(gid, {"key": _safe(r[key_i].strip()), "id": num if num.isdigit() else "",
+            out.setdefault(gid, {"key": _safe(r[key_i].strip()), "id": num if re.fullmatch(r"[0-9]{1,18}", num) else "",
                                  "summary": _safe(r[summ_i].strip()) if summ_i is not None and summ_i < len(r) else ""})
     return out
 

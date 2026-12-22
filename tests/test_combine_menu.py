@@ -8,6 +8,7 @@ from openpyxl import load_workbook
 
 from cloudsitrep import scandata
 from cloudsitrep.cli import main
+from cloudsitrep.export import shell_line
 from cloudsitrep.registry import COLLECTORS, load_all
 from cloudsitrep.runner import ScanResult
 
@@ -134,7 +135,7 @@ def test_differing_markings_are_asked(root, monkeypatch, capsys):
     assert main(["menu"]) == 0
     printed = capsys.readouterr().out
     assert "different handling markings" in printed
-    assert "--marking 'FOR INTERNAL USE ONLY'" in printed
+    assert shell_line(["--marking", "FOR INTERNAL USE ONLY"]).split(" ", 1)[1] in printed
     made = _combined_zips(root, "A.zip", "B.zip")[0]
     with zipfile.ZipFile(made) as z:
         data = [n for n in z.namelist() if n.endswith(scandata.SUFFIX)][0]

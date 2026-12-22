@@ -274,6 +274,8 @@ def test_version_mismatch_warns(tmp_path, capsys):
     for rows in doc["result"]["rows"].values():
         for r in rows:
             r["Account"] = B
+    for e in doc["result"]["errors"]:
+        e["Account"] = B
     b = tmp_path / "b.json.gz"
     b.write_bytes(gzip.compress(json.dumps(doc).encode()))
     assert _combine(tmp_path, a, b, extra=["--no-history"]) in OK

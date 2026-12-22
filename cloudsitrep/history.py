@@ -131,6 +131,41 @@ def last_known_ips(entries: list) -> dict:
                     for e in sorted(v, key=lambda e: e["last_seen"], reverse=True)) for k, v in by.items()}
 
 
+def _day(v, size=10) -> bool:
+    try:
+        date.fromisoformat(v[:size])
+        return True
+    except (TypeError, ValueError):
+        return False
+
+
+def _well_formed(prev) -> bool:
+    """Is this the shape save() writes? A missing part or an empty value is fine (older releases wrote fewer, and
+    one odd finding must not cost the whole history); a wrong type isn't."""
+    def mapping(v):
+        return isinstance(v, dict) and all(isinstance(x, (str, type(None))) for x in v.values())
+
+    def texts(e, *need):
+        return isinstance(e, dict) and all(isinstance(e.get(k), str) for k in need)
+    if not isinstance(prev, dict):
+        return False
+    part = lambda key, kind: prev.get(key, kind())    # noqa: E731
+    seen, findings, ips = part("patch_first_seen", dict), part("findings", list), part("ip_history", list)
+    summary = part("summary", dict)
+    return (mapping(seen) and all("|" in k and _day(v, None) for k, v in seen.items())
+            and all(mapping(part(k, dict)) for k in ("patch_region", "patch_meta", "status"))
+            and isinstance(part("taken", str), str)
+            and isinstance(summary, dict)        # every figure but the status is compared as a number
+            and all(k == "status" or v is None or isinstance(v, (int, float)) for k, v in summary.items())
+            and isinstance(part("patch_fixed", list), list)
+            and isinstance(findings, list)
+            and all(texts(f, "key", "check", "severity") and all(isinstance(f.get(k), (str, type(None)))
+                                                                 for k in ("resource", "region"))
+                    and all(not f.get(k) or _day(f[k]) for k in ("first_seen", "taken")) for f in findings)
+            and isinstance(ips, list)
+            and all(isinstance(e, dict) and all(v is None or isinstance(v, str) for v in e.values()) for e in ips))
+
+
 def apply_history(res: ScanResult, folder: Path) -> None:
     """Load the previous snapshot and stamp first-seen dates on missing patches."""
     path = inside(folder, folder / f"{_key(res)}.json")
@@ -138,9 +173,9 @@ def apply_history(res: ScanResult, folder: Path) -> None:
     if path.is_file():
         try:
             prev = json.loads(path.read_text(encoding="utf-8"))
-            if prev.get("version") != VERSION:
+            if not _well_formed(prev) or prev.get("version") != VERSION:
                 prev = None
-        except (OSError, ValueError):
+        except (OSError, ValueError, RecursionError, MemoryError):
             prev = None
     today = res.started.astimezone(timezone.utc).date()
     seen = (prev or {}).get("patch_first_seen", {})
@@ -308,9 +343,11 @@ def trend(res: ScanResult, last: int = 6) -> list[dict]:
     trend_file = path.with_name(path.stem + "-trend.jsonl")
     try:
         lines = trend_file.read_text(encoding="utf-8").splitlines()[-last:]
-        return [json.loads(x) for x in lines if x.strip()]
-    except (OSError, ValueError):
+        out = [json.loads(x) for x in lines if x.strip()]
+    except (OSError, ValueError, RecursionError, MemoryError):
         return []
+    return [t for t in out if isinstance(t, dict) and isinstance(t.get("taken"), str)
+            and isinstance(t.get("compliance_pct"), (int, float, type(None)))]
 
 
 TTP_BUCKETS = ("Critical", "Important/High", "Medium/Moderate", "Low", "Unspecified")

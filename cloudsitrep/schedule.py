@@ -45,6 +45,8 @@ def _field(text: str, lo: int, hi: int, names: dict | None = None) -> set[int] |
         else:
             a = _val(part, names)
             b = hi if step > 1 else a
+        if a < lo or b > hi:             # also stops a huge range from filling memory
+            raise ValueError(text)
         out.update(range(a, b + 1, step))
     return out
 
@@ -58,17 +60,26 @@ def _val(text: str, names: dict | None) -> int:
 
 def next_run(expr: str, after: datetime, last: datetime | None = None) -> datetime | None:
     """Next time an SSM schedule expression fires after `after` (UTC), or None when it can't be
-    worked out (unsupported cron features such as L, W or #)."""
+    worked out (unsupported cron features such as L, W or #, or values out of range)."""
+    try:
+        return _next_run(expr, after, last)
+    except (ValueError, OverflowError):
+        return None
+
+
+def _next_run(expr: str, after: datetime, last: datetime | None) -> datetime | None:
     expr = (expr or "").strip()
     after = after.astimezone(timezone.utc)
     m = _RATE.match(expr)
     if m:
         n, unit = int(m.group(1)), m.group(2).lower().rstrip("s")
+        if n == 0:
+            return None
         step = timedelta(minutes=n) if unit == "minute" else timedelta(hours=n) if unit == "hour" else timedelta(days=n)
         base = (last.astimezone(timezone.utc) if isinstance(last, datetime) else after)
         nxt = base + step
-        while nxt <= after:
-            nxt += step
+        if nxt <= after:
+            nxt += step * ((after - nxt) // step + 1)
         return nxt
     m = _AT.match(expr)
     if m:
@@ -82,15 +93,12 @@ def next_run(expr: str, after: datetime, last: datetime | None = None) -> dateti
         parts.append("*")
     if len(parts) != 6 or any(c in "".join(parts) for c in "LW#"):
         return None
-    try:
-        minutes = _field(parts[0], 0, 59) or set(range(60))
-        hours = _field(parts[1], 0, 23) or set(range(24))
-        dom = _field(parts[2], 1, 31)
-        months = _field(parts[3], 1, 12, _MON)
-        dow = _field(parts[4], 1, 7, _DOW)
-        years = _field(parts[5], 1970, 2199)
-    except ValueError:
-        return None
+    minutes = _field(parts[0], 0, 59) or set(range(60))
+    hours = _field(parts[1], 0, 23) or set(range(24))
+    dom = _field(parts[2], 1, 31)
+    months = _field(parts[3], 1, 12, _MON)
+    dow = _field(parts[4], 1, 7, _DOW)
+    years = _field(parts[5], 1970, 2199)
     day = after.replace(hour=0, minute=0, second=0, microsecond=0)
     for _ in range(0, 366 * 2):
         aws_dow = (day.weekday() + 1) % 7 + 1          # AWS: 1 = Sunday

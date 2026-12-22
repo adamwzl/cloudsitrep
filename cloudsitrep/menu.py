@@ -14,7 +14,6 @@ from __future__ import annotations
 
 import json
 import os
-import shlex
 import shutil
 import textwrap
 from pathlib import Path
@@ -279,7 +278,7 @@ def _describe_regions(regions: list[str]) -> str:
 
 def command_line(s: dict) -> str:
     """The run.sh / run.cmd command that repeats these choices (for cron, scheduled tasks, runbooks)."""
-    args = ["run.cmd" if os.name == "nt" else "./run.sh"]
+    args = []
     if s.get("profile"):
         args += ["-p", s["profile"]]
     args += ["-s", ",".join(s["services"]), "-r", ",".join(s["regions"]), "-f", ",".join(s["formats"])]
@@ -294,7 +293,8 @@ def command_line(s: dict) -> str:
     from .cli import default_output
     if s.get("output") and Path(s["output"]).expanduser() != Path(default_output()).expanduser():
         args += ["-o", s["output"]]
-    return " ".join(shlex.quote(a) for a in args)
+    from .export import shell_line
+    return shell_line(args)
 
 
 def _profile(last: dict) -> str | None:
@@ -1210,11 +1210,11 @@ def _combine_menu(last: dict) -> int | None:
 
     def confirm(s):
         chosen = s["chosen"]
-        args = ["run.cmd" if os.name == "nt" else "./run.sh", "combine"] + [str(p) for p, _, _, _ in chosen]
+        args = ["combine"] + [str(p) for p, _, _, _ in chosen]
         args += ["-n", s["name"]]
         if s["marking"]:
             args += ["--marking", s["marking"]]
-        s["argv"] = args[2:]
+        s["argv"] = args[1:]
         if out != Path(default_output()).expanduser():
             args += ["-o", str(out)]
         _title("Ready to combine")
@@ -1222,7 +1222,8 @@ def _combine_menu(last: dict) -> int | None:
             _say(_scan_line(item), prefix="  ", hang=4)
         print(f"  Name:    {s['name']}")
         print(f"  Folder:  {out}")
-        print("  Same combine from the command line:\n    " + " ".join(shlex.quote(a) for a in args), flush=True)
+        from .export import shell_line
+        print("  Same combine from the command line:\n    " + shell_line(args), flush=True)
         if not _yes("Combine now?", True):
             print("Cancelled - nothing was written.")
             raise _Done(1)
