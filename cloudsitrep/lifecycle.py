@@ -21,10 +21,12 @@ from __future__ import annotations
 
 import csv
 import os
+import re
 from datetime import date, datetime
 from functools import lru_cache
 from pathlib import Path
 
+from .osinfo import TableUnavailable, load_support_table
 from .runner import ScanResult
 
 SOON_DAYS = 180          # "ends within" window for planning
@@ -74,18 +76,53 @@ def emr_support(label: str, today: date) -> tuple[str, str | None, str | None, s
 
 
 @lru_cache(maxsize=4)
-def _csv(name: str, env: str) -> tuple:
+def _csv(name: str, env: str, *columns: str) -> tuple:
     path = os.environ.get(env) or str(DATA / name)
-    with open(path, newline="", encoding="utf-8") as fh:
-        return tuple(csv.DictReader(fh))
+    try:
+        with open(path, newline="", encoding="utf-8") as fh:
+            rows = tuple(csv.DictReader(fh))
+        if not rows or any(r.get(c) is None for r in rows for c in columns):
+            raise ValueError("no rows, or a column is missing")
+    except (OSError, ValueError, csv.Error) as exc:
+        raise TableUnavailable(f"{path} could not be read ({exc})") from exc
+    return rows
 
 
 def lambda_runtimes() -> dict[str, dict]:
-    return {r["runtime"]: r for r in _csv("lambda_runtimes.csv", "CLOUDSITREP_LAMBDA_RUNTIMES_CSV")}
+    return {r["runtime"]: r for r in _csv("lambda_runtimes.csv", "CLOUDSITREP_LAMBDA_RUNTIMES_CSV",
+                                          "runtime", "name", "deprecation")}
 
 
 def engine_support() -> list[dict]:
-    return list(_csv("engine_support.csv", "CLOUDSITREP_ENGINE_SUPPORT_CSV"))
+    return list(_csv("engine_support.csv", "CLOUDSITREP_ENGINE_SUPPORT_CSV", "service", "engine", "version",
+                     "standard_support_ends", "extended_support_ends", "note"))
+
+
+# table -> (scanned rows that need it, reader, the check that can't run without it)
+TABLES = {
+    "os_support": (("ec2_instances", "workspaces"), load_support_table,
+                   "Operating system past or near end of support"),
+    "lambda_runtimes": (("lambda_functions",), lambda_runtimes, "Lambda runtime deprecated or ending soon"),
+    "engine_support": (("elasticache_clusters", "opensearch_domains"), engine_support,
+                       "ElastiCache and OpenSearch end of standard support"),
+}
+
+
+def check_tables(res: ScanResult) -> set[str]:
+    """Names of the bundled tables this scan needs and can't read, each recorded once in Scan Errors."""
+    broken = set()
+    for name, (keys, read, check) in TABLES.items():
+        if not any(res.rows.get(k) for k in keys):
+            continue
+        try:
+            read()
+        except TableUnavailable as exc:
+            broken.add(name)
+            if not any(e.get("Collector") == name for e in res.errors):
+                res.errors.append({"Account": res.account, "Collector": name, "Region": "global", "Severity": "error",
+                                   "Code": "TableUnavailable",
+                                   "Message": f"{exc}; not checked: {check}"[:500]})
+    return broken
 
 
 def _d(v) -> date | None:
@@ -132,20 +169,25 @@ def support_rows(res: ScanResult, today: date | None = None) -> list[dict]:
                     "DaysLeft": (_d(std) - today).days if _d(std) else None, "Note": note, "Source": source,
                     "Account": acct or res.account, "Region": region or ""})
 
+    def add_os(rtype, rid, name, row):
+        sup = str(row.get("OSSupport") or "")
+        if not sup:
+            return
+        dates = re.findall(r"\d{4}-\d{2}-\d{2}", sup)
+        end = _d(dates[-1]) if dates else None          # the real date, judged like everything else
+        status = classify(today, end) if end else SOON if sup.startswith("Support ends") else PAST
+        add(rtype, rid, name, row.get("Region"), row.get("Account"), row.get("OS"), status, end, None, sup,
+            "os_support.csv")
+
     for i in R.get("ec2_instances", []):
-        sup = str(i.get("OSSupport") or "")
-        if sup:
-            add("EC2 Instance", i.get("InstanceId"), i.get("Name"), i.get("Region"), i.get("Account"),
-                i.get("OS"), SOON if sup.startswith("Support ends") else PAST, None, None, sup, "os_support.csv")
+        add_os("EC2 Instance", i.get("InstanceId"), i.get("Name"), i)
 
     for w in R.get("workspaces", []):        # the desktop OS, like an EC2 instance (not SSM-managed, so no live inventory)
-        sup = str(w.get("OSSupport") or "")
-        if sup:
-            add("WorkSpace", w.get("WorkspaceId"), w.get("UserName"), w.get("Region"), w.get("Account"),
-                w.get("OS"), SOON if sup.startswith("Support ends") else PAST, None, None, sup, "os_support.csv")
+        add_os("WorkSpace", w.get("WorkspaceId"), w.get("UserName"), w)
 
-    runtimes = lambda_runtimes()
-    for f in R.get("lambda_functions", []):
+    broken = check_tables(res)
+    runtimes = {} if "lambda_runtimes" in broken else lambda_runtimes()
+    for f in [] if "lambda_runtimes" in broken else R.get("lambda_functions", []):
         rt = str(f.get("Runtime") or "")
         if not rt or rt == "Image":
             continue
@@ -212,7 +254,7 @@ def support_rows(res: ScanResult, today: date | None = None) -> list[dict]:
             f"platform branch {e.get('PlatformBranch') or '?'}: {branch or 'lifecycle unknown'}",
             "elasticbeanstalk:DescribePlatformVersion")
 
-    table = engine_support()
+    table = [] if "engine_support" in broken else engine_support()
     seen_cache = set()
     for c in R.get("elasticache_clusters", []):
         eng, ver = str(c.get("Engine") or "").lower(), str(c.get("EngineVersion") or "")
@@ -235,7 +277,7 @@ def support_rows(res: ScanResult, today: date | None = None) -> list[dict]:
             add("OpenSearch Domain", d.get("DomainName"), d.get("DomainName"), d.get("Region"), d.get("Account"),
                 raw, classify(today, row["standard_support_ends"], row["extended_support_ends"]),
                 row["standard_support_ends"], row["extended_support_ends"], row["note"], "engine_support.csv")
-        elif eng:
+        elif eng and table:
             add("OpenSearch Domain", d.get("DomainName"), d.get("DomainName"), d.get("Region"), d.get("Account"),
                 raw, SUPPORTED, None, None, "no end of support announced", "engine_support.csv")
 

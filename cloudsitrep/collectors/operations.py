@@ -3,6 +3,8 @@
 Everything here is read-only metadata. Secrets Manager rows carry names and rotation dates only,
 never secret values (no GetSecretValue permission is requested).
 """
+import json
+
 from botocore.exceptions import ClientError
 
 from ..registry import collector
@@ -120,7 +122,13 @@ def ecs_clusters(ctx):
     arns = list(paginate(ecs, "list_clusters", "clusterArns"))
     rows = []
     for i in range(0, len(arns), 100):
-        for c in ecs.describe_clusters(clusters=arns[i:i + 100]).get("clusters", []):
+        resp = ctx.try_call(f"ecs:DescribeClusters ({len(arns[i:i + 100])} clusters)", ecs.describe_clusters,
+                            clusters=arns[i:i + 100], default={})
+        for f in resp.get("failures") or []:
+            reason = f.get("reason") or "Failure"    # MISSING: deleted since it was listed
+            ctx.note(reason, f"ecs:DescribeClusters {f.get('arn', '')}: {reason} {f.get('detail', '')}".strip(),
+                     severity="info" if reason == "MISSING" else "partial")
+        for c in resp.get("clusters", []):
             rows.append({
                 "ClusterName": c.get("clusterName"),
                 "Status": c.get("status"),
@@ -227,18 +235,27 @@ def efs_filesystems(ctx):
 def sqs_queues(ctx):
     sqs = ctx.client("sqs")
     rows = []
-    for url in paginate(sqs, "list_queues", "QueueUrls"):
+    # MaxResults (the paginator's PageSize) must be set, or ListQueues returns no NextToken after 1,000
+    for url in paginate(sqs, "list_queues", "QueueUrls", PaginationConfig={"PageSize": 1000}):
         a = ctx.try_call(f"sqs:GetQueueAttributes {url}", sqs.get_queue_attributes, QueueUrl=url,
                          AttributeNames=["ApproximateNumberOfMessages", "ApproximateNumberOfMessagesNotVisible",
                                          "RedrivePolicy", "KmsMasterKeyId", "SqsManagedSseEnabled",
-                                         "FifoQueue", "MessageRetentionPeriod"],
-                         default={}).get("Attributes", {})
+                                         "FifoQueue", "MessageRetentionPeriod", "QueueArn"],
+                         default=None)
+        unread = a is None
+        a = (a or {}).get("Attributes", {})
+        try:
+            target = json.loads(a.get("RedrivePolicy") or "{}").get("deadLetterTargetArn", "")
+        except (ValueError, AttributeError):
+            target = ""
         rows.append({
             "QueueName": url.rsplit("/", 1)[-1],
-            "Fifo": a.get("FifoQueue") == "true",
+            "Fifo": url.endswith(".fifo") if unread else a.get("FifoQueue") == "true",
             "MessagesVisible": a.get("ApproximateNumberOfMessages"),
             "MessagesInFlight": a.get("ApproximateNumberOfMessagesNotVisible"),
-            "DeadLetterQueue": bool(a.get("RedrivePolicy")),
+            "DeadLetterQueue": None if unread else bool(a.get("RedrivePolicy")),
+            "_arn": a.get("QueueArn", ""),
+            "_redrive_target": target,
             "Encryption": "KMS" if a.get("KmsMasterKeyId") else
             "SQS-managed" if a.get("SqsManagedSseEnabled") == "true" else ("none" if a else ""),
             "RetentionDays": round(int(a["MessageRetentionPeriod"]) / 86400, 1)

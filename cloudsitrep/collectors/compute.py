@@ -101,7 +101,10 @@ def ec2_instances(ctx):
             "IamInstanceProfile": (i.get("IamInstanceProfile") or {}).get("Arn", "").split("/")[-1],
             "IMDSv2Required": (i.get("MetadataOptions") or {}).get("HttpTokens") == "required",
             "SecurityGroups": join(g["GroupId"] for g in i.get("SecurityGroups", [])),
-            "RootVolumes": join(b["Ebs"]["VolumeId"] for b in i.get("BlockDeviceMappings", []) if "Ebs" in b),
+            "RootVolumes": join(b["Ebs"]["VolumeId"] for b in i.get("BlockDeviceMappings", [])
+                                if "Ebs" in b and b.get("DeviceName") == i.get("RootDeviceName")),
+            "OtherVolumes": join(b["Ebs"]["VolumeId"] for b in i.get("BlockDeviceMappings", [])
+                                 if "Ebs" in b and b.get("DeviceName") != i.get("RootDeviceName")),
             "LaunchTime": i.get("LaunchTime"),
             "StoppedSince": _stopped_since(i),
             "Tags": tags_str(i.get("Tags")),

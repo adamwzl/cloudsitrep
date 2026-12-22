@@ -27,13 +27,28 @@ WINDOWS_BUILDS = {
 WARN_DAYS = 365   # flag releases whose support ends within this many days
 
 
+class TableUnavailable(RuntimeError):
+    """A bundled support table (or its override) is missing or damaged."""
+
+
 def load_support_table(path: str | None = None) -> list[dict]:
     import csv
+    import datetime as dt
     import os
     from pathlib import Path
     src = path or os.environ.get("CLOUDSITREP_OS_SUPPORT_CSV") or str(Path(__file__).parent / "data" / "os_support.csv")
-    with open(src, newline="", encoding="utf-8") as fh:
-        return list(csv.DictReader(fh))
+    try:
+        with open(src, newline="", encoding="utf-8") as fh:
+            rows = list(csv.DictReader(fh))
+        if not rows:
+            raise ValueError("no rows")
+        for r in rows:
+            if not r.get("os") or r.get("meaning") is None:
+                raise ValueError("a row has no os or meaning")
+            dt.date.fromisoformat(r.get("support_ends") or "")
+    except (OSError, ValueError, csv.Error) as exc:
+        raise TableUnavailable(f"{src} could not be read ({exc})") from exc
+    return rows
 
 
 def support_status(os_name: str, today=None, table: list[dict] | None = None) -> str:
@@ -71,7 +86,7 @@ def support_table_as_of(table: list[dict] | None = None) -> str:
 
 try:
     _TABLE = load_support_table()
-except OSError:   # missing/unreadable file: no flags rather than a crash
+except TableUnavailable:   # no flags rather than a crash; lifecycle.check_tables records it
     _TABLE = []
 
 # Windows 11 build -> feature version. SSM reports the build as PlatformVersion (10.0.22631);

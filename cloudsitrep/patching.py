@@ -45,13 +45,44 @@ def noncompliance_reasons(p: dict) -> list[str]:
         out.append(f"{p['InstalledPendingReboot']} installed, reboot pending")
     return out
 
+UNKNOWN_PATCH = "Unknown (patch data unreadable)"
+
+
+def urgent(d: dict) -> bool:
+    """A patch detail that counts towards "overdue": known-exploited, critical/important/high or security."""
+    return bool(d.get("KnownExploited") or str(d.get("Severity", "")).lower() in ("critical", "important", "high")
+                or "secur" in str(d.get("Classification", "")).lower())
+
+
+def ec2_scanned(res: ScanResult, account: str, region: str) -> bool:
+    """Was the EC2 instance list read for this account and region?"""
+    return any(c.key == "ec2_instances" for c in res.collectors) and not any(
+        e.get("Collector") == "ec2_instances" and e.get("Severity") not in ("info", "partial")
+        and (e.get("Account", res.account), e.get("Region", "")) == (account, region) for e in res.errors)
+
+
+def instance_key(res: ScanResult, row: dict) -> tuple[str, str]:
+    return str(row.get("Account") or res.account), str(row.get("InstanceId"))
+
+
+def gone_instances(res: ScanResult) -> set[tuple[str, str]]:
+    """(account, ID) of i- instances Patch Manager still lists although EC2, which was read, no longer has them."""
+    have = {instance_key(res, i) for i in res.rows.get("ec2_instances", []) if i.get("State") != "terminated"}
+    out = set()
+    for row in res.rows.get("patch_compliance", []) + res.rows.get("patch_details", []):
+        key = instance_key(res, row)
+        if key[1].startswith("i-") and key not in have and ec2_scanned(res, key[0], row.get("Region", "")):
+            out.add(key)
+    return out
+
+
 _SEV_ORDER = {"critical": 0, "important": 1, "high": 2, "medium": 3, "moderate": 4, "low": 5}
 
 
 def enrich(res: ScanResult) -> None:
     """Mark patch rows that fix a CISA known-exploited vulnerability (idempotent)."""
     from .kev import KevUnavailable, catalog, known_exploited, ransomware
-    if res.rows.get("patch_details"):
+    if res.rows.get("patch_details") or res.rows.get("inspector"):
         try:
             catalog()
         except KevUnavailable as exc:
@@ -84,37 +115,51 @@ def _baseline_names(res: ScanResult) -> dict[str, str]:
 
 
 def status_rows(res: ScanResult) -> list[dict]:
-    """One row per EC2 instance (not terminated) plus SSM-managed non-EC2 servers (mi-)."""
+    """One row per EC2 instance (not terminated) plus SSM-managed non-EC2 servers (mi-). An i- instance whose
+    EC2 list wasn't read has State "EC2 state unknown"."""
     R = res.rows
-    pc = {p["InstanceId"]: p for p in R.get("patch_compliance", [])}
-    detail_counts = Counter(p["InstanceId"] for p in R.get("patch_details", []))
-    kev_missing, oldest = Counter(), {}
+    pc = {instance_key(res, p): p for p in R.get("patch_compliance", [])}
+    detail_counts = Counter(instance_key(res, p) for p in R.get("patch_details", []))
+    kev_missing, oldest, available = Counter(), {}, set()
     for d in R.get("patch_details", []):
+        key = instance_key(res, d)
+        if d.get("State") == "Security update available":
+            available.add(key)
         if d.get("State") in ("Missing", "Failed"):
             if d.get("KnownExploited"):
-                kev_missing[d["InstanceId"]] += 1
+                kev_missing[key] += 1
             if isinstance(d.get("DaysMissing"), int):
-                oldest[d["InstanceId"]] = max(oldest.get(d["InstanceId"], 0), d["DaysMissing"])
+                oldest[key] = max(oldest.get(key, 0), d["DaysMissing"])
     unreadable = _unreadable(res, "patch_compliance")
     names = _baseline_names(res)
-    ec2 = {i["InstanceId"]: i for i in R.get("ec2_instances", []) if i.get("State") != "terminated"}
+    ec2 = {instance_key(res, i): i for i in R.get("ec2_instances", []) if i.get("State") != "terminated"}
+    gone = gone_instances(res)
     rows = []
-    for iid in list(ec2) + [k for k in pc if k not in ec2]:
-        i, p = ec2.get(iid, {}), pc.get(iid)
+    for key in list(ec2) + [k for k in pc if k not in ec2 and k not in gone]:
+        iid = key[1]
+        i, p = ec2.get(key, {}), pc.get(key)
         region = i.get("Region") or (p or {}).get("Region", "")
         reasons: list[str] = []
         if p:
             reasons = noncompliance_reasons(p)
+            pend = _n(p.get("InstalledPendingReboot"))
+            # critical/security/other non-compliant counts include patches waiting for a reboot
+            reboot_only = (pend and key not in available
+                           and not any(_n(p.get(k)) for k in ("MissingCount", "FailedCount", "InstalledRejected"))
+                           and max(_n(p.get("CriticalMissing")), _n(p.get("SecurityMissing")))
+                           + _n(p.get("OtherNonCompliant")) <= pend)
             if p.get("PatchStatus") == "Never scanned":
                 status = "Never scanned"
-            elif reasons and not (len(reasons) == 1 and _n(p.get("InstalledPendingReboot"))):
+            elif p.get("PatchStatus") == UNKNOWN_PATCH:
+                status = UNKNOWN_PATCH
+            elif reasons and not reboot_only:
                 status = "Non-compliant"
             elif reasons:
                 status = "Reboot pending"      # only a reboot is outstanding; AWS still says NON_COMPLIANT
             else:
                 status = "Compliant"
         elif (i.get("Account", res.account), region) in unreadable or "patch_compliance" not in R:
-            status = "Unknown (patch data unreadable)"
+            status = UNKNOWN_PATCH
         else:
             status = "Not managed (no SSM agent)"
         p = p or {}
@@ -125,7 +170,7 @@ def status_rows(res: ScanResult) -> list[dict]:
             "Name": i.get("Name") or p.get("InstanceName", ""),
             "Account": i.get("Account") or p.get("Account", ""),
             "Region": region,
-            "State": i.get("State", "managed (non-EC2)"),
+            "State": i.get("State", "EC2 state unknown" if iid.startswith("i-") else "managed (non-EC2)"),
             "OS": i.get("OS") or p.get("Platform", ""),
             "PatchStatus": status,
             "Why": "; ".join(reasons),
@@ -135,8 +180,8 @@ def status_rows(res: ScanResult) -> list[dict]:
             "FailedCount": p.get("FailedCount", ""),
             "RejectedInstalled": p.get("InstalledRejected", ""),
             "OtherNonCompliant": p.get("OtherNonCompliant", ""),
-            "KnownExploitedMissing": kev_missing.get(iid, 0) if detail_counts.get(iid) else "",
-            "OldestMissingDays": oldest.get(iid, ""),
+            "KnownExploitedMissing": kev_missing.get(key, 0) if detail_counts.get(key) else "",
+            "OldestMissingDays": oldest.get(key, ""),
             "PendingReboot": p.get("InstalledPendingReboot", ""),
             "LastOperation": p.get("LastOperation", ""),
             "LastOperationDate": p.get("LastOperationEnd", ""),
@@ -147,7 +192,7 @@ def status_rows(res: ScanResult) -> list[dict]:
             "SSMAgent": p.get("SSMAgent") or ("" if p else i.get("SSMAgent", "Not managed")),
             "AgentVersion": p.get("AgentVersion", ""),
             "RebootOption": p.get("RebootOption", ""),
-            "PatchDetails": f"{detail_counts[iid]} patches" if detail_counts.get(iid) else "",
+            "PatchDetails": f"{detail_counts[key]} patches" if detail_counts.get(key) else "",
         })
     order = {s: n for n, s in enumerate(STATUSES)}
     rows.sort(key=lambda r: (order.get(r["PatchStatus"], 9), -(r["KnownExploitedMissing"] or 0),
@@ -160,8 +205,10 @@ def status_rows(res: ScanResult) -> list[dict]:
 def missing_patch_rows(res: ScanResult) -> list[dict]:
     """Every missing or failed patch across the fleet, with the instances that need it."""
     groups: dict[tuple, dict] = {}
+    gone = gone_instances(res)
     for p in res.rows.get("patch_details", []):
-        if p.get("State") not in ("Missing", "Failed"):
+        who = instance_key(res, p)
+        if p.get("State") not in ("Missing", "Failed") or who in gone:
             continue
         key = (p.get("Title", ""), p.get("KBId", ""))
         g = groups.setdefault(key, {"Title": key[0], "KBId": key[1], "Classification": p.get("Classification", ""),
@@ -170,8 +217,8 @@ def missing_patch_rows(res: ScanResult) -> list[dict]:
                                     "_missing": set(), "_failed": set(), "_names": {}, "_days": 0})
         if isinstance(p.get("DaysMissing"), int):
             g["_days"] = max(g["_days"], p["DaysMissing"])
-        (g["_failed"] if p.get("State") == "Failed" else g["_missing"]).add(p["InstanceId"])
-        g["_names"][p["InstanceId"]] = p.get("InstanceName") or p["InstanceId"]
+        (g["_failed"] if p.get("State") == "Failed" else g["_missing"]).add(who)
+        g["_names"][who] = p.get("InstanceName") or p["InstanceId"]
     out = []
     for g in groups.values():
         ids = sorted(g["_missing"] | g["_failed"], key=lambda x: g["_names"][x].lower())
@@ -194,13 +241,16 @@ def dashboard(res: ScanResult) -> dict:
     scanned = sum(counts[s] for s in ("Non-compliant", "Reboot pending", "Compliant"))
     num = lambda v: v if isinstance(v, int) else 0  # noqa: E731
 
+    def missing(r, field):      # a non-compliant count is "missing" only when something is missing or failed
+        return num(r[field]) if num(r["MissingCount"]) or num(r["FailedCount"]) else 0
+
     def breakdown(field):
         table = defaultdict(Counter)
         crit = Counter()
         for r in in_scope:
             k = r[field] or "(unknown)"
             table[k][r["PatchStatus"]] += 1
-            crit[k] += num(r["CriticalMissing"])
+            crit[k] += missing(r, "CriticalMissing")
         return [{"Group": k, "Instances": sum(c.values()), "Compliant": c["Compliant"],
                  "Non-compliant": c["Non-compliant"] + c["Reboot pending"], "Never scanned": c["Never scanned"],
                  "Not managed": c["Not managed (no SSM agent)"], "Critical missing": crit[k],
@@ -213,8 +263,8 @@ def dashboard(res: ScanResult) -> dict:
         "status": [(s, counts.get(s, 0)) for s in STATUSES],
         "compliance_pct": round(100 * counts["Compliant"] / scanned) if scanned else None,   # AWS's definition
         "scanned": scanned,
-        "critical": sum(num(r["CriticalMissing"]) for r in in_scope),
-        "security": sum(num(r["SecurityMissing"]) for r in in_scope),
+        "critical": sum(missing(r, "CriticalMissing") for r in in_scope),
+        "security": sum(missing(r, "SecurityMissing") for r in in_scope),
         "missing": sum(num(r["MissingCount"]) for r in in_scope),
         "failed": sum(num(r["FailedCount"]) for r in in_scope),
         "reboot": sum(1 for r in in_scope if num(r["PendingReboot"])),

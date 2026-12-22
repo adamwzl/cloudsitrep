@@ -2,6 +2,7 @@ import csv
 import io
 import json
 import time
+from datetime import datetime
 from urllib.parse import unquote
 
 from botocore.exceptions import ClientError
@@ -92,6 +93,14 @@ def _privilege(details: dict) -> dict:
     return result
 
 
+def _same_time(reported, created) -> bool:
+    """Does the report's user_creation_time match the user's CreateDate? True when either can't be read."""
+    try:
+        return abs((datetime.fromisoformat(str(reported).replace("Z", "+00:00")) - created).total_seconds()) < 2
+    except (ValueError, TypeError):
+        return True
+
+
 def _val(v):
     return "" if v in (None, "N/A", "no_information", "not_supported") else v
 
@@ -108,8 +117,14 @@ def iam_users(ctx):
         note = ""
     privileged = _privilege(_auth_details(ctx))
     rows = []
+    absent = []
     for u in _auth_details(ctx)["UserDetailList"]:
         r = report.get(u["UserName"], {})
+        unread = note
+        # an older report can lack a new user, or hold a deleted user of the same name
+        if report and (not r or not _same_time(r.get("user_creation_time"), u.get("CreateDate"))):
+            r, unread = {}, "<not in credential report>"
+            absent.append(u["UserName"])
         k1, k2 = r.get("access_key_1_active") == "true", r.get("access_key_2_active") == "true"
         key_ages = [days_since(_val(r.get(f"access_key_{n}_last_rotated")))
                     for n, active in ((1, k1), (2, k2)) if active]
@@ -117,7 +132,7 @@ def iam_users(ctx):
             "UserName": u["UserName"],
             "Arn": u["Arn"],
             "CreateDate": u.get("CreateDate"),
-            "ConsoleAccess": r.get("password_enabled") == "true" if r else note,
+            "ConsoleAccess": r.get("password_enabled") == "true" if r else unread,
             "MFAEnabled": r.get("mfa_active") == "true" if r else "",
             "PasswordLastUsed": _val(r.get("password_last_used")),
             "ActiveAccessKeys": int(k1) + int(k2) if r else "",
@@ -131,6 +146,9 @@ def iam_users(ctx):
             "InlinePolicies": join(p["PolicyName"] for p in u.get("UserPolicyList", [])),
             "PermissionsBoundary": (u.get("PermissionsBoundary") or {}).get("PermissionsBoundaryArn", ""),
         })
+    if absent:
+        ctx.note("CredentialReportStale", f"{len(absent)} user(s) are not in the IAM credential report (it can be "
+                 f"up to 4 hours old), so MFA and key data were not checked: {join(absent[:10])}")
     return rows
 
 

@@ -26,8 +26,12 @@ def catalog() -> dict[str, dict]:
     src = os.environ.get("CLOUDSITREP_KEV_FILE") or str(DATA / "kev.csv")
     try:
         with open(src, newline="", encoding="utf-8") as fh:
-            rows = {r["cveID"].upper(): r for r in csv.DictReader(fh) if r.get("cveID")}
-    except (OSError, KeyError, csv.Error) as exc:
+            found = [r for r in csv.DictReader(fh) if any(r.values())]
+        bad = next((r.get("cveID") for r in found if not _CVE.fullmatch(r.get("cveID") or "")), None)
+        if bad is not None or (found and "cveID" not in found[0]):
+            raise ValueError(f"invalid CVE ID {bad!r}")
+        rows = {r["cveID"].upper(): r for r in found}
+    except (OSError, KeyError, ValueError, csv.Error) as exc:      # ValueError: also bad UTF-8
         raise KevUnavailable(f"CISA KEV catalog {src} could not be read ({exc}); known-exploited "
                              "patches can't be flagged") from exc
     if not rows:

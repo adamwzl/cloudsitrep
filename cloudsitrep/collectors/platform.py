@@ -12,7 +12,9 @@ def opensearch_domains(ctx):
     names = [d["DomainName"] for d in os_.list_domain_names().get("DomainNames", [])]
     rows = []
     for i in range(0, len(names), 5):  # DescribeDomains takes up to 5 names
-        for d in os_.describe_domains(DomainNames=names[i:i + 5]).get("DomainStatusList", []):
+        batch = names[i:i + 5]
+        for d in ctx.try_call(f"es:DescribeDomains {', '.join(batch)}", os_.describe_domains, DomainNames=batch,
+                              default={}).get("DomainStatusList", []):
             cc = d.get("ClusterConfig", {})
             ep = d.get("DomainEndpointOptions", {})
             vpc = d.get("VPCOptions") or {}
@@ -46,7 +48,9 @@ def eks_clusters(ctx):
     eks = ctx.client("eks")
     rows = []
     for name in paginate(eks, "list_clusters", "clusters"):
-        c = eks.describe_cluster(name=name)["cluster"]
+        c = ctx.try_call(f"eks:DescribeCluster {name}", eks.describe_cluster, name=name, default={}).get("cluster")
+        if not c:           # noted; no row rather than one that reads as an unsupported version
+            continue
         vpc = c.get("resourcesVpcConfig", {})
         logs = [t for lg in c.get("logging", {}).get("clusterLogging", []) if lg.get("enabled")
                 for t in lg.get("types", [])]

@@ -230,14 +230,17 @@ def account_monitoring(ctx):
     row = {"Region": ctx.region}
     ct = ctx.client("cloudtrail")
     trails = ct.describe_trails(includeShadowTrails=True).get("trailList", [])
-    logging = []
+    logging, unread = [], False
     for t in trails:
         st = ctx.try_call(f"cloudtrail:GetTrailStatus {t.get('Name')}",
                           lambda: ct.get_trail_status(Name=t.get("TrailARN") or t["Name"]), default=None)
+        unread = unread or st is None
         if st and st.get("IsLogging"):
             logging.append(t.get("Name") + (" (multi-region)" if t.get("IsMultiRegionTrail") else "")
                            + (" (organization)" if t.get("IsOrganizationTrail") else ""))
-    row.update({"CloudTrailLogging": bool(logging), "Trails": join(logging) or "(none logging)",
+    # nothing seen logging but a trail status unread: unknown, not "no"
+    row.update({"CloudTrailLogging": True if logging else None if unread else False,
+                "Trails": join(logging) or ("(trail status not readable)" if unread else "(none logging)"),
                 "MultiRegionTrail": any(t.get("IsMultiRegionTrail") for t in trails)})
 
     rec = None if not ctx.offers("config") else ctx.try_call(
@@ -263,9 +266,15 @@ def account_monitoring(ctx):
             high = sum(n for s, n in by.items() if float(s) >= 7)
             medium = sum(n for s, n in by.items() if 4 <= float(s) < 7)
     row.update({"GuardDuty": status, "GuardDutyHighFindings": high, "GuardDutyMediumFindings": medium})
-    ins = None if not ctx.offers("inspector2") else ctx.try_call(
+    resp = None if not ctx.offers("inspector2") else ctx.try_call(
         "inspector2:BatchGetAccountStatus", lambda: ctx.client("inspector2").batch_get_account_status(
-            accountIds=[ctx.account]).get("accounts", []), default=None)
+            accountIds=[ctx.account]), default=None)
+    ins = None if resp is None else resp.get("accounts", [])
+    failed = (resp or {}).get("failedAccounts") or []
+    if not ins and failed:
+        ctx.note(failed[0].get("errorCode") or "InspectorStatusFailed",
+                 f"inspector2:BatchGetAccountStatus: {failed[0].get('errorMessage', '')}")
+        ins = None
     if not ctx.offers("inspector2"):
         row["Inspector"] = "Not offered in this region"
     elif ins is None:

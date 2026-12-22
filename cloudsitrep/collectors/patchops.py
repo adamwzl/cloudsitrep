@@ -135,13 +135,24 @@ def maintenance_window_runs(ctx):
 
 
 def _inspector_enabled(ctx, insp) -> dict | None:
-    """{'ec2': bool, 'ecr': bool, 'lambda': bool} for this account, or None when Inspector is off here.
+    """{'ec2': bool, 'ecr': bool, 'lambda': bool} for this account, None when Inspector is off here, or {}
+    (noted) when the status call failed for this account, so it is unknown.
     Off is a state, not an error: CloudTrail, Config and GuardDuty shows it per region (Inspector column)."""
-    st = insp.batch_get_account_status(accountIds=[ctx.account]).get("accounts", [])
+    resp = insp.batch_get_account_status(accountIds=[ctx.account])
+    st = resp.get("accounts", [])
+    failed = resp.get("failedAccounts") or []
+    if not st and failed:
+        ctx.note(failed[0].get("errorCode") or "InspectorStatusFailed",
+                 f"inspector2:BatchGetAccountStatus {ctx.region}: {failed[0].get('errorMessage', '')}")
+        return {}
     if not st or (st[0].get("state") or {}).get("status") not in ("ENABLED", "ENABLING"):
         return None
     rs = st[0].get("resourceState") or {}
     return {k: (rs.get(k) or {}).get("status") == "ENABLED" for k in ("ec2", "ecr", "lambda")}
+
+
+_FINDING_TYPES = {"AWS_EC2_INSTANCE": "EC2 Instance", "AWS_LAMBDA_FUNCTION": "Lambda Function",
+                  "AWS_ECR_CONTAINER_IMAGE": "ECR Repository", "AWS_ECR_REPOSITORY": "ECR Repository"}
 
 
 @collector("inspector", "Inspector Findings", "patching", "inspector2",
@@ -152,15 +163,17 @@ def inspector(ctx):
     scan status, severity counts and the critical/high CVEs with a fix available."""
     insp = ctx.client("inspector2")
     enabled = _inspector_enabled(ctx, insp)
-    if enabled is None:
+    if not enabled:
         return []
-    rows: dict[str, dict] = {}
+    # a delegated administrator sees every member's data: ask for this account only
+    mine = [{"comparison": "EQUALS", "value": ctx.account}]
+    rows: dict[tuple, dict] = {}     # (resource type, resource ID): a function and a repository may share a name
     for c in paginate(insp, "list_coverage", "coveredResources",
-                      filterCriteria={"resourceType": [{"comparison": "EQUALS", "value": t} for t in
-                                                       ("AWS_EC2_INSTANCE",)]}):
+                      filterCriteria={"accountId": mine,
+                                      "resourceType": [{"comparison": "EQUALS", "value": "AWS_EC2_INSTANCE"}]}):
         rid = c.get("resourceId", "")
         st = c.get("scanStatus") or {}
-        rows[rid] = {"ResourceType": "EC2 Instance", "ResourceId": rid, "ScanStatus": st.get("statusCode", ""),
+        rows["EC2 Instance", rid] = {"ResourceType": "EC2 Instance", "ResourceId": rid, "ScanStatus": st.get("statusCode", ""),
                      "ScanReason": st.get("reason", ""), "ScanMode": c.get("scanMode", ""),
                      "LastScanned": c.get("lastScannedAt"), "Critical": 0, "High": 0, "Medium": 0,
                      "CriticalHighCVEs": "", "FixAvailable": 0, "ExploitAvailable": 0, "_cves": set()}
@@ -168,20 +181,22 @@ def inspector(ctx):
                                  ("AWS_LAMBDA_FUNCTION", "lambdaFunctionAggregation", "Lambda Function"),
                                  ("REPOSITORY", "repositoryAggregation", "ECR Repository")):
         for resp in ctx.try_call(f"inspector2:ListFindingAggregations {agg_type}", lambda: list(paginate(
-                insp, "list_finding_aggregations", "responses", aggregationType=agg_type)), default=[]):
+                insp, "list_finding_aggregations", "responses", aggregationType=agg_type,
+                accountIds=mine)), default=[]):
             a = next(iter(resp.values()), {}) if key not in resp else resp[key]
             rid = a.get("instanceId") or a.get("functionName") or a.get("repository") or a.get("resourceId", "")
             if not rid:
                 continue
             sc = a.get("severityCounts") or {}
-            r = rows.setdefault(rid, {"ResourceType": label, "ResourceId": rid, "ScanStatus": "", "ScanReason": "",
+            r = rows.setdefault((label, rid), {"ResourceType": label, "ResourceId": rid, "ScanStatus": "", "ScanReason": "",
                                       "ScanMode": "", "LastScanned": None, "Critical": 0, "High": 0, "Medium": 0,
                                       "CriticalHighCVEs": "", "FixAvailable": 0, "ExploitAvailable": 0,
                                       "_cves": set()})
             r.update({"Critical": sc.get("critical", 0), "High": sc.get("high", 0), "Medium": sc.get("medium", 0)})
             if label == "EC2 Instance":
                 r["OperatingSystem"] = a.get("operatingSystem", "")
-    flt = {"findingStatus": [{"comparison": "EQUALS", "value": "ACTIVE"}],
+    flt = {"awsAccountId": mine,
+           "findingStatus": [{"comparison": "EQUALS", "value": "ACTIVE"}],
            "findingType": [{"comparison": "EQUALS", "value": "PACKAGE_VULNERABILITY"}],
            "severity": [{"comparison": "EQUALS", "value": "CRITICAL"}, {"comparison": "EQUALS", "value": "HIGH"}]}
     seen = 0
@@ -198,7 +213,7 @@ def inspector(ctx):
                 rid = rid.split(":function:")[-1].split(":")[0]
             elif res.get("type") in ("AWS_ECR_CONTAINER_IMAGE",):
                 rid = ((res.get("details") or {}).get("awsEcrContainerImage") or {}).get("repositoryName", rid)
-            r = rows.get(rid)
+            r = rows.get((_FINDING_TYPES.get(res.get("type")), rid))
             if r is None:
                 continue
             if cve:
@@ -239,12 +254,14 @@ def inspector_reachability(ctx):
     enabled = _inspector_enabled(ctx, insp)
     if enabled is None:             # noted so the empty Open Ports sheet can say why
         ctx.note("InspectorOff", f"Amazon Inspector is not activated in {ctx.region}", severity="info")
+    if not enabled:
         return []
     if not enabled["ec2"]:
         ctx.note("InspectorEc2ScanningOff", f"Inspector EC2 scanning is not activated in {ctx.region}; "
                  "network reachability findings are only produced for EC2", severity="info")
         return []
-    flt = {"findingStatus": [{"comparison": "EQUALS", "value": "ACTIVE"}],
+    flt = {"awsAccountId": [{"comparison": "EQUALS", "value": ctx.account}],
+           "findingStatus": [{"comparison": "EQUALS", "value": "ACTIVE"}],
            "findingType": [{"comparison": "EQUALS", "value": "NETWORK_REACHABILITY"}]}
     rows, seen = [], 0
     for f in paginate(insp, "list_findings", "findings", filterCriteria=flt):

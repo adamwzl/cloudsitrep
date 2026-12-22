@@ -67,6 +67,17 @@ def next_run(expr: str, after: datetime, last: datetime | None = None) -> dateti
         return None
 
 
+def is_schedule(row: dict, now: datetime) -> bool:
+    """False for a row that will never run again: a one-time at() already past with no next run, or an
+    association with no schedule (it ran when it was created)."""
+    expr = str(row.get("Schedule") or "").strip()
+    if row.get("NextRun"):
+        return True
+    if not expr:
+        return row.get("Type") != "State Manager association"
+    return not _AT.match(expr) or next_run(expr, now) is not None
+
+
 def _next_run(expr: str, after: datetime, last: datetime | None) -> datetime | None:
     expr = (expr or "").strip()
     after = after.astimezone(timezone.utc)
@@ -91,7 +102,13 @@ def _next_run(expr: str, after: datetime, last: datetime | None) -> datetime | N
     parts = m.group(1).split()
     if len(parts) == 5:          # SSM also accepts 5 fields (no year)
         parts.append("*")
-    if len(parts) != 6 or any(c in "".join(parts) for c in "LW#"):
+    if len(parts) != 6:
+        return None
+    # L, W and # are operators only in the two day fields (WED and JUL are just names)
+    days = parts[4].upper()
+    for name in _DOW:
+        days = days.replace(name, "")
+    if any(c in parts[2].upper() + days for c in "LW#"):
         return None
     minutes = _field(parts[0], 0, 59) or set(range(60))
     hours = _field(parts[1], 0, 23) or set(range(24))
@@ -190,7 +207,8 @@ def coverage_rows(res: ScanResult, now: datetime | None = None) -> list[dict]:
         acct, region = str(inst.get("Account", res.account)), inst.get("Region", "")
         hits, unknown, disabled = [], False, False
         for s in scheds:
-            if not s.get("Patching") or str(s.get("Account", acct)) != acct or s.get("Region") != region:
+            if (not s.get("Patching") or str(s.get("Account", acct)) != acct or s.get("Region") != region
+                    or not is_schedule(s, now)):
                 continue
             for run in s.get("_runs") or []:
                 got = [matches(ts, inst) for ts in run.get("targets") or [None]]

@@ -72,7 +72,7 @@ def test_rds_past_end_of_support_counts_exposure():
 def test_soon_is_scored_below_past_and_exposure_alone_ranks_nothing():
     res = scan(workspaces=[b(WorkspaceId="ws-2", UserName="bob", OS="Windows 10", OSSupport="Support ends 2027-01-31")])
     (r,) = fix_first_rows(res)
-    assert r["Score"] == POINTS["eos_soon"] < POINTS["eos_past"] and "ends within 180 days" in r["Why"]
+    assert r["Score"] == POINTS["eos_soon"] < POINTS["eos_past"] and "end of support in 47 days" in r["Why"]
     # public, supported resources: a Security finding, not a work order
     res = scan(mq_brokers=[b(BrokerName="mq", Engine="ActiveMQ", EngineVersion="5.18", EngineSupported=True,
                              PubliclyAccessible=True)],
