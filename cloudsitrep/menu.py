@@ -288,8 +288,11 @@ def command_line(s: dict) -> str:
         args += ["--organization", s["organization"]]
     if banner(s):
         args += ["--marking", banner(s)]
-    if s.get("fips") is not None and not os.environ.get("CLOUDSITREP_FIPS", "").strip():
+    if s.get("fips") is not None and os.environ.get("CLOUDSITREP_FIPS", "").strip().lower() in ("", "auto"):
         args.append("--fips" if s["fips"] else "--no-fips")
+    boundary = os.environ.get("CLOUDSITREP_BOUNDARY")
+    if boundary:        # the full path: a scheduled job starts elsewhere, without this environment
+        args += ["--boundary", os.path.abspath(os.path.expanduser(boundary))]
     from .cli import default_output
     if s.get("output") and Path(s["output"]).expanduser() != Path(default_output()).expanduser():
         args += ["-o", s["output"]]
@@ -366,14 +369,19 @@ def _org(s: dict) -> str:
 def _partition(s: dict) -> str | None:
     """Partition of the chosen credentials, or None when it can't be told (no credentials yet, no
     network). Goes through AwsContext, so FIPS, VPC endpoints and the wrong-partition retry apply."""
+    from .cli import fips_setting
     from .session import AwsContext
     regions = s.get("export_regions") if s.get("_scan_export") else s.get("regions")
     region = next((r for r in regions or [] if r not in ("us", "all")), None)
     seen = s.setdefault("_partitions", {})
-    key = (s.get("profile"), region)
+    try:
+        fips = fips_setting(s.get("fips"))      # the same setting the scan will use
+    except ValueError:
+        return None
+    key = (s.get("profile"), region, fips)
     if key not in seen:
         try:
-            seen[key] = AwsContext(profile=s.get("profile"), region=region).partition
+            seen[key] = AwsContext(profile=s.get("profile"), region=region, fips=fips).partition
         except Exception:  # noqa: BLE001 - the menu never fails over this; it offers every choice instead
             return None
     return seen[key]
@@ -389,8 +397,8 @@ def _class_valid(s: dict) -> bool:
 
 
 def _details(s: dict, last: dict, only: tuple = ()) -> None:
-    """Name, classification, organization (only when the banner or CUI line uses it), FIPS - each a
-    step, so 'b' goes back one question; backing out of the first one goes back to the caller's step.
+    """Name, FIPS (before anything that calls AWS), classification, organization (only when the banner or CUI
+    line uses it) - each a step, so 'b' goes back one question; backing out of the first one goes back to the caller's step.
     `only` limits it to the named steps (e.g. just the classification)."""
     env_marking = bool(os.environ.get("CLOUDSITREP_MARKING", "").strip())
 
@@ -443,7 +451,7 @@ def _details(s: dict, last: dict, only: tuple = ()) -> None:
         _title("FIPS endpoints", "FIPS 140 validated AWS endpoints. Say yes for federal systems, commercial or GovCloud.")
         s["fips"] = _yes("Use FIPS endpoints?", last.get("fips", True) is not False)
 
-    steps = {"name": name, "classification": classification, "organization": organization, "fips": fips}
+    steps = {"name": name, "fips": fips, "classification": classification, "organization": organization}
     if _run_steps([f for k, f in steps.items() if not only or k in only], s) is False:
         raise _Back
 
@@ -1021,8 +1029,13 @@ def _export_menu(last: dict) -> int | None:
                 print("  Format:  " + " and ".join(names[f] for f in s["export_formats"]))
                 print(f"  Folder:  {out / ex.EXPORT_DIR}")
                 print("  Same export from the command line:\n    "
-                      + ex.command_line(views, filters, s["export_formats"], scan, regions, s.get("profile")),
+                      + ex.command_line(views, filters, s["export_formats"], scan, regions, s.get("profile"),
+                                        fips=s.get("fips") if os.environ.get("CLOUDSITREP_FIPS", "").strip().lower()
+                                        in ("", "auto") else None),
                       flush=True)
+                if scan and b:
+                    print("  (export has no --boundary option: set CLOUDSITREP_BOUNDARY="
+                          f"{os.path.abspath(os.path.expanduser(b))} when you run it.)")
                 if not _yes("Export now?", True):
                     print("Cancelled - nothing was written." + (" (The scan data was saved: export it later "
                           "without --scan.)" if scan else ""))
@@ -1041,7 +1054,9 @@ def _export_menu(last: dict) -> int | None:
                                scan=scan, profile=s.get("profile"), regions=regions,
                                account_name=s.get("name", ""), fips=s.get("fips"),
                                marking=banner(s) or None,
-                               organization=_org(s), interactive=pick_filters))
+                               organization=_org(s), interactive=pick_filters,
+                               audit_log=Path(os.environ["CLOUDSITREP_AUDIT_LOG"])
+                               if os.environ.get("CLOUDSITREP_AUDIT_LOG") else None))
 
     try:
         if _run_steps([source, sheets, profile, regions, marking, confirm, run], s) is False:

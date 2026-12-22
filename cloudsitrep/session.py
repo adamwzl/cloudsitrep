@@ -61,6 +61,13 @@ class NoNetworkRoute(EndpointConnectionError):
            "({vpce}) for it. On a network that has internet access, rerun with CLOUDSITREP_PROBE=off")
 
 
+class InsecureEndpoint(BotoCoreError):
+    """A configured endpoint that isn't https: credentials and results would cross the network in the clear."""
+
+    fmt = ("Refusing to use the endpoint {url}: it is not https. Check AWS_ENDPOINT_URL* and endpoint_url "
+           "in your AWS configuration")
+
+
 AWS_DOMAINS = (".amazonaws.com", ".amazonaws.com.cn", ".api.aws", ".c2s.ic.gov", ".sc2s.sgov.gov")
 # Services whose VPC endpoint has no region in its name (one global endpoint per partition).
 GLOBAL_VPCE = ("iam", "route53", "cloudfront")
@@ -254,6 +261,8 @@ class AwsContext:
         self._max_attempts = max_attempts
         self.endpoints: set[str] = set()   # every AWS host contacted during this run (audit)
         self.unreachable: set[str] = set() # AWS hosts with no network route (no internet / no VPC endpoint)
+        self.scope: set[str] | None = None # Regions of the authorization-boundary file, when one is in force
+        self.region_problems: list[dict] = []   # what Region discovery could not tell (reported by run_scan)
         self._probe = _Probe()
 
         bootstrap_region = self.session.region_name or "us-east-1"
@@ -298,6 +307,8 @@ class AwsContext:
 
     def _routed(self, client):
         """The client, or a stand-in that fails at once when its endpoint has no network route."""
+        if not str(client.meta.endpoint_url).lower().startswith("https://"):
+            raise InsecureEndpoint(url=client.meta.endpoint_url)
         if not _Probe.enabled() or self._probe.reachable(client.meta.endpoint_url):
             return client
         host = urlsplit(client.meta.endpoint_url).hostname or ""
@@ -337,11 +348,22 @@ class AwsContext:
             resp = self.client("ec2", self.home_region).describe_regions(AllRegions=False)
             regions = sorted(r["RegionName"] for r in resp["Regions"]
                              if not in_partition or r["RegionName"] in in_partition)
+            for name in sorted({r["RegionName"] for r in resp["Regions"]} - set(regions)):
+                self._region_problem("info", "UnknownRegion", f"{name} is enabled but this AWS SDK does not know "
+                                     "it, so it was not scanned; update boto3")
             if regions:
                 return regions
-        except (ClientError, BotoCoreError):
-            pass
+        except (ClientError, BotoCoreError) as exc:
+            code = exc.response.get("Error", {}).get("Code", "ClientError") if isinstance(exc, ClientError) \
+                else type(exc).__name__
+            self._region_problem("partial", code, "ec2:DescribeRegions failed, so every Region the SDK knows was "
+                                 f"tried instead; enabled Regions may be missing: {exc}"[:500])
         return sorted(self.session.get_available_regions("ec2", partition_name=self.partition))
+
+    def _region_problem(self, severity: str, code: str, message: str) -> None:
+        p = {"Severity": severity, "Code": code, "Message": message}
+        if p not in self.region_problems:
+            self.region_problems.append(p)
 
     def service_regions(self, service: str) -> set[str]:
         """Regions where boto3's endpoint data says the service exists (empty = unknown)."""
@@ -407,8 +429,9 @@ class RegionContext:
         self.fips = fips
         self.problems: list[dict] = []
 
-    def note(self, code: str, message: str, severity: str = "partial") -> None:
-        self.problems.append({"Code": code, "Message": message[:500], "Severity": severity})
+    def note(self, code: str, message: str, severity: str = "partial", truncated: bool = False) -> None:
+        self.problems.append({"Code": code, "Message": message[:500], "Severity": severity,
+                              **({"truncated": True} if truncated else {})})
 
     def try_call(self, what: str, func, *args, default=None, **kwargs):
         """Call an API for a detail; on failure record it and return `default`."""

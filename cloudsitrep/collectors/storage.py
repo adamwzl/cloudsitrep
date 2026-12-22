@@ -61,17 +61,33 @@ def _policy_public(s3, name):
 def s3_buckets(ctx):
     s3 = ctx.client("s3")
     rows = []
+    scope = getattr(ctx.aws, "scope", None)     # the authorization boundary's Regions, when one is in force
+    outside = unknown = 0
     for b in s3.list_buckets().get("Buckets", []):
         try:
-            rows.append(_bucket_row(ctx, s3, b))
+            region = None
+            if scope:                           # checked before any detail call
+                try:
+                    region = _bucket_region(s3, b["Name"])
+                except Exception:  # noqa: BLE001 - can't tell where it is: leave it alone
+                    region = "<unknown>"
+                if region not in scope:
+                    outside += 1
+                    unknown += str(region).startswith("<")
+                    continue
+            rows.append(_bucket_row(ctx, s3, b, region))
         except Exception as exc:  # noqa: BLE001 - one odd bucket must not drop the rest
             rows.append({"Bucket": b["Name"], "BucketRegion": f"<{error_code(exc)}: {exc}>"[:200]})
+    if outside:
+        ctx.note("BucketsOutsideBoundary", f"{outside} bucket(s) skipped: outside the boundary's Regions"
+                 + (f" ({unknown} of them because their Region couldn't be read)" if unknown else ""),
+                 severity="info", truncated=bool(unknown))
     return rows
 
 
-def _bucket_row(ctx, s3, b):
+def _bucket_row(ctx, s3, b, region=None):
     name = b["Name"]
-    region = _bucket_region(s3, name)
+    region = region or _bucket_region(s3, name)
     # Detail calls go to the bucket's own region (avoids redirects; required for FIPS).
     rs3 = ctx.client("s3", region) if region and not region.startswith("<") else s3
     try:

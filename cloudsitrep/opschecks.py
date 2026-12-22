@@ -49,6 +49,7 @@ class OpsFinding:
     overdue: bool = False
     fix: str = ""
     replaced_by: str = ""   # "asg:<name>" / "eb:<name>": replaced from an image, so patch the image, not the instance
+    inputs: tuple = ()      # collectors this finding was built from (history: all read before it counts as fixed)
 
 
 @dataclass
@@ -96,10 +97,10 @@ def run_ops_checks(res: ScanResult) -> tuple[list[OpsFinding], list[CheckResult]
             cr.not_checked = f"source data incomplete in {', '.join(failed)}"
         return cr
 
-    def add(cr: CheckResult, severity, rtype, rid, name, region, detail, action, acct=None):
+    def add(cr: CheckResult, severity, rtype, rid, name, region, detail, action, acct=None, inputs=None):
         cr.findings += 1
         findings.append(OpsFinding(acct or res.account, cr.category, severity, cr.check, rtype, rid, name or "",
-                                   region or "", detail, action))
+                                   region or "", detail, action, inputs=tuple(inputs or cr.sources)))
 
     instances = R.get("ec2_instances", [])
     running = [i for i in instances if i.get("State") == "running"]
@@ -185,7 +186,7 @@ def run_ops_checks(res: ScanResult) -> tuple[list[OpsFinding], list[CheckResult]
                 f"{len(kev)} known-exploited CVE(s): {', '.join(kev[:6])}{' ...' if len(kev) > 6 else ''}"
                 + (" - used in ransomware campaigns" if ransom else ""),
                 "Patch first: these vulnerabilities are being exploited in the wild (see Missing Patches).",
-                acct=acct)
+                acct=acct, inputs=("patch_details", "kev"))
 
     cr = check(f"Critical or security patch missing over {PATCH_SLA_DAYS} days", "Patching", ("patch_details",))
     for (acct, iid), items in sorted(by_inst.items(), key=str):
@@ -445,13 +446,15 @@ def run_ops_checks(res: ScanResult) -> tuple[list[OpsFinding], list[CheckResult]
             cands.append(("DynamoDB Table", t.get("TableName"), "", t.get("Region"), t.get("Account"), t.get("_arn")))
         for rtype, rid, name, region, acct, arn in cands:
             acct = acct or res.account
+            own = {"EC2 Instance": "ec2_instances", "RDS Instance": "rds_instances", "RDS Cluster": "rds_clusters",
+                   "EFS File System": "efs_filesystems", "DynamoDB Table": "dynamodb_tables"}[rtype]
             if (acct, region) in bad or not arn:
                 continue
             cr.checked += 1
             if arn not in protected:
                 add(cr, "Medium", rtype, rid, name, region, "No AWS Backup recovery point",
                     "Add it to a backup plan (tag-based selection is easiest), or record why it needs none.",
-                    acct=acct)
+                    acct=acct, inputs=("backup_protected_resources", own))
 
     cr = check("AWS Backup recovery point is stale", "Reliability & backup", ("backup_protected_resources",))
     for r in R.get("backup_protected_resources", []):

@@ -58,7 +58,7 @@ def patch_runs(ctx):
                  reverse=True)
     if len(failing) > MAX_FAILED_COMMANDS:
         ctx.note("PatchRunsCapped", f"{len(failing)} patch runs with errors in {RUN_DAYS} days in {ctx.region}; "
-                 f"the newest {MAX_FAILED_COMMANDS} are shown", severity="info")
+                 f"the newest {MAX_FAILED_COMMANDS} are shown", severity="info", truncated=True)
     inst: dict[str, dict] = {}
     for c, doc in failing[:MAX_FAILED_COMMANDS]:
         op = (c.get("Parameters", {}).get("Operation") or ["?"])[0]
@@ -189,7 +189,7 @@ def inspector(ctx):
         seen += 1
         if seen > INSPECTOR_FINDINGS_CAP:
             ctx.note("InspectorFindingsCapped", f"more than {INSPECTOR_FINDINGS_CAP} critical/high Inspector findings "
-                     f"in {ctx.region}; CVE lists show the first {INSPECTOR_FINDINGS_CAP}", severity="info")
+                     f"in {ctx.region}; CVE lists show the first {INSPECTOR_FINDINGS_CAP}", severity="info", truncated=True)
             break
         cve = (f.get("packageVulnerabilityDetails") or {}).get("vulnerabilityId", "")
         for res in f.get("resources", []):
@@ -251,7 +251,8 @@ def inspector_reachability(ctx):
         seen += 1
         if seen > INSPECTOR_FINDINGS_CAP:
             ctx.note("InspectorReachabilityCapped", f"more than {INSPECTOR_FINDINGS_CAP} network reachability "
-                     f"findings in {ctx.region}; the first {INSPECTOR_FINDINGS_CAP} are shown", severity="info")
+                     f"findings in {ctx.region}; the first {INSPECTOR_FINDINGS_CAP} are shown", severity="info",
+                     truncated=True)
             break
         d = f.get("networkReachabilityDetails") or {}
         pr = d.get("openPortRange") or {}

@@ -31,9 +31,10 @@ import hashlib
 import json
 import math
 import os
-from datetime import date, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
+from .coverage import requested_accounts, scan_day, was_read
 from .runner import ScanResult
 from .util import file_part, inside, join
 
@@ -43,8 +44,9 @@ IP_HISTORY_DAYS = 365      # an IP address last seen longer ago than this is dro
 CURRENT, NOT_CURRENT, GONE, NOT_RECHECKED = "Current", "Not current", "Instance gone", "Not re-checked"
 
 
-def _key(res: ScanResult) -> str:
-    accounts = sorted(res.accounts or [res.account])
+def _key(res: ScanResult, accounts=None) -> str:
+    # every account asked for, so one that can't be reached today doesn't start a new history
+    accounts = sorted(accounts or requested_accounts(res))
     ident = "-".join(accounts) if len(accounts) <= 3 else hashlib.sha256(",".join(accounts).encode()).hexdigest()[:16]
     return file_part(f"{res.partition}-{ident}")
 
@@ -57,25 +59,9 @@ def finding_key(f) -> str:
     return f"{f.account}|{f.check}|{f.resource}|{f.region}"
 
 
-def _unread_pairs(res: ScanResult, key: str) -> set[tuple[str, str]]:
-    return {(str(e.get("Account", res.account)), str(e.get("Region", ""))) for e in res.errors
-            if e.get("Collector") == key and e.get("Severity") != "info"}
-
-
 def unread(res: ScanResult, sources, account: str, region: str) -> bool:
-    """True when any source collector wasn't run, or errored for this account and region (a global
-    error, or an account-wide one, covers every region)."""
-    ran = {c.key for c in res.collectors}
-    for key in sources:
-        if key not in ran:
-            return True
-        for acct, reg in _unread_pairs(res, key):
-            if acct == str(account) and reg in (str(region), "global", ""):
-                return True
-    for e in res.errors:   # the whole account couldn't be reached (assume-role failure)
-        if e.get("Collector") == "account-access" and str(e.get("Account")) == str(account):
-            return True
-    return False
+    """True unless every source collector was read in full for this account and region (coverage.py)."""
+    return not was_read(res, sources, account, region)
 
 
 def ip_key(account, region, instance_id, ip) -> str:
@@ -85,7 +71,6 @@ def ip_key(account, region, instance_id, ip) -> str:
 def merge_ip_history(res: ScanResult, previous: list, today: date) -> list:
     """The previous IP entries plus this run's: [{ip, type, instance_id, name, account, region, vpc_id,
     first_seen, last_seen, state, status}]. Entries not seen for IP_HISTORY_DAYS are dropped."""
-    now = today.isoformat()
     merged: dict = {}
     for e in previous or []:
         if isinstance(e, dict) and all(e.get(k) for k in ("ip", "instance_id", "last_seen")):
@@ -98,6 +83,7 @@ def merge_ip_history(res: ScanResult, previous: list, today: date) -> list:
         for x in r.get("_ips") or []:
             k = ip_key(r.get("Account", ""), r.get("Region", ""), r.get("InstanceId", ""), x["ip"])
             old = merged.get(k, {})
+            now = scan_day(res, r.get("Account")).isoformat()
             merged[k] = {"ip": x["ip"], "type": x["type"], "instance_id": r.get("InstanceId", ""),
                          "name": r.get("Name") or "", "account": r.get("Account", ""), "region": r.get("Region", ""),
                          "vpc_id": r.get("VpcId") or "", "first_seen": old.get("first_seen") or now,
@@ -166,17 +152,43 @@ def _well_formed(prev) -> bool:
             and all(isinstance(e, dict) and all(v is None or isinstance(v, str) for v in e.values()) for e in ips))
 
 
+def _load(res: ScanResult, path: Path) -> tuple[dict | None, bool]:
+    """(snapshot, safe to write over it). One that can't be used is set aside, never overwritten, and reported:
+    it holds the only record of when each patch was first seen."""
+    if not path.is_file():
+        return None, True
+    try:
+        prev = json.loads(path.read_text(encoding="utf-8"))
+        if _well_formed(prev) and prev.get("version") == VERSION:
+            return prev, True
+        why = "not in a shape this version reads"
+    except (OSError, ValueError, RecursionError, MemoryError) as exc:
+        why = f"unreadable ({type(exc).__name__})"
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    aside, n = path.with_name(f"{path.stem}.damaged-{stamp}.json"), 2
+    while aside.exists():
+        aside, n = path.with_name(f"{path.stem}.damaged-{stamp}-{n}.json"), n + 1
+    try:
+        os.rename(path, aside)
+        kept, safe = f"It was kept as {aside.name}", True
+    except OSError:
+        kept, safe = "It was left in place, and this run's history is not saved", False
+    res.errors.append({"Account": str((res.accounts or [res.account])[0]), "Collector": "history",
+                       "Region": "global", "Severity": "partial", "Code": "HistoryDamaged",
+                       "Message": f"history file {path.name} is {why}, so changes and patch ages start over. {kept}."})
+    return None, safe
+
+
 def apply_history(res: ScanResult, folder: Path) -> None:
     """Load the previous snapshot and stamp first-seen dates on missing patches."""
     path = inside(folder, folder / f"{_key(res)}.json")
-    prev = None
-    if path.is_file():
-        try:
-            prev = json.loads(path.read_text(encoding="utf-8"))
-            if not _well_formed(prev) or prev.get("version") != VERSION:
-                prev = None
-        except (OSError, ValueError, RecursionError, MemoryError):
-            prev = None
+    old_path = inside(folder, folder / f"{_key(res, res.accounts or [res.account])}.json")
+    old_trend = None
+    if path.is_file() or old_path == path:
+        prev, safe = _load(res, path)
+    else:           # an account couldn't be reached and history was kept under the reachable ones: read it once
+        prev, safe = _load(res, old_path)[0], True
+        old_trend = str(old_path.with_name(old_path.stem + "-trend.jsonl"))
     today = res.started.astimezone(timezone.utc).date()
     seen = (prev or {}).get("patch_first_seen", {})
     prev_region = (prev or {}).get("patch_region", {})
@@ -185,11 +197,12 @@ def apply_history(res: ScanResult, folder: Path) -> None:
         if r.get("State") in ("Missing", "Failed"):
             k = patch_key(r)
             # a row from a saved scan (combine) already carries the date its own history found
-            first = seen.get(k) or r.get("FirstSeenMissing") or today.isoformat()
+            day = scan_day(res, r.get("Account"))
+            first = seen.get(k) or r.get("FirstSeenMissing") or day.isoformat()
             first_seen[k] = first
             region_of[k] = r.get("Region", "")
             r["FirstSeenMissing"] = first
-            r["DaysMissing"] = (today - date.fromisoformat(first)).days
+            r["DaysMissing"] = max(0, (day - date.fromisoformat(first)).days)
     # patches we couldn't re-read this run keep their first-seen date (aging must not restart)
     observed = {(str(r.get("Account", "")), r.get("InstanceId")) for r in res.rows.get("patch_details", [])}
     carried = {}
@@ -201,8 +214,7 @@ def apply_history(res: ScanResult, folder: Path) -> None:
         if region is not None:
             keep = unread(res, ("patch_details",), acct, region)
         else:   # snapshot from before regions were recorded: keep it if the instance wasn't read at all
-            keep = (acct, iid) not in observed and (unread(res, ("patch_details",), acct, "global") or any(
-                a == acct for a, _ in _unread_pairs(res, "patch_details")))
+            keep = (acct, iid) not in observed and unread(res, ("patch_details",), acct, "global")
         if keep:
             carried[k] = first
             if region is not None:
@@ -226,17 +238,18 @@ def apply_history(res: ScanResult, folder: Path) -> None:
         acct, iid = k.split("|")[:2]
         if (acct, iid) not in read_now:
             continue
+        day = scan_day(res, acct)
         try:
-            days = (today - date.fromisoformat(str(first)[:10])).days
+            days = (day - date.fromisoformat(str(first)[:10])).days
         except ValueError:
             continue
         fixed_list.append({"key": k, "severity": str(prev_meta.get(k) or "Unspecified"), "first_seen": first,
-                           "fixed": today.isoformat(), "days": max(0, days)})
+                           "fixed": day.isoformat(), "days": max(0, days)})
     ips = merge_ip_history(res, (prev or {}).get("ip_history", []), today)
     known = last_known_ips(ips)
     for r in res.rows.get("ec2_instances", []):
         r["LastKnownIps"] = known.get((str(r.get("Account", "")), r.get("InstanceId", "")), "")
-    res.extras["history"] = {"path": str(path), "previous": prev, "first_seen": {**carried, **first_seen},
+    res.extras["history"] = {"path": str(path), "previous": prev, "save": safe, "old_trend": old_trend, "first_seen": {**carried, **first_seen},
                              "patch_region": region_of, "carried_patches": len(carried), "ip_history": ips,
                              "patch_meta": meta, "patch_fixed": fixed_list}
 
@@ -267,6 +280,9 @@ def changes(res: ScanResult, findings, status_rows: list[dict], summary: dict, c
         if k in current:
             continue
         src = sources.get(f.get("check"))
+        own = f.get("inputs")               # what this finding in particular was built from
+        if src is not None and isinstance(own, list) and own and all(isinstance(s, str) for s in own):
+            src = own
         if src is None or unread(res, src, f.get("account", ""), f.get("region", "")):
             out["not_rechecked"].append(f)      # unknown check or unread data: not evidence of a fix
         else:
@@ -274,6 +290,8 @@ def changes(res: ScanResult, findings, status_rows: list[dict], summary: dict, c
     h["carried_findings"] = out["not_rechecked"]
     old_status = prev.get("status", {})
     h["carried_status"] = {}
+    denied = {str(e.get("Account")) for e in res.errors if e.get("Collector") == "account-access"}
+    h["carried_status"].update({k: v for k, v in old_status.items() if k.split("|")[0] in denied})
     for r in status_rows:
         k = f"{r.get('Account', '')}|{r['InstanceId']}"
         was = old_status.get(k)
@@ -293,7 +311,7 @@ def first_seen_of(res: ScanResult, f) -> str:
     if "_prev_by_key" not in h:          # built once per run, not once per finding
         h["_prev_by_key"] = {x["key"]: x for x in (h.get("previous") or {}).get("findings", [])}
     p = h["_prev_by_key"].get(finding_key(f))
-    taken = res.started.astimezone(timezone.utc).date().isoformat()
+    taken = scan_day(res, f.account).isoformat()
     if p:
         return p.get("first_seen") or str(p.get("taken", ""))[:10] or str((h.get("previous") or {}).get("taken", ""))[:10] or taken
     return taken
@@ -301,7 +319,7 @@ def first_seen_of(res: ScanResult, f) -> str:
 
 def save(res: ScanResult, findings, status_rows: list[dict], summary: dict) -> Path | None:
     h = res.extras.get("history")
-    if not h:
+    if not h or not h.get("save", True):
         return None
     path = Path(h["path"])
     snap = {
@@ -311,7 +329,8 @@ def save(res: ScanResult, findings, status_rows: list[dict], summary: dict) -> P
         "summary": summary,
         "findings": [{"key": finding_key(f), "severity": f.severity, "category": f.category, "check": f.check,
                       "resource": str(f.resource), "name": f.name, "account": f.account, "region": f.region,
-                      "detail": f.detail, "first_seen": first_seen_of(res, f)} for f in findings]
+                      "detail": f.detail, "first_seen": first_seen_of(res, f), "inputs": list(f.inputs)}
+                     for f in findings]
         + [dict(f, carried=True) for f in h.get("carried_findings", [])],
         "status": {**{f"{r.get('Account', '')}|{r['InstanceId']}": r["PatchStatus"] for r in status_rows},
                    **h.get("carried_status", {})},
@@ -328,6 +347,14 @@ def save(res: ScanResult, findings, status_rows: list[dict], summary: dict) -> P
         json.dump(snap, fh, default=str)
     os.replace(tmp, path)
     trend = path.with_name(path.stem + "-trend.jsonl")
+    before = Path(h["old_trend"]) if h.get("old_trend") else None
+    if before and before.is_file() and not trend.exists():      # carry the trend line over to the new name
+        try:
+            text = before.read_bytes()
+            with os.fdopen(os.open(trend, os.O_WRONLY | os.O_CREAT, 0o600), "wb") as fh:
+                fh.write(text)
+        except OSError:
+            pass
     fd = os.open(trend, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
     with os.fdopen(fd, "a", encoding="utf-8") as fh:
         fh.write(json.dumps({"taken": snap["taken"], **summary}, default=str) + "\n")
@@ -341,6 +368,8 @@ def trend(res: ScanResult, last: int = 6) -> list[dict]:
         return []
     path = Path(h["path"])
     trend_file = path.with_name(path.stem + "-trend.jsonl")
+    if not trend_file.is_file() and h.get("old_trend"):
+        trend_file = Path(h["old_trend"])
     try:
         lines = trend_file.read_text(encoding="utf-8").splitlines()[-last:]
         out = [json.loads(x) for x in lines if x.strip()]

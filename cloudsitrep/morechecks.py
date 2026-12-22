@@ -111,9 +111,12 @@ def run_more(res, check, add, R, instances) -> None:
             if r["Status"] in (PAST, EXTENDED, SOON, DEPRECATED):
                 sev = "High" if r["Status"] in (PAST, EXTENDED) else "Medium"
                 when = f" (ends {r['StandardSupportEnds']})" if r["Status"] == SOON and r["StandardSupportEnds"] else ""
+                # an RDS row needs the database list as well as the support dates
+                own = {"RDS Cluster": "rds_clusters", "RDS Instance": "rds_instances"}.get(r["ResourceType"])
                 add(cr, sev, r["ResourceType"], r["Resource"], r["Name"], r["Region"],
                     f"{r['Version']}: {r['Status']}{when}. {r['Note']}",
-                    action.format("see the End of Support sheet"), acct=r["Account"])
+                    action.format("see the End of Support sheet"), acct=r["Account"],
+                    inputs=(*sources, own) if own else None)
 
     # ---- Patching: did it actually run? ----------------------------------------------------------------
     from .collectors.patchops import FAILED
@@ -227,7 +230,7 @@ def run_more(res, check, add, R, instances) -> None:
                 f"{len(kev)} known-exploited CVE(s) found by Inspector: {', '.join(kev[:6])}"
                 + (" ..." if len(kev) > 6 else "") + (" - used in ransomware campaigns" if ransomware(kev) else ""),
                 "Patch first (CISA KEV due dates apply); for Lambda and container images rebuild with fixed packages.",
-                acct=acct_of(r))
+                acct=acct_of(r), inputs=("inspector", "kev"))
     cr = check("Lambda function or container image with critical vulnerabilities", "Patching", ("inspector",))
     for r in insp:
         if r.get("ResourceType") == "EC2 Instance":

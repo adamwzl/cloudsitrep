@@ -18,7 +18,7 @@ from botocore.config import Config
 from botocore.exceptions import BotoCoreError, ClientError
 
 from .registry import select
-from .session import HOME_REGION, _Probe, _proxy_configured, vpc_endpoint_name
+from .session import FIPS_DUALSTACK, HOME_REGION, _Probe, _proxy_configured, vpc_endpoint_name
 
 # IAM action prefix -> boto3 service names that the collector's actions are called through.
 PREFIX_SERVICES = {
@@ -43,6 +43,19 @@ def partition_of(region: str) -> str:
 
 
 GLOBAL = ("iam", "route53", "cloudfront", "organizations", "ce", "cost-optimization-hub", "savingsplans")
+# the one Region with an endpoint, wherever the scan's home Region is
+ONE_REGION = {"globalaccelerator": "us-west-2"}
+# collectors the scan skips without calling anything
+NOT_IN_GOVCLOUD = ("savings_plans", "macie", "cloudfront_distributions", "global_accelerators")
+COMMERCIAL_ONLY = ("cost_by_service", "cost_forecast", "cost_optimization_hub")   # also skipped with FIPS
+
+
+def scanned(collectors, partition: str, fips: bool) -> list:
+    """The collectors a scan of this partition really calls."""
+    gov = partition == "aws-us-gov"
+    return [c for c in collectors
+            if not (gov and (c.key in NOT_IN_GOVCLOUD or (fips and c.key == "imagebuilder")))
+            and not (c.key in COMMERCIAL_ONLY and (partition != "aws" or fips))]
 
 
 def needed(collectors, regions: list[str], home: str, offered, sts_region: str | None = None) -> list[tuple[str, str]]:
@@ -56,7 +69,7 @@ def needed(collectors, regions: list[str], home: str, offered, sts_region: str |
             services.update(PREFIX_SERVICES.get(prefix, [prefix]))
         where = [home] if col.is_global else regions
         for svc in sorted(services):
-            for region in ([home] if svc in GLOBAL else where):
+            for region in ([ONE_REGION[svc]] if svc in ONE_REGION else [home] if svc in GLOBAL else where):
                 avail = offered(svc)
                 if avail and region not in avail:
                     continue
@@ -92,16 +105,26 @@ def run_preflight(profile: str | None, regions: list[str], services: list[str], 
         except Exception:  # noqa: BLE001 - unknown service in the SDK's endpoint data
             return set()
 
-    pairs = needed(collectors, chosen, home, offered, sts_region=start)
-    cfg = Config(use_fips_endpoint=use_fips)
+    pairs = needed(scanned(collectors, partition, use_fips), chosen, home, offered, sts_region=start)
     hosts: dict[str, list[str]] = {}
+    urls: dict[str, str] = {}       # the endpoint as the scan would call it, port included
     for svc, region in pairs:
+        cfg = Config(use_fips_endpoint=use_fips)
+        if use_fips and (partition, svc) in FIPS_DUALSTACK:
+            cfg = cfg.merge(Config(use_dualstack_endpoint=True))
         try:
             url = session.client(svc, region_name=region, config=cfg).meta.endpoint_url
         except (BotoCoreError, ValueError) as exc:   # e.g. no FIPS endpoint for this service here
             hosts.setdefault(f"(none: {type(exc).__name__})", []).append(f"{svc} {region}")
             continue
-        hosts.setdefault(urlsplit(url).hostname or url, []).append(f"{svc} {region}")
+        parts = urlsplit(url)
+        if parts.scheme != "https":
+            hosts.setdefault(f"(none: {url} is not https)", []).append(f"{svc} {region}")
+            continue
+        name = parts.netloc
+        urls[name] = url
+        hosts.setdefault(name, []).append(f"{svc} {region}")
+    unbuilt = [h for h in hosts if h.startswith("(none")]
 
     proxy = _proxy_configured()
     print(f"CloudSitrep preflight - partition {partition}, FIPS {'on' if use_fips else 'off'}, "
@@ -109,15 +132,17 @@ def run_preflight(profile: str | None, regions: list[str], services: list[str], 
     if proxy:
         print("An HTTPS proxy is configured (HTTPS_PROXY): AWS is reached through it, so direct routes "
               "aren't tested. Run a scan with -r <one region> -s core to test through the proxy.")
-        return 0
+        for host in unbuilt:
+            print(f"Cannot be called at all {host}: {', '.join(sorted(set(hosts[host])))[:100]}")
+        return 3 if unbuilt else 0
     if any(k == "AWS_ENDPOINT_URL" or k.startswith("AWS_ENDPOINT_URL_") for k in os.environ):
         print("Note: AWS_ENDPOINT_URL* overrides are set; the endpoints below include them, as the scan "
               "will use them.")
 
     probe = _Probe()
-    testable = [h for h in hosts if not h.startswith("(none")]
+    testable = list(urls)
     with ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
-        ok = dict(zip(testable, pool.map(lambda h: probe.reachable(f"https://{h}"), testable)))
+        ok = dict(zip(testable, pool.map(lambda h: probe.reachable(urls[h]), testable)))
 
     missing = [h for h in testable if not ok[h]]
     width = max([len(h) for h in hosts] + [8])
@@ -141,14 +166,19 @@ def run_preflight(profile: str | None, regions: list[str], services: list[str], 
         print(f"\nCredentials OK: {ident['Arn']}")
 
     print()
-    if not missing:
+    if unbuilt:
+        print(f"{len(unbuilt)} endpoint(s) can't be called at all, so a scan would fail there: "
+              + "; ".join(f"{h} ({', '.join(sorted(set(hosts[h])))[:60]})" for h in unbuilt))
+    if not missing and not unbuilt:
         print(f"All {len(testable)} endpoints are reachable. A scan of these regions and services can run here.")
         return 0
+    if not missing:
+        return 3
     print(f"{len(missing)} of {len(testable)} endpoints have no network route. Create these VPC endpoints "
           "(interface endpoints with private DNS on; S3 as a gateway endpoint) in the VPC you run from, or "
           "leave those regions/services out of the scan (-r / -s). A scan still runs: unreachable ones are "
           "skipped in seconds and listed.")
-    by_name = sorted({vpc_endpoint_name(h, hosts[h][0].split(" ")[1]) for h in missing})
+    by_name = sorted({vpc_endpoint_name(urlsplit(urls[h]).hostname, hosts[h][0].split(" ")[1]) for h in missing})
     for name in by_name:
         print(f"  {name}")
     if any(n.split(" ")[0] in ("com.amazonaws.iam", "com.amazonaws.route53", "com.amazonaws.cloudfront")

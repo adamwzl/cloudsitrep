@@ -20,6 +20,7 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 from .output import _cell, _columns, _csv_safe, owner_only, safe_filename
+from .coverage import SUSPECT
 from .registry import COLLECTORS, GROUPS, load_all
 from .util import file_part, inside
 from .xlsxutil import guard_cells
@@ -241,7 +242,7 @@ def save_snapshot(res, output: Path, views: dict[str, list[dict]], account_name:
     doc = {"version": 1, "tool_version": version_label(), "account": res.account, "accounts": accounts, "partition": res.partition,
            "arn": res.arn, "regions": res.regions, "started": res.started, "finished": res.finished,
            "marking": res.marking, "designation": res.designation, "status": scan_status(res),
-           "account_name": account_name, "errors": res.errors,
+           "account_name": account_name, "errors": res.errors, "unread": _unread(res),
            "views": {k: {"title": view_title(k), "rows": v} for k, v in views.items()}}
     old = os.umask(0o077)
     try:
@@ -262,6 +263,12 @@ def save_snapshot(res, output: Path, views: dict[str, list[dict]], account_name:
         except OSError:
             pass
     return path
+
+
+def _unread(res) -> list[str]:
+    """Collectors that were not read in full for some account or Region."""
+    from .coverage import gaps
+    return sorted({key for _, key, _ in gaps(res, [c.key for c in res.collectors])})
 
 
 def list_snapshots(output: Path) -> list[Path]:
@@ -345,6 +352,11 @@ def load_snapshot(path: Path) -> Snapshot:
             and isinstance(accts, list) and all(isinstance(a, str) and scandata._ACCOUNT.fullmatch(a) for a in accts)):
         raise ExportError(f"{path} is not valid saved scan data: bad partition or account")
     views = {k: v.get("rows", []) for k, v in (doc.get("views") or {}).items() if isinstance(v, dict)}
+    errors, unread = doc.get("errors") or [], doc.get("unread") or []
+    if not all(isinstance(v, list) and all(isinstance(r, dict) for r in v) for v in views.values()) \
+            or not (isinstance(errors, list) and all(isinstance(e, dict) for e in errors)) \
+            or not (isinstance(unread, list) and all(isinstance(k, str) for k in unread)):
+        raise ExportError(f"{path} is not valid saved scan data: bad rows or errors; run the scan again")
     return Snapshot(Path(path), doc, views)
 
 
@@ -353,7 +365,7 @@ def from_result(res, views: dict[str, list[dict]], account_name: str = "") -> Sn
     meta = {"account": res.account, "accounts": res.accounts or [res.account], "partition": res.partition,
             "arn": res.arn, "regions": res.regions, "started": res.started, "marking": res.marking,
             "designation": res.designation, "status": scan_status(res), "account_name": account_name,
-            "errors": res.errors}
+            "errors": res.errors, "unread": _unread(res)}
     return Snapshot(None, meta, views)
 
 
@@ -656,6 +668,8 @@ def _result_for(snap: Snapshot):
     res.accounts = list(m.get("accounts") or [])
     res.marking, res.designation = m.get("marking", ""), m.get("designation", "")
     res.errors = list(m.get("errors") or [])
+    if m.get("status") in ("Complete", "Partial", "Failed"):
+        res.extras["saved_status"] = m["status"]       # the rows are not here to work it out again
     return res
 
 
@@ -666,17 +680,36 @@ class Part:
     total: int
     filters: list[Filter]
     columns: list[str]
+    unread: bool = False     # a source of this sheet could not be read: empty is not "none"
+
+
+UNREAD_NOTE = "Some of this sheet's data could not be read in the scan, so it may be incomplete (see Scan Errors)."
+
+
+def _sheet_unread(snap: Snapshot, view: str) -> bool:
+    """Did a collector behind this sheet fail, for any account or Region?"""
+    load_all()
+    sources = scan_services([view])
+    keys = {k for k in COLLECTORS if any(s in ("all", k, COLLECTORS[k].group) for s in sources)}
+    bad = {e.get("Collector") for e in snap.meta.get("errors") or [] if e.get("Severity") != "info"
+           or e.get("Code") in SUSPECT}
+    return bool(keys & (bad | set(snap.meta.get("unread") or []))) or bool(bad & {"account-access", "regions"})
 
 
 def prepare(snap: Snapshot, views: list[str], filters: list[Filter],
             columns: list[str] | None = None) -> list[Part]:
+    missing = [view_title(v) for v in views if v not in snap.views]
+    if missing:
+        raise ExportError(f"the saved scan doesn't include {', '.join(missing)}. Add --scan to scan "
+                          f"{'it' if len(missing) == 1 else 'them'} now")
     check_filters({v: snap.views.get(v, []) for v in views}, filters)
     parts = []
     for v in views:
         rows = snap.views.get(v, [])
         fs = filters_for(v, rows, filters)
         kept = apply_filters(rows, fs)
-        parts.append(Part(v, kept, len(rows), fs, select_columns(kept or rows, columns or [])))
+        parts.append(Part(v, kept, len(rows), fs, select_columns(kept or rows, columns or []),
+                          _sheet_unread(snap, v)))
     return parts
 
 
@@ -730,10 +763,15 @@ def write_xlsx(snap: Snapshot, parts: list[Part], path: Path) -> Path:
         ws.cell(row=ws.max_row, column=1).font = Font(bold=True, size=14)
         ws.append((f"Account{'s' if len(accts) > 1 else ''}: {', '.join(accts)}",))
         ws.cell(row=ws.max_row, column=1).font = Font(italic=True, size=9, color="595959")
+        if part.unread:
+            ws.append((UNREAD_NOTE,))
+            ws.cell(row=ws.max_row, column=1).font = Font(bold=True, color="C00000")
         ws.append(())
         if not part.rows:
             ws.append([f"No rows match this filter ({'; '.join(f.text() for f in part.filters)})."
-                       if part.filters and part.total else "Nothing of this type was found."])
+                       if part.filters and part.total else
+                       "Could not be read - this does not mean there is nothing of this type." if part.unread
+                       else "Nothing of this type was found."])
             continue
         cols = part.columns
         ws.append(cols)
@@ -771,6 +809,10 @@ def write_csvs(snap: Snapshot, parts: list[Part], directory: Path) -> Path:
         (directory / f"_{safe_filename(res.marking)} - READ FIRST.txt").write_text(
             f"{res.marking}\n\n{res.designation + chr(10) + chr(10) if res.designation else ''}"
             f"Every file in this folder is {res.marking}. {handling_note(res.marking)}\n", encoding="utf-8")
+    unread = [view_title(p.view) for p in parts if p.unread]
+    if unread:
+        (directory / "_NOT FULLY READ.txt").write_text(f"{UNREAD_NOTE}\nSheets: {', '.join(unread)}\n",
+                                                        encoding="utf-8")
     for part in parts:
         with open(directory / f"{safe_filename(view_title(part.view))}.csv", "w", newline="",
                   encoding="utf-8") as fh:
@@ -808,7 +850,8 @@ def report(parts: list[Part], paths: list[Path], snap: Snapshot) -> None:
     print(f" Data from:  {snap.describe()}", file=err)
     for p in parts:
         filt = f"  ({'; '.join(f.text() for f in p.filters)})" if p.filters else ""
-        print(f"   {view_title(p.view):<34} {len(p.rows):>6} of {p.total:<6}{filt}", file=err)
+        print(f"   {view_title(p.view):<34} {len(p.rows):>6} of {p.total:<6}{filt}"
+              + ("  - NOT FULLY READ" if p.unread else ""), file=err)
     for p in paths:
         print(f" Export:     {p}", file=err)
     if os.environ.get("AWS_EXECUTION_ENV", "").startswith("CloudShell"):
@@ -850,7 +893,8 @@ def shell_line(args: list[str]) -> str:
 
 
 def command_line(views: list[str], filters: list[Filter], formats: list[str], scan: bool,
-                 regions: list[str] | None = None, profile: str | None = None, columns: list[str] | None = None) -> str:
+                 regions: list[str] | None = None, profile: str | None = None, columns: list[str] | None = None,
+                 fips: bool | None = None) -> str:
     args = ["export", "-s", ",".join(views)]
     for f in filters:
         col = f"{f.view}.{f.column}" if f.view else f.column
@@ -863,6 +907,8 @@ def command_line(views: list[str], filters: list[Filter], formats: list[str], sc
         args.append("--scan")
         if regions:
             args += ["-r", ",".join(regions)]
+        if fips is not None:
+            args.append("--fips" if fips else "--no-fips")
     if profile:
         args += ["-p", profile]
     return shell_line(args)

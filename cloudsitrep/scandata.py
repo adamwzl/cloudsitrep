@@ -18,9 +18,9 @@ from datetime import date, datetime
 from pathlib import Path
 
 FORMAT = "aws-situation-report-scan-data"
-VERSION = 1
+VERSION = 2                   # 2: carries the coverage record (what was read, per account and Region)
 SUFFIX = " - Scan Data.json.gz"
-FIRST_VERSION = "0.30.0"      # the first release whose report zips carry scan data
+RESCAN = "run the scan again with this version"
 KEEP_EXTRAS = ("resumed",)
 # Files come from other people (combine), so they are limited and checked, never trusted. A big scan's data is
 # tens of MB; 256 MiB leaves a wide margin and still stops a decompression bomb.
@@ -37,7 +37,10 @@ _MULTI = re.compile(r"[0-9]{1,6} accounts")        # runner/combine name a multi
 # and bidi controls (they reorder text on screen)
 _CONTROL = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\ud800-\udfff\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]")
 # resource IDs and Regions end up in generated commands: check their shape (lenient, any partition)
-_REGION = re.compile(r"[a-z]{2}(-[a-z]+)+-\d{1,2}")
+_REGION = re.compile(r"[a-z]{2,}(-[a-z]+)+-\d{1,2}")
+_SEVERITIES = ("error", "partial", "info", "policy", "noroute")
+_STATES = ("ok", "partial", "failed", "na")
+_ISO_DAY = re.compile(r"\d{4}-\d{2}-\d{2}")
 _ID_FIELDS = {"InstanceId": re.compile(r"(i|mi)-[0-9a-f]{1,17}"), "VolumeId": re.compile(r"vol-[0-9a-f]{1,17}"),
               "SnapshotId": re.compile(r"snap-[0-9a-f]{1,17}"), "AllocationId": re.compile(r"eipalloc-[0-9a-f]{1,17}"),
               "GroupId": re.compile(r"sg-[0-9a-f]{1,17}"), "NetworkInterfaceId": re.compile(r"eni-[0-9a-f]{1,17}"),
@@ -78,6 +81,7 @@ def serialize(result, account_name: str = "") -> bytes:
     """The scan data as gzip JSON bytes. Call this BEFORE the reports are written: writing them
     adds to the rows and extras."""
     from . import version_label
+    from .coverage import of
     res = {
         "account": result.account, "partition": result.partition, "arn": result.arn,
         "regions": list(result.regions), "started": result.started, "finished": result.finished,
@@ -86,6 +90,7 @@ def serialize(result, account_name: str = "") -> bytes:
         "fips": bool(result.fips), "boundary": result.boundary, "accounts": list(result.accounts),
         "marking": result.marking, "designation": result.designation,
         "extras": {k: result.extras[k] for k in KEEP_EXTRAS if k in result.extras},
+        "coverage": of(result),
     }
     doc = {"format": FORMAT, "version": VERSION, "tool_version": version_label(),
            "account_name": account_name, "result": res}
@@ -160,9 +165,12 @@ def _parse(raw: bytes, label: str):
         raise ScanDataError(f"could not read {label}: {exc}") from None
     if not isinstance(doc, dict) or doc.get("format") != FORMAT:
         raise ScanDataError(f"{label} is not a scan data file")
-    if doc.get("version") != VERSION:
-        raise ScanDataError(f"{label} has scan data version {doc.get('version')!r}; this version reads "
-                            f"version {VERSION}. Use the same CloudSitrep version that made it, or scan again")
+    version = doc.get("version")
+    if version != VERSION:
+        if isinstance(version, int) and version < VERSION:
+            raise ScanDataError(f"{label} was made by an older CloudSitrep version; {RESCAN}")
+        raise ScanDataError(f"{label} has scan data version {str(version)[:20]!r}; this version reads "
+                            f"version {VERSION}. Combine it with the newer CloudSitrep version that made it")
     return doc
 
 
@@ -175,8 +183,8 @@ def _read_bytes(path: Path) -> bytes:
                 found = [n for n in z.namelist() if n.startswith("Data/") and n.endswith(SUFFIX)]
                 if not found:
                     raise ScanDataError(
-                        f"{path.name} has no scan data - it was made by a version before {FIRST_VERSION} or with "
-                        f"CLOUDSITREP_SCANDATA=off; scan that account again")
+                        f"{path.name} has no scan data - it was made by an older CloudSitrep version or with "
+                        f"CLOUDSITREP_SCANDATA=off; {RESCAN}")
                 if len(found) > 1:
                     raise ScanDataError(f"{path.name} holds {len(found)} scan data files; expected one")
                 info = z.getinfo(found[0])
@@ -244,9 +252,17 @@ def _check(r: dict, name: str) -> None:
     for key in ("arn", "boundary", "marking", "designation"):
         if r.get(key) is not None and not isinstance(r[key], str):
             bad(key, r[key])
+    # One set of accounts: the overlap check (combine) and the row check must mean the same one.
+    if _ACCOUNT.fullmatch(a):
+        if accts and accts != [a]:
+            bad("accounts (they don't match the account)", accts)
+    elif len(set(accts)) != len(accts) or len(accts) != int(a.split()[0]):
+        bad("accounts (they don't match the account count)", accts)
     # A row is only ever stamped with the account that was scanned: another account's ID would put findings and
     # fix commands under an account this file does not cover.
-    own = {a, *accts}
+    own = set(accts) or {a}
+    if r.get("fips") is not None and not isinstance(r["fips"], bool):
+        bad("fips", r["fips"])
 
     def check_account(row):
         v = row.get("Account")
@@ -258,6 +274,9 @@ def _check(r: dict, name: str) -> None:
         for row in rows:
             _check_row(row, bad, sheet)
             check_account(row)
+            seen = row.get("FirstSeenMissing")
+            if seen not in (None, "") and not (isinstance(seen, str) and _ISO_DAY.fullmatch(seen) and _day(seen)):
+                bad("FirstSeenMissing date", seen)
     for e in r.get("errors") or []:
         if not isinstance(e, dict):
             bad("errors entry", e)
@@ -265,13 +284,41 @@ def _check(r: dict, name: str) -> None:
         for k, missing in (("Collector", ""), ("Region", ""), ("Severity", "error")):    # the report reads these
             if not isinstance(e.setdefault(k, missing), str):
                 bad("errors entry", e)
+        if e["Severity"] not in _SEVERITIES:
+            bad("errors severity", e["Severity"])
         if e["Collector"] != "account-access":    # names an account that could not be scanned
             check_account(e)
+    denied = {e.get("Account") for e in r.get("errors") or [] if e["Collector"] == "account-access"}
+    if not all(isinstance(x, str) and _ACCOUNT.fullmatch(x) for x in denied):
+        bad("account that could not be scanned", "")
+    _check_coverage(r.get("coverage"), own, denied, bad)
     res = (r.get("extras") or {}).get("resumed")
     if res and not (isinstance(res, dict) and isinstance(res.get("tasks"), int) and _aware(res.get("oldest"))):
         bad("resumed", res)
     if not _aware(r.get("started")) or (r.get("finished") is not None and not _aware(r["finished"])):
         bad("start/finish time", r.get("started"))
+
+
+def _day(v: str) -> bool:
+    try:
+        date.fromisoformat(v)
+        return True
+    except ValueError:
+        return False
+
+
+def _check_coverage(cov, own: set, denied: set, bad) -> None:
+    """The record of what was read decides what counts as fixed, so it is required and checked."""
+    if not isinstance(cov, dict) or not own <= set(cov) or not set(cov) <= own | denied:
+        bad("coverage record (missing, or for other accounts)", "")
+    for entry in cov.values():
+        if not (isinstance(entry, dict) and _aware(entry.get("started")) and isinstance(entry.get("fips"), bool)
+                and isinstance(entry.get("read"), dict)):
+            bad("coverage entry", entry)
+        for regions in entry["read"].values():
+            if not (isinstance(regions, dict)
+                    and all((k == "global" or _REGION.fullmatch(k)) and v in _STATES for k, v in regions.items())):
+                bad("coverage states", regions)
 
 
 def load(path: Path):
@@ -301,7 +348,7 @@ def load(path: Path):
                          fips=bool(r.get("fips")), boundary=r.get("boundary") or "",
                          accounts=list(r.get("accounts") or []),
                          marking=r.get("marking") or "", designation=r.get("designation") or "",
-                         extras=dict(r.get("extras") or {}))
+                         extras=dict(r.get("extras") or {}), coverage=r["coverage"])
     except (KeyError, AttributeError, TypeError) as exc:
         raise ScanDataError(f"{Path(path).name} is damaged: missing {exc}") from None
     return res, doc.get("account_name") or "", str(doc.get("tool_version") or "")

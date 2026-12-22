@@ -1,0 +1,112 @@
+"""What a scan actually read: per account, collector and Region.
+
+run_scan records it, merge_results keeps each input's own, the scan data file carries it, and history and the
+status sheets ask it before calling something fixed, unmanaged or unscheduled.
+
+{account: {"started": datetime, "fips": bool, "read": {collector: {Region or "global": state}}}}
+state: "ok", "partial" (some calls failed, or a list was cut off), "failed", or "na" (not offered there).
+A requested account that could not be reached has "read": {}. A missing entry means not read.
+"""
+from __future__ import annotations
+
+from datetime import date, timezone
+
+from .registry import COLLECTORS, load_all
+
+# Error codes that are reported as "not available" but can also mean bad credentials or a wrong call: the data
+# counts as not read.
+SUSPECT = {"UnrecognizedClientException", "InvalidAction", "UnknownOperationException"}
+
+
+def of(res) -> dict:
+    """The result's coverage record; a ScanResult built without one gets it from its rows and errors."""
+    return res.coverage or _derive(res)
+
+
+def _derive(res) -> dict:
+    load_all()
+    accounts = [str(a) for a in (res.accounts or [res.account])]
+    denied = {str(e.get("Account")) for e in res.errors if e.get("Collector") == "account-access"}
+    keys = {c.key for c in res.collectors} | set(res.rows)
+    regions = set(res.regions or []) | {r.get("Region") for rows in res.rows.values() for r in rows}
+    regions -= {None, "", "global"}
+    out = {}
+    for a in [*accounts, *sorted(denied - set(accounts))]:
+        read = {} if a in denied else {
+            k: {r: "ok" for r in (["global"] if k in COLLECTORS and COLLECTORS[k].is_global else regions)}
+            for k in keys}
+        out[a] = {"started": res.started, "fips": bool(res.fips), "read": read}
+    for e in res.errors:
+        severity = e.get("Severity")
+        if severity == "info" and e.get("Code") not in SUSPECT:
+            continue
+        m = out.get(str(e.get("Account", res.account)), {}).get("read", {}).get(e.get("Collector"))
+        if m is None:
+            continue
+        where = e.get("Region", "")
+        for r in list(m) if where in ("global", "") else [where]:
+            if m.get(r) != "failed":
+                m[r] = "partial" if severity == "partial" else "failed"
+    return out
+
+
+def state(res, key: str, account, region) -> str | None:
+    """The state of one read (None = not read). A global collector's one entry covers every Region."""
+    m = of(res).get(str(account or res.account), {}).get("read", {}).get(key) or {}
+    return m.get(str(region)) or m.get("global")
+
+
+def was_read(res, keys, account, region, partial: bool = False) -> bool:
+    """True only when every one of `keys` was read ("ok", or "partial" too when that is enough) for this
+    account and Region. For a finding with no Region of its own, every Region of a regional collector must
+    have been read. "kev" is the known-exploited catalog."""
+    good = ("ok", "partial") if partial else ("ok",)
+    cov = of(res)
+    read = cov.get(str(account or res.account), {}).get("read", {})
+    for key in keys:
+        if key == "kev":
+            if any(e.get("Collector") == "kev" for e in res.errors):
+                return False
+            continue
+        m = read.get(key)
+        if not m:
+            return False
+        one = m.get(str(region)) or m.get("global")
+        if one:
+            states = [one]
+        elif region in ("global", "", None):
+            states = [s for s in m.values() if s != "na"]
+        else:
+            return False
+        if not states or any(s not in good for s in states):
+            return False
+    return True
+
+
+def read_anything(res) -> bool:
+    return any(s in ("ok", "partial") for a in of(res).values() for m in a["read"].values() for s in m.values())
+
+
+def requested_accounts(res) -> list[str]:
+    """Every account this result was meant to cover, including ones that could not be reached."""
+    denied = {str(e.get("Account")) for e in res.errors if e.get("Collector") == "account-access"}
+    return sorted({str(a) for a in (res.accounts or [res.account])} | denied | set(res.coverage))
+
+
+def scan_day(res, account) -> date:
+    """The day (UTC) this account's data was collected: a combined report mixes scans from different days."""
+    started = res.coverage.get(str(account or res.account), {}).get("started") or res.started
+    return started.astimezone(timezone.utc).date()
+
+
+def gaps(res, keys) -> list[tuple[str, str, str]]:
+    """[(account, collector, Region)] of everything among `keys` that was not read in full."""
+    out = []
+    for account, entry in sorted(of(res).items()):
+        for key in keys:
+            m = entry["read"].get(key)
+            if not m:
+                out.append((account, key, "global"))
+                continue
+            out += [(account, key, r) for r, s in sorted(m.items()) if s in ("partial", "failed")]
+    return out

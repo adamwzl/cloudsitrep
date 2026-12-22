@@ -12,6 +12,7 @@ from datetime import datetime, timezone
 
 from botocore.exceptions import BotoCoreError, ClientError, NoCredentialsError
 
+from .coverage import SUSPECT, read_anything
 from .registry import Collector
 from .session import AwsContext, RegionContext
 from .util import error_code
@@ -103,6 +104,7 @@ class ScanResult:
     marking: str = ""        # handling banner on every report ("CUI", "COMPANY CONFIDENTIAL", ...)
     designation: str = ""    # optional CUI designation indicator (controlled by / category / POC)
     extras: dict = field(default_factory=dict)   # history and other derived data for the report
+    coverage: dict = field(default_factory=dict)  # what was read, per account, collector and Region (coverage.py)
 
 
 def _run_one(aws: AwsContext, col: Collector, region: str) -> tuple[list[dict], list[dict]]:
@@ -118,11 +120,15 @@ def _run_one(aws: AwsContext, col: Collector, region: str) -> tuple[list[dict], 
 
 def scan_status(result: "ScanResult") -> str:
     """Complete | Partial | Failed - the single answer to 'can I trust this inventory?'."""
+    if result.extras.get("saved_status"):     # an export of saved data: the scan's own answer
+        return result.extras["saved_status"]
     bad = [e for e in result.errors if e["Severity"] in ("error", "partial")]
-    if not bad:
+    failed = bad or any(e["Severity"] in ("policy", "noroute") or e.get("Code") in SUSPECT for e in result.errors)
+    if not failed:
         return "Complete"
-    collected = sum(len(v) for v in result.rows.values())
-    return "Failed" if not collected else "Partial"
+    if not any(result.rows.values()) and not read_anything(result):
+        return "Failed"
+    return "Partial" if bad else "Complete"
 
 
 def task_minutes() -> float:
@@ -156,16 +162,25 @@ def run_scan(aws: AwsContext, collectors: list[Collector], regions: list[str],
                         started=datetime.now(timezone.utc), collectors=collectors,
                         fips=bool(getattr(aws, "fips", False)))
     tasks: list[tuple[Collector, str]] = []
+    read: dict[str, dict] = {}
+    result.coverage = {aws.account: {"started": result.started, "fips": result.fips, "read": read}}
+    scope = getattr(aws, "scope", None)      # the boundary file's Regions, when one is in force
     for col in collectors:
         result.rows[col.key] = []
         if col.is_global:
             tasks.append((col, aws.home_region))
+            read[col.key] = {"global": "failed"}     # until the task says otherwise
             continue
         offered = aws.service_regions(col.service)
+        read[col.key] = {}
         for region in regions:
             if offered and region not in offered:
+                read[col.key][region] = "na"
                 continue
             tasks.append((col, region))
+            read[col.key][region] = "failed"
+    for p in getattr(aws, "region_problems", []):    # Region discovery (session.enabled_regions)
+        result.errors.append({"Account": aws.account, "Collector": "regions", "Region": "global", **p})
 
     def log(msg: str) -> None:
         _run_log(msg)
@@ -175,6 +190,16 @@ def run_scan(aws: AwsContext, collectors: list[Collector], regions: list[str],
     def record(col, region, rows, problems):
         where = "global" if col.is_global else region
         result.rows[col.key].extend(rows)
+        if any(p.get("Severity", "partial") != "info" or p.get("truncated") for p in problems):
+            got = "partial"
+        elif not rows and any(p["Code"] in ("NoFipsEndpoint", "NotOffered", "NotInPartition") for p in problems):
+            got = "na"                                   # skipped on purpose: nothing was looked at
+        else:
+            got = "ok"
+        if col.key == "s3_buckets" and scope:            # buckets outside the boundary are not read
+            read[col.key] = {r: got for r in scope}
+        else:
+            read[col.key][where] = got
         for p in problems:
             result.errors.append({"Account": aws.account, "Collector": col.key, "Region": where,
                                   "Severity": p.get("Severity", "partial"), "Code": p["Code"], "Message": p["Message"]})
@@ -256,6 +281,8 @@ def run_scan(aws: AwsContext, collectors: list[Collector], regions: list[str],
             except (ClientError, BotoCoreError) as exc:
                 code = error_code(exc)
                 severity = "info" if code in NOT_AVAILABLE else "error"
+                if code in NOT_AVAILABLE - SUSPECT:
+                    read[col.key][where] = "na"
                 result.errors.append({"Account": aws.account, "Collector": col.key, "Region": where, "Severity": severity,
                                       "Code": code, "Message": str(exc)[:500]})
                 log(f"  [{done}/{len(tasks)}] {col.key:<24} {where:<16} {severity.upper()}: {code}")
@@ -312,6 +339,7 @@ def run_scan(aws: AwsContext, collectors: list[Collector], regions: list[str],
 def merge_results(results: list[ScanResult], extra_errors: list[dict] | None = None, arn: str = "") -> ScanResult:
     """One report from several accounts' scans (rows keep their own Account column). `arn` is the operator's
     own identity; without it the first scan's (possibly an assumed member-account role) is used."""
+    from .coverage import of
     first = results[0]
     merged = ScanResult(account=first.account if len(results) == 1 else f"{len(results)} accounts",
                         partition=first.partition, arn=arn or first.arn,
@@ -327,6 +355,18 @@ def merge_results(results: list[ScanResult], extra_errors: list[dict] | None = N
     if res:
         merged.extras["resumed"] = {"tasks": sum(r["tasks"] for r in res), "oldest": min(r["oldest"] for r in res)}
     merged.errors.extend(extra_errors or [])
+    cov: dict = {}
+    for x in results:                                 # each input keeps its own record
+        for account, entry in of(x).items():
+            if not cov.get(account, {}).get("read"):
+                cov[account] = entry
+    for e in extra_errors or []:
+        if e.get("Collector") == "account-access":
+            cov.setdefault(str(e.get("Account")), {"started": merged.started, "fips": merged.fips, "read": {}})
+    merged.coverage = cov
+    # an account one input could not reach and another scanned: the scan is what counts
+    merged.errors = [e for e in merged.errors
+                     if not (e.get("Collector") == "account-access" and cov.get(str(e.get("Account")), {}).get("read"))]
     from .collectors.diskspace import join_ec2
     join_ec2(merged)                # disk space onto the EC2 Instances rows (scan, drill-down and combine)
     return merged
