@@ -26,6 +26,13 @@ def sample(tmp_path_factory):
     finally:
         os.environ.clear()
         os.environ.update(saved)
+    # The sample turns moto's built-in images off, and moto keeps that EC2 state until it has been used once more:
+    # use it here, so the next test that needs an image finds them.
+    import boto3
+    from moto import mock_aws
+    with mock_aws():
+        for region in mod.REGIONS:
+            boto3.client("ec2", region_name=region).describe_images(Owners=["self"])
     assert rc in (0, 3)
     return out
 
