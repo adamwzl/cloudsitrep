@@ -312,7 +312,7 @@ The groups for `-s` are `core`, `ssm`, `patching`, `ops`, `iam`, `stack` and `co
 
 `./run.sh` on its own opens the menu; with options (`./run.sh -s ...`) it scans, the same as `./run.sh scan -s ...`. With no terminal, as in cron or a scheduled task, a bare `./run.sh` runs a full scan, but a schedule should call `./run.sh scan` explicitly: a bare `./run.sh` opens the menu whenever it has a terminal (for example under `ssh -t` or tmux). See `./run.sh scan --help` for every option.
 
-The exit code tells a scheduler how it went: 0 complete, 3 partial (some data couldn't be read; the report is still written), 4 failed, 2 usage or credentials error, 5 integrity check failed.
+The exit code tells a scheduler how it went: 0 complete, 3 partial (some data couldn't be read; the report is still written), 4 failed (nothing could be read), 2 usage or credentials error, 5 integrity check failed.
 
 ### Marking
 
@@ -366,7 +366,7 @@ The Cost section lists *zombie* instances at two levels, worked out from CloudWa
 - **Red**: running 30+ days, and on every one of the last 30 days the daily *peak* CPU stayed under 5% and network in plus out under 5 MB (25 days of data needed). Nobody is using it. A Medium Operations Check, *EC2 instance idle for 30 days (zombie)*. Stop it.
 - **Yellow**: AWS Trusted Advisor's low-utilization rule. On 4 or more of the last 14 days (in any order) the daily *average* CPU was 10% or less and network was 5 MB or less. Often idle. A Low Operations Check, *EC2 instance with low utilization (zombie)*. Downsize it, stop it outside working hours, or stop it.
 
-Each instance is listed once, at its worst level; red comes first. Only red zombies give the Briefing a *Watch*; yellow ones are listed and counted but don't change the verdict. *IdleDays30* and *LowDays14* say how many days met each rule. Every zombie has a stop command in Fix Commands (stop only; a stopped instance costs only its storage). Verify with the owner first. To keep an instance, tag it `ZombieIgnore=true` (any case): it is then listed as *Exempt (tag)* and is not a finding. An instance running 30+ days with fewer than 25 days of metrics, and not yellow, is listed as *Not enough data*. With no zombies the sheet is still there (in the Cost section of the HTML menu), saying how many running instances were checked. Launch time restarts when an instance is stopped and started. CloudWatch charges $0.01 per 1,000 metrics requested (six per instance), about $0.06 per 1,000 instances per region scanned. The estimated monthly cost is the on-demand list price for the Region (shared tenancy; Linux, Windows, RHEL or SUSE), blank for Spot, dedicated hosts and other licences; Reserved Instances and Savings Plans make the real cost lower.
+Each instance is listed once, at its worst level; red comes first. Only red zombies give the Briefing a *Watch*; yellow ones are listed and counted but don't change the verdict. *IdleDays30* and *LowDays14* say how many days met each rule. A red zombie has a stop command in Fix Commands (stop only; a stopped instance costs only its storage), unless it belongs to an Auto Scaling group or Elastic Beanstalk environment, which would only replace it: change the group instead. Verify with the owner first. To keep an instance, tag it `ZombieIgnore=true` (any case): it is then listed as *Exempt (tag)* and is not a finding. An instance running 30+ days with fewer than 25 days of metrics, and not yellow, is listed as *Not enough data*. With no zombies the sheet is still there (in the Cost section of the HTML menu), saying how many running instances were checked. Launch time restarts when an instance is stopped and started. CloudWatch charges $0.01 per 1,000 metrics requested (six per instance), about $0.06 per 1,000 instances per region scanned. The estimated monthly cost is the on-demand list price for the Region (shared tenancy; Linux, Windows, RHEL or SUSE), blank for Spot, dedicated hosts and other licences; Reserved Instances and Savings Plans make the real cost lower.
 
 ### Scan Errors
 
@@ -389,11 +389,11 @@ Instances in an Auto Scaling group or Elastic Beanstalk environment get a differ
 **Tickets.** The `Tickets` folder in the zip holds import files keyed on the finding ID, so a finding is never raised twice:
 
 - ServiceNow: import `... - Tickets (ServiceNow).csv` using the included transform script and `ServiceNow - how to import.txt`.
-- Jira: import `... - Jira 1 - new issues.csv`, then `... - Jira 2 - updates.csv`.
+- Jira: import `... - Jira 1 - new issues.csv`, then `... - Jira 2 - updates.csv`. Skip a file that holds only its heading row.
 
 **Grouped under the report name.** Every ticket goes under one parent named after the report name you pass with `-n` (a Jira Epic, a ServiceNow parent incident). The same name gives the same parent every month. Jira: the first row of the new-issues file is the epic, and the Issue Id, Parent, Epic Name and Epic Link columns tie the issues to it; map the ones your Jira offers and import in file order. ServiceNow: the first row is the parent incident and the script links the rest to it. `CLOUDSITREP_JIRA_EPIC=off` and `CLOUDSITREP_SNOW_PARENT=off` switch it off. Not yet tested against a live Jira or ServiceNow: pilot with a few rows first and report problems.
 
-**Keep tickets in step.** Before each run, export your Jira issues (search `labels = cloudsitrep`, Export > CSV) to `jira-issues.csv` in the output folder, or pass `--jira-issues FILE`. Existing issues are then updated instead of created again. Resolved findings export as resolved. Findings that couldn't be re-checked are left out, so a throttled region never closes a ticket.
+**Keep tickets in step.** Before each run, export your Jira issues (search `labels = cloudsitrep`, Export > CSV with all fields, because issues are matched on the Labels column) to `jira-issues.csv` in the output folder, or pass `--jira-issues FILE`. Existing issues are then updated instead of created again. Resolved findings export as resolved. Findings that couldn't be re-checked are left out, so a throttled region never closes a ticket.
 
 **Find the instance behind an IP address.** A vulnerability scanner that reports only an IP address can be traced back: open the **IP Address History** sheet and filter `IpAddress`, or run `cloudsitrep export -s ip_history --where IpAddress=10.0.12.34`. Each row names the instance and says whether it still holds the address (Current), no longer does (Not current), is gone (Instance gone) or could not be re-checked. The `LastKnownIps` column on EC2 Instances lists the addresses an instance used to hold. AWS keeps no list of past addresses, so this starts with your first run and needs the same output folder every time.
 
@@ -548,6 +548,6 @@ Environment variables:
 | `CLOUDSITREP_FIPS` | auto | FIPS endpoints: `auto`, `on` or `off` |
 | `CLOUDSITREP_DUE_DAYS` | 30/90/180 | Due days for High, Medium and Low findings |
 
-Exit codes: 0 complete, 3 partial (preflight: some endpoints unreachable), 4 failed, 2 usage or credentials error, 5 integrity check failed, 130 cancelled from the menu.
+Exit codes: 0 complete, 3 partial (preflight: some endpoints can't be reached or called), 4 failed, 2 usage or credentials error, 5 integrity check failed, 130 cancelled from the menu.
 
 More detail: [README](../README.md), [CloudShell guide](../CLOUDSHELL.md), [portable / offline guide](PORTABLE.md), [CHANGELOG](../CHANGELOG.md).

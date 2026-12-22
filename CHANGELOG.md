@@ -11,18 +11,36 @@ Builds delivered between 0.1.0 and 0.2.0 still reported version 0.1.0; they are 
 - **Release pipeline:** the vulnerability report made by the separate audit job can no longer replace the files being signed. It is fetched after signing, into its own folder, and only that one file is used. The published 0.35.0 zip was compared with its source tag and the pinned PyPI packages and matches.
 - **Integrity check:** any file added inside the program folders (`cloudsitrep/`, `vendor*/`, `policies/`, `docs/`) now stops the portable zip from running (exit 5), not only added code. An added AWS SDK data file could redirect requests without being noticed. Files you save at the top of the folder are still fine.
 - **"Same command" line on Windows:** it is shown only when every value is safe to paste into both cmd.exe and PowerShell; otherwise the menu says why. Filters using `~`, `<`, `>` or `!=` therefore show no command line on Windows.
-- **`combine`** refuses a file holding rows for an account it doesn't cover, resource IDs that aren't shaped like AWS's, or far more values than a real scan. Scans from 0.30.0 on still load.
+- **`combine`** refuses a file holding rows for an account it doesn't cover, resource IDs that aren't shaped like AWS's, or far more values than a real scan. It also checks that the file's accounts, dates and record of what was read agree.
+- **Custom AWS endpoints must be `https`**; anything else is refused.
+- **`update` and `tools/from-git.sh` delete nothing until the new copy is in place**, and remove an earlier `cloudsitrep.old` only if it is an unchanged CloudSitrep bundle. When git can't compare versions, `update` says so instead of "up to date".
+- **`HubRoleName`** in the member-role template needs at least three letters or digits in a row, so `*` alone can no longer trust every role in the hub account.
+- Log, history and settings files are set to owner-only on Linux even when they already existed.
 - **Fix commands:** a value starting with `-` is never put in a command, where it would be read as an option.
 - **`update`** on Windows never runs `git` or `bash` from the current folder, and a git update takes exactly the commits it showed you.
 - **SECURITY.md** lists more of the sensitive fields the scan role can read (VPN pre-shared keys, Direct Connect keys, CloudFront origin headers and others; none is kept), and the action count is now checked by a test.
 
 ### Fixed
 
+From an outside review of 0.35.0 (77 findings, each checked against the code). Some counts and severities change on the first scan with this version.
+
+- **Unread data no longer looks clean.** Every scan now records what it read, for each account, region and resource type. Data that could not be read is never reported as fixed, unmanaged, unscheduled or in order, and an export says when a sheet was not fully read.
+- **Fix commands:** instance resizes stop at the first failed step; deletes and terminations that need a snapshot first are commented out as a second step; RDS backup changes wait for the maintenance window; instances in an Auto Scaling group or Beanstalk environment get no stop or resize command; load balancers with no targets are listed to check, never to delete.
+- **Patching:** reboot-pending and rejected patches are no longer counted as missing; schedules that will not run again cover nothing; servers from two accounts are no longer mixed up; a server removed since its last patch report is dropped.
+- **Security checks:** a port range that includes SSH or RDP is High; a security group rule for ICMP is not treated as an admin port; a CloudTrail or Inspector status that could not be read is Unknown, not off.
+- **Cost:** forecasts are added up per account; the same saving is no longer counted twice; stopped-instance savings count only the disks that termination deletes.
+- **Multi-account scans:** `--org` never falls back to scanning only your own account; `--accounts` scans exactly the accounts listed; member-account scans stop before their one-hour session ends.
+- **Tickets (experimental):** each batch lists its own findings, dates and severity; a Jira export needs its Labels column; the last resolved finding still reaches the files.
+- **History:** a damaged history file is kept under a new name and reported, not overwritten; ages use each account's own scan day.
 - A malformed patch schedule, Jira `Issue id`, history file or scan file no longer hangs or crashes a run.
 - A network diagram too large to draw is left out of the workbook with a note, instead of using up memory; the draw.io file and the HTML report still have it.
 
 ### Changed
 
+- **The portable zip uses its bundled AWS SDK by default**, so what runs is what was checked and signed. `CLOUDSITREP_BUNDLED_BOTO3=0` uses the boto3 installed for Python instead. `verify` prints which one a run would use, and the audit log records it. On a network that inspects HTTPS, set `AWS_CA_BUNDLE`.
+- **`combine` needs zips made by this version or later.** Scan each account again; older zips are refused with a message saying so. Your scan history carries over.
+- **The read-only policy comes in two parts** (`cloudsitrep-readonly-1.json` and `-2.json`, or `policy --part 1|2`), because one managed policy can't hold it. The single file still works as an inline role policy. The permissions are the same 188 actions.
+- **Before updating from 0.35.0 with `update`:** move anything you want to keep out of `cloudsitrep.old`. The 0.35.0 updater deletes that folder.
 - **Price tables refreshed (as of 2026-12-21)** from AWS's Price List bulk API: 82 new commercial instance types and the new G7 types in GovCloud (US-West); no existing price changed. The hand-kept US East storage, snapshot, public IPv4 and load balancer prices, and the old-generation GovCloud prices, were all checked against AWS's Price List and still match.
 - **The git quick start is four lines:** `git clone https://github.com/adamwzl/cloudsitrep.git`, `cd cloudsitrep`, `pip install .`, `cloudsitrep`. The clone now lives in `~/cloudsitrep` (no more `~/cloudsitrep-src`), so `tools/from-git.sh` builds its bundle into `~/cloudsitrep-bundle` by default (pass a folder to choose another), and `tools/govcloud-check.sh` uses the same. An existing build in `~/cloudsitrep` keeps working and updates itself as before. The release zip still unpacks to a `cloudsitrep` folder: if the clone is already there, unzip it somewhere else.
 - **README: "What 1.0 means"**, the compatibility promise for 1.x: what stays the same (commands and options, sheet names and filterable columns, combinable scan data, read-only permissions, platforms) and what may still change (layout, estimates, fix-command text, and the experimental Jira and ServiceNow import files).

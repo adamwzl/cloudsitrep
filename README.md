@@ -136,7 +136,7 @@ Each scan ends with a banner showing the **full path** of the download and, in C
 |---|---|
 | `-p/--profile` | AWS profile (defaults to `AWS_PROFILE` / the default credential chain, so SSO, env vars and instance roles all work) |
 | `-r/--regions` | Comma-separated regions, `all` (default: every enabled region) or `us` (enabled US regions). Mixable, e.g. `us,eu-west-1` |
-| `--boundary FILE` | A file listing the regions to scan (and optionally account IDs, one per line). The scan is limited to them and refuses unlisted accounts. Also `CLOUDSITREP_BOUNDARY` |
+| `--boundary FILE` | A file listing the regions to scan (and optionally account IDs, one per line). The scan is limited to them and refuses unlisted accounts; S3 buckets in other regions are skipped and counted in Scan Errors. Also `CLOUDSITREP_BOUNDARY` |
 | `-s/--services` | Groups (`core`, `ssm`, `patching`, `ops`, `iam`, `stack`, `cost`) and/or collector keys |
 | `-f/--format` | `xlsx`, `html`, `csv`, `json` (comma-separated). Default `xlsx,html` |
 | `--jira-issues FILE` | Your Jira export of CloudSitrep issues, so existing issues get updated instead of created again (default: `jira-issues.csv` in the output folder, if present) |
@@ -152,19 +152,19 @@ Each scan ends with a banner showing the **full path** of the download and, in C
 | `--history DIR`, `--no-history` | Where the sitrep history is kept (default `<output>/.cloudsitrep-history`), or turn it off |
 | `--no-resume` | Start over instead of resuming an interrupted scan of the same account and selection (finished tasks are kept 12 hours, so a CloudShell session timeout loses only the task in progress; see CLOUDSHELL.md) |
 | `--no-zip` | Leave the files separate instead of one zip |
-| `--audit-log PATH` | Append a JSON record of the run (`run.sh` always does, to `~/cloudsitrep-output/audit.log`) |
+| `--audit-log PATH` | Append a JSON record of the run, also for `export --scan` and when no account could be scanned (`run.sh` and `run.cmd` always do, to `~/cloudsitrep-output/audit.log`) |
 
 ### Exit codes
 
 | Code | Meaning |
 |---|---|
 | 0 | Complete: everything requested was read |
-| 3 | Partial: some calls failed (see the Scan Errors workbook); the report is still written |
-| 4 | Failed: nothing could be collected |
+| 3 | Partial: something could not be read in full (see the Scan Errors workbook); the report is still written |
+| 4 | Failed: nothing could be read. An account that was read and is simply empty is Complete |
 | 2 | Usage or credentials error |
 | 5 | Portable zip only (`run.sh` / `run.cmd`): the bundle integrity check failed |
 
-`cloudsitrep preflight` exits 0 when every AWS endpoint the scan needs is reachable and 3 when some have no network route. `cloudsitrep update --check` exits 0 when this copy is the latest release, 10 when a newer one exists and 4 when GitHub could not be reached.
+`cloudsitrep preflight` exits 0 when every AWS endpoint the scan needs is reachable and 3 when some have no network route or can't be called at all (no FIPS endpoint, or an endpoint that isn't `https`). `cloudsitrep update --check` exits 0 when this copy is the latest release, 10 when a newer one exists and 4 when GitHub could not be reached.
 
 ### Updating
 
@@ -366,7 +366,7 @@ Run it with an operator role, and read the preview first. Re-run the scan afterw
 The **Tickets** folder holds two import files keyed on the finding ID:
 
 - `... - Tickets (ServiceNow).csv`, `ServiceNow - transform script (onBefore).js` and `ServiceNow - how to import.txt`. The CSV's columns are Incident field names (`correlation_id`, `short_description`, `description`, `impact`, `urgency`, `due_date`, `assignment_group`, `caller_id`, `category`, `state`, `close_code`, `close_notes`), so after **Load Data** one click on **Auto Map Matching Fields** maps them. Tick **Coalesce** on `correlation_id` (the finding ID) and paste the script, and every later import updates the same incidents: new findings open one, fixed findings resolve theirs, findings that come back reopen a resolved incident, and on open incidents only the description and due date refresh (the analyst's state, assignment and priority are kept). Priority comes from impact and urgency (High -> 2-High, Medium -> 3-Moderate, Low -> 4-Low with the default matrix). Optional settings: `CLOUDSITREP_SNOW_ASSIGNMENT_GROUP`, `CLOUDSITREP_SNOW_CALLER`, `CLOUDSITREP_SNOW_CATEGORY` and `CLOUDSITREP_SNOW_CLOSE_CODE` (default `Solution provided`).
-- `... - Jira 1 - new issues.csv`, `... - Jira 2 - updates.csv` and `Jira - how to import.txt`. Every issue carries the labels `cloudsitrep` and its finding ID. Before each run, export your CloudSitrep issues from Jira (search `labels = cloudsitrep`, Export > CSV) to `jira-issues.csv` in the output folder (or `--jira-issues FILE`). CloudSitrep then splits the findings: ones that already have an issue go to the **updates** file keyed on **Issue Key** (Jira's admin CSV import - External System Import - updates an existing issue when Issue Key is mapped), keeping the issue's current status and priority, moving fixed findings to Done and reopening ones that came back; only genuinely new findings go to the **new issues** file. Columns are named after Jira fields, so they map to themselves. Settings: `CLOUDSITREP_JIRA_ISSUE_TYPE` (Task), `CLOUDSITREP_JIRA_DONE_STATUS` (Done), `CLOUDSITREP_JIRA_REOPEN_STATUS` (To Do).
+- `... - Jira 1 - new issues.csv`, `... - Jira 2 - updates.csv` and `Jira - how to import.txt`. Every issue carries the labels `cloudsitrep` and its finding ID. Before each run, export your CloudSitrep issues from Jira (search `labels = cloudsitrep`, Export > CSV with all fields: the Labels column is needed) to `jira-issues.csv` in the output folder (or `--jira-issues FILE`). CloudSitrep then splits the findings: ones that already have an issue go to the **updates** file keyed on **Issue Key** (Jira's admin CSV import - External System Import - updates an existing issue when Issue Key is mapped), keeping the issue's current status and priority, moving fixed findings to Done and reopening ones that came back; only genuinely new findings go to the **new issues** file. Columns are named after Jira fields, so they map to themselves. Settings: `CLOUDSITREP_JIRA_ISSUE_TYPE` (Task), `CLOUDSITREP_JIRA_DONE_STATUS` (Done), `CLOUDSITREP_JIRA_REOPEN_STATUS` (To Do).
 
 **Grouped under the report name.** Every ticket goes under one parent named after the report you pass with `-n`/`--name` (`<name> - AWS findings`; with no name, the account ID or "N accounts"): a Jira Epic, or a ServiceNow parent incident. The parent is identified by a `CSG-` ID made from the name, so each month's run uses the same parent. The Jira new-issues file starts with the epic row (or points at the epic already in your `jira-issues.csv`) and adds `Issue Id`, `Parent`, `Epic Name` and `Epic Link` columns; the ServiceNow CSV starts with the parent incident and adds a `cloudsitrep_parent` column, and the transform script links each incident to it (paste the new script after upgrading). Set `CLOUDSITREP_JIRA_EPIC=off` or `CLOUDSITREP_SNOW_PARENT=off` for the old format with no grouping. **This is not yet tested against a live Jira or ServiceNow. Pilot with a few rows first and report problems.**
 
@@ -422,13 +422,13 @@ Where the numbers come from, best first, each resource counted once:
 2. **Compute Optimizer** - right-sizing and idle findings for EC2, Auto Scaling, EBS and Lambda (opt in, free; recommendations appear about a day later).
 3. **CloudSitrep's own estimates** for what the scan found, priced from a small bundled list-price table (`cloudsitrep/data/prices.json`, us-east-1). These are labelled as estimates; snapshots are an upper bound because snapshot storage is incremental. In GovCloud us-gov-west-1, running previous-generation instances also get a same-size move to the current Nitro family, priced from `cloudsitrep/data/instance_prices.json` (on-demand list prices from Vantage, checked against AWS's Price List on 2026-12-17).
 
-**Next month if every recommendation is done** = AWS's forecast for next month (or last month's actual cost if there's no forecast yet) minus the monthly savings found. Savings Plans and Reserved Instances need a commitment, so they're shown as a separate, second figure.
+**Next month if every recommendation is done** = AWS's forecast for next month (for an account with no forecast yet, last month's actual cost) minus the monthly savings found. Savings Plans and Reserved Instances need a commitment, so they're shown as a separate, second figure.
 
 **GovCloud:** Cost Explorer and Cost Optimization Hub are only offered in the commercial partition - GovCloud usage is billed to the associated commercial account. In GovCloud the Cost section shows Compute Optimizer's right-sizing (FIPS endpoint) and CloudSitrep's estimates, and says so; run `cloudsitrep -s cost` in the commercial billing account for the spend and forecast. Idle-resource recommendations aren't offered in GovCloud.
 
 So that a GovCloud report still shows an order of magnitude, the Cost Dashboard, the HTML dashboard and the Briefing show an **estimated monthly run rate**: running EC2 instances (on-demand, shared tenancy, Linux / Windows / RHEL / SLES) and EBS volumes, at AWS's public list prices for us-gov-west-1 and us-gov-east-1 (`cloudsitrep/data/govcloud_prices.json`, from the AWS Price List bulk files; maintainers rebuild it with `python -I tools/govcloud_prices.py WORKDIR`). It says how many instances were priced and which types weren't, and it is labelled as an estimate: RDS and other services, Reserved Instances, Savings Plans and discounts aren't in it. The bill itself is in the commercial billing account. Commercial reports never show it.
 
-**Notes:** Cost Explorer charges $0.01 per API request; a run makes a few requests per account, more when answers come in pages. With `--fips` in a commercial account, Cost Explorer and the Hub are skipped (they have no FIPS endpoint, and FIPS mode never falls back). If Cost Explorer isn't enabled, or billing data is closed to IAM roles, the run says how to turn it on instead of failing. `-s cost` runs just this section.
+**Notes:** Cost Explorer charges $0.01 per API request; a run makes three requests per account, more when answers come in pages. With `--fips` in a commercial account, Cost Explorer and the Hub are skipped (they have no FIPS endpoint, and FIPS mode never falls back). If Cost Explorer isn't enabled, or billing data is closed to IAM roles, the run says how to turn it on instead of failing. `-s cost` runs just this section.
 
 ## What it collects
 
