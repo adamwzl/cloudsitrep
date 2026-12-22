@@ -10,8 +10,8 @@
     "HubRoleName": {
       "Type": "String",
       "Default": "CloudSitrepHub",
-      "AllowedPattern": "^[A-Za-z0-9+=,.@_/*?-]+$",
-      "Description": "Only this role in the hub account can assume the read-only role. The role name; * and ? match any characters (for example */AWSReservedSSO_Admin_*)"
+      "AllowedPattern": "^[A-Za-z0-9+=,.@_/*?-]*[A-Za-z0-9]{3}[A-Za-z0-9+=,.@_/*?-]*$",
+      "Description": "Only this role in the hub account can assume the read-only role. The role name, with at least three letters or digits in a row; * and ? match any characters (for example */AWSReservedSSO_Admin_*)"
     }
   },
   "Resources": {
@@ -48,7 +48,6 @@
               "Version": "2012-10-17",
               "Statement": [
                 {
-                  "Sid": "CloudSitrepReadOnly",
                   "Effect": "Allow",
                   "Action": [
                     "access-analyzer:ListAnalyzers",
@@ -242,7 +241,6 @@
                   "Resource": "*"
                 },
                 {
-                  "Sid": "CloudSitrepApiGatewayListOnly",
                   "Effect": "Allow",
                   "Action": [
                     "apigateway:GET"

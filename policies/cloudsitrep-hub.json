@@ -2,7 +2,6 @@
   "Version": "2012-10-17",
   "Statement": [
     {
-      "Sid": "CloudSitrepReadOnly",
       "Effect": "Allow",
       "Action": [
         "access-analyzer:ListAnalyzers",
@@ -196,7 +195,6 @@
       "Resource": "*"
     },
     {
-      "Sid": "CloudSitrepApiGatewayListOnly",
       "Effect": "Allow",
       "Action": [
         "apigateway:GET"
@@ -207,7 +205,6 @@
       ]
     },
     {
-      "Sid": "CloudSitrepAssumeMemberRole",
       "Effect": "Allow",
       "Action": [
         "sts:AssumeRole"
@@ -215,7 +212,6 @@
       "Resource": "arn:*:iam::*:role/CloudSitrepReadOnly"
     },
     {
-      "Sid": "CloudSitrepListAccounts",
       "Effect": "Allow",
       "Action": [
         "organizations:ListAccounts"

@@ -53,7 +53,7 @@ def test_user_site_comes_after_the_standard_library(launch, monkeypatch, tmp_pat
     std = os.path.dirname(os.__file__)
     monkeypatch.setattr(site, "getusersitepackages", lambda: str(user))
     monkeypatch.setattr(sys, "path", [str(tmp_path), std])
-    monkeypatch.delenv("CLOUDSITREP_BUNDLED_BOTO3", raising=False)
+    monkeypatch.setenv("CLOUDSITREP_BUNDLED_BOTO3", "0")
     front = launch.import_path()
     assert str(user) not in front and launch.LATE == [str(user)]
     assert not any("vendor-aws" in p for p in front)          # boto3 found there: the bundled copy is not used
@@ -77,6 +77,7 @@ def test_import_path_resets_late_between_calls(launch, monkeypatch, tmp_path):
     (user / "boto3").mkdir(parents=True)
     monkeypatch.setattr(site, "getusersitepackages", lambda: str(user))
     monkeypatch.setattr(sys, "path", [os.path.dirname(os.__file__)])
+    monkeypatch.setenv("CLOUDSITREP_BUNDLED_BOTO3", "0")
     launch.import_path()
     assert launch.LATE == [str(user)]
     monkeypatch.setenv("CLOUDSITREP_BUNDLED_BOTO3", "1")

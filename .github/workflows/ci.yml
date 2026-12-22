@@ -25,15 +25,19 @@ jobs:
       - name: Build and run the bundle from the git checkout (tools/from-git.sh, as in CloudShell)
         run: |
           ./tools/from-git.sh /tmp/from-git/cloudsitrep
-          CLOUDSITREP_BUNDLED_BOTO3=1 /tmp/from-git/cloudsitrep/run.sh --version
+          /tmp/from-git/cloudsitrep/run.sh --version
 
   test-windows:
     runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.10", "3.12"]     # 3.10: the oldest supported (os.path.isjunction arrived in 3.12)
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
-          python-version: "3.12"
+          python-version: ${{ matrix.python }}
       - run: pip install -e ".[dev]"
       - run: pytest -q
 
@@ -60,7 +64,6 @@ jobs:
           AWS_SECRET_ACCESS_KEY: example
           AWS_DEFAULT_REGION: us-east-1
           AWS_ENDPOINT_URL: https://127.0.0.1:9
-          CLOUDSITREP_BUNDLED_BOTO3: "1"
         run: |
           New-Item -ItemType Directory -Force "$env:RUNNER_TEMP\p" | Out-Null
           tar -xf dist/cloudsitrep-portable.zip -C "$env:RUNNER_TEMP\p"
@@ -79,7 +82,6 @@ jobs:
           AWS_ACCESS_KEY_ID: AKIAEXAMPLE
           AWS_SECRET_ACCESS_KEY: example
           AWS_DEFAULT_REGION: us-east-1
-          CLOUDSITREP_BUNDLED_BOTO3: "1"
         run: |
           mkdir -p "$RUNNER_TEMP/p" && unzip -q dist/cloudsitrep-portable.zip -d "$RUNNER_TEMP/p"
           cd "$RUNNER_TEMP/p/cloudsitrep"

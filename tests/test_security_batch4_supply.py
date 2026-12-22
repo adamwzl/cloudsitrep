@@ -162,9 +162,9 @@ def _actions():
     return {a for st in policy["Statement"] for a in st["Action"]}
 
 
-@pytest.mark.parametrize("doc", ["SECURITY.md", "docs/ASD-STIG-SELF-ASSESSMENT.md"])
+@pytest.mark.parametrize("doc", ["SECURITY.md", "docs/ASD-STIG-SELF-ASSESSMENT.md", "docs/HOW-TO.md"])
 def test_action_counts_match_the_policy(doc):
-    counts = re.findall(r"\b(\d+) actions\b", _text(doc))
+    counts = re.findall(r"(?<!top )\b(\d+) actions\b", _text(doc))      # not the Briefing list
     assert counts and set(counts) == {str(len(_actions()))}, counts
 
 

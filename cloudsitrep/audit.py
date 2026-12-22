@@ -16,6 +16,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from . import version_label
+from .util import own_only
 
 
 def _sha256(path: Path) -> str:
@@ -37,6 +38,17 @@ def _host_fips() -> str:
         return "enabled" if Path("/proc/sys/crypto/fips_enabled").read_text().strip() == "1" else "disabled"
     except OSError:
         return "unknown"
+
+
+def _sdk_record() -> dict:
+    """The AWS SDK this run used, and whether it is the bundled (checked) copy or an installed one."""
+    import boto3
+    import botocore
+    urllib3 = sys.modules.get("urllib3")        # botocore has loaded it; the tool itself imports no urllib3
+    vendor = Path(__file__).resolve().parent.parent / "vendor-aws"
+    return {"source": "bundled" if vendor in Path(boto3.__file__).resolve().parents else "installed",
+            "boto3": boto3.__version__, "botocore": botocore.__version__,
+            "urllib3": getattr(urllib3, "__version__", "")}
 
 
 def build_manifest_digest() -> str:
@@ -62,6 +74,7 @@ def append_audit_record(log: Path, aws, result, outputs: list[Path], account_nam
         "scan_started_utc": result.started.isoformat(timespec="seconds"),
         "scan_finished_utc": result.finished.isoformat(timespec="seconds") if result.finished else None,
         "tool": {"name": "cloudsitrep", "version": version_label(), "build_manifest_sha256": build_manifest_digest()},
+        "sdk": _sdk_record(),
         "operator": {"caller_arn": aws.arn, "os_user": os.environ.get("USER", ""),
                      "aws_execution_env": os.environ.get("AWS_EXECUTION_ENV", "")},
         "target": {"account": aws.account, "accounts": getattr(result, "accounts", []) or [aws.account],
@@ -82,6 +95,9 @@ def append_audit_record(log: Path, aws, result, outputs: list[Path], account_nam
     }
     log.parent.mkdir(parents=True, exist_ok=True)
     fd = os.open(log, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+    default = Path(os.environ.get("CLOUDSITREP_OUTPUT_ROOT") or Path.home() / "cloudsitrep-output") / "audit.log"
+    if os.path.abspath(log) == os.path.abspath(default):       # a path the user chose keeps its mode
+        own_only(fd)
     with os.fdopen(fd, "a", encoding="utf-8") as fh:
         fh.write(json.dumps(rec, default=str) + "\n")
     return rec

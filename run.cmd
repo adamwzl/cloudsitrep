@@ -22,11 +22,11 @@ set "HERE=%~dp0"
 
 rem Python: %PYTHON% if set, else the py launcher (newest 3.x), else python or python3 on PATH.
 if defined PYTHON goto use_env
-py -3 -c "import sys; sys.exit(0 if sys.version_info >= (3, 10) else 1)" >nul 2>&1
+py -3 -I -c "import sys; sys.exit(0 if sys.version_info >= (3, 10) else 1)" >nul 2>&1
 if not errorlevel 1 goto use_py
-python -c "import sys; sys.exit(0 if sys.version_info >= (3, 10) else 1)" >nul 2>&1
+python -I -c "import sys; sys.exit(0 if sys.version_info >= (3, 10) else 1)" >nul 2>&1
 if not errorlevel 1 goto use_python
-python3 -c "import sys; sys.exit(0 if sys.version_info >= (3, 10) else 1)" >nul 2>&1
+python3 -I -c "import sys; sys.exit(0 if sys.version_info >= (3, 10) else 1)" >nul 2>&1
 if not errorlevel 1 goto use_python3
 echo CloudSitrep needs Python 3.10 or newer. Install it from python.org or your organizations 1>&2
 echo software center, or set PYTHON to the full path of python.exe. 1>&2

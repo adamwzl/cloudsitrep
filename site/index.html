@@ -78,7 +78,7 @@
         </div>
         <div class="card">
           <h3>What do we have?</h3>
-          <p>An inventory of 89 resource types, infrastructure and managed services. This covers EC2 with OS and installed software, networking with a network diagram, storage, databases, containers, serverless, security services, IAM, backups and alarms.</p>
+          <p>An inventory of 91 resource types, infrastructure and managed services. This covers EC2 with OS and installed software, networking with a network diagram, storage, databases, containers, serverless, security services, IAM, backups and alarms.</p>
         </div>
         <div class="card">
           <h3>What does it cost, and where can we save?</h3>
@@ -137,7 +137,7 @@
         <li><strong>No agents, no SaaS, no server.</strong> Nothing is installed in your accounts, and no data leaves the machine it runs on.</li>
         <li><strong>Not monitoring or alerting.</strong> It is a point-in-time report. Run it again after fixes to see the findings go down.</li>
         <li><strong>Not a replacement for Patch Manager, Security Hub or Cost Explorer.</strong> It reads and summarizes them.</li>
-        <li><strong>AWS only.</strong> Commercial and GovCloud (US). It runs on Linux (including AWS CloudShell) and Windows, needs Python 3.10 or later, and depends only on boto3 and openpyxl.</li>
+        <li><strong>AWS only.</strong> Commercial and GovCloud (US). It runs on Linux (including AWS CloudShell) and Windows, needs Python 3.10 or later, and declares three dependencies: boto3, openpyxl and urllib3 (used through boto3).</li>
       </ul>
     </div>
   </section>
@@ -156,7 +156,7 @@ cloudsitrep              # menu</code></pre>
       <p>Or skip the menu and give a command:</p>
       <div class="tablewrap"><table class="qs"><thead><tr><th>Command</th><th>What it does</th></tr></thead><tbody><tr><td><code>cloudsitrep</code></td><td>Opens the menu</td></tr><tr><td><code>cloudsitrep scan</code></td><td>Full scan of every enabled region, no questions</td></tr><tr><td><code>cloudsitrep scan -s patching,ec2_instances</code></td><td>Only some service groups or resource types</td></tr><tr><td><code>cloudsitrep scan -r us-east-1 -n &quot;PROD&quot;</code></td><td>Only these regions; friendly account name</td></tr><tr><td><code>cloudsitrep scan --fips --marking CUI</code></td><td>FIPS endpoints; handling banner</td></tr><tr><td><code>cloudsitrep export -s ec2_instances --state stopped</code></td><td>One sheet, filtered, from the last scan</td></tr><tr><td><code>cloudsitrep combine A.zip B.zip</code></td><td>One report from several accounts</td></tr><tr><td><code>cloudsitrep preflight</code></td><td>Can every AWS endpoint be reached?</td></tr><tr><td><code>cloudsitrep diagnostics</code></td><td>What went wrong in the last scan</td></tr><tr><td><code>cloudsitrep update</code></td><td>Pull the latest commits, then reinstall</td></tr><tr><td><code>cloudsitrep scan --help</code></td><td>Every scan option</td></tr></tbody></table></div>
       <h3>2. Portable release zip</h3>
-      <p>No install: for a locked-down machine, a CloudShell with no internet, or Windows. Download <code>cloudsitrep-portable.zip</code> from the <a href="https://github.com/adamwzl/cloudsitrep/releases/latest" rel="noopener">latest release</a>. It holds the whole tool and its two dependencies, pinned, signed and checksummed: the build to use in production.</p>
+      <p>No install: for a locked-down machine, a CloudShell with no internet, or Windows. Download <code>cloudsitrep-portable.zip</code> from the <a href="https://github.com/adamwzl/cloudsitrep/releases/latest" rel="noopener">latest release</a>. It holds the whole tool and its dependencies, pinned, signed and checksummed: the build to use in production.</p>
 <pre><code>unzip -o cloudsitrep-portable.zip &amp;&amp; cd cloudsitrep
 ./run.sh verify        # check every file against the bundle's SHA256SUMS
 ./run.sh               # the same menu (Windows: run.cmd)</code></pre>

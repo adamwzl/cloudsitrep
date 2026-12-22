@@ -89,6 +89,10 @@ def git_info(source: Path) -> dict:
 def main(out: Path, source: Path | None = None) -> Path:
     dest = out / "cloudsitrep"
     if dest.exists():
+        # only an earlier build (or an empty folder) is replaced: never a checkout or a folder of the user's
+        if (dest / ".git").exists() or (any(dest.iterdir()) and not (dest / "SHA256SUMS").is_file()):
+            sys.exit(f"{dest} exists and is not an earlier bundle (no SHA256SUMS, or it holds .git): "
+                     "not replacing it. Pass another folder.")
         shutil.rmtree(dest)
     dest.mkdir(parents=True)
     for name in COPY:

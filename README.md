@@ -2,7 +2,7 @@
 
 **Know what's unpatched, what's out of support, and what to fix first, across every AWS account and region in scope, commercial or GovCloud. One read-only report: patch compliance first, then end of support, inventory and cost, with the fix for every finding.**
 
-One run, from AWS CloudShell or a Linux or Windows machine, scans every account and region in scope and writes a single situation report. Admins get a ranked list of what to fix and the command or guide to fix it. Managers, ISSOs and auditors get a marked, dated report they can accept as it is, without console access and without anyone reworking it in a spreadsheet. Nothing is installed in the accounts and nothing is changed: every AWS call is a read-only Describe, List or Get.
+One run, from AWS CloudShell or a Linux or Windows machine, scans every account and region in scope and writes a single situation report. Admins get a ranked list of what to fix and the command or guide to fix it. Managers, ISSOs and auditors get a marked, dated report they can accept as it is, without console access and without anyone reworking it in a spreadsheet. Nothing is installed in the accounts and nothing is changed: every AWS call is a read-only Describe, List, Get or BatchGet, plus `iam:GenerateCredentialReport` (asks IAM to build its credential report).
 
 ## See a sample report
 
@@ -23,7 +23,7 @@ One run, from AWS CloudShell or a Linux or Windows machine, scans every account 
 - **What is past or near end of support?** Operating systems (dated from the vendors' own lifecycle pages) and managed services (RDS, Lambda, EKS, ElastiCache, OpenSearch, MQ, MSK, EMR, SageMaker, WorkSpaces, Beanstalk) in one End of Support register, counted on the front page.
 - **What do I fix first?** **Fix First** ranks instances and other resources by a published score (exploited CVEs, internet exposure, patch age, end of support) and spells out the reason. The front page opens with the top 5.
 - **How do I fix it?** Each of the 124 Operations Checks says why it matters and what to do, links to the AWS documentation page for the fix, and, where one command is safe, gives a ready-to-run CLI command. Every finding has a stable ID and a due date for Jira or ServiceNow.
-- **What do we have?** Inventory of 89 resource types, infrastructure and managed services: EC2 with OS and installed software, networking (with a network diagram), storage, databases, containers, serverless, end-user computing, data and analytics, security services, IAM, backups and alarms.
+- **What do we have?** Inventory of 91 resource types, infrastructure and managed services: EC2 with OS and installed software, networking (with a network diagram), storage, databases, containers, serverless, end-user computing, data and analytics, security services, IAM, backups and alarms.
 - **What does it cost, and where can we save?** In commercial AWS: last month and this month by service, AWS's forecast, every right-sizing and savings recommendation (Cost Optimization Hub, Compute Optimizer and what the scan itself found), what to delete, and next month's cost if every recommendation were done. In GovCloud, where Cost Explorer isn't offered: Compute Optimizer, the scan's own estimates and a clearly labelled run-rate estimate, with a pointer to the commercial billing account.
 - **Which instances is nobody using?** **Zombie instances** at two levels: **red**, idle every day for 30 days (peak CPU under 5% and under 5 MB of network a day), and **yellow**, low use on 4 or more of the last 14 days (AWS Trusted Advisor's low-utilization rule). Each with owner tag, estimated monthly cost and a stop command (never terminate). Tag `ZombieIgnore=true` to exempt one. Works in GovCloud too.
 - **What's the bottom line, and is it getting better?** A one-page **Briefing**: a verdict (*Needs action* / *Watch* / *On track*) in plain sentences, then patching, end of support, findings, cost and scan coverage, each with the change since the last run, a status from fixed, published rules and what it means. The **Summary** explains what was scanned, how complete it is and how to read the report. If the scan role is missing read-only permissions, it names them, so a partial scan is never mistaken for a clean one.
@@ -36,7 +36,7 @@ You get **one Excel workbook** and **the same report as a single HTML page** wit
 - **No agents, no SaaS, no server.** Nothing is installed in the accounts, there is no hosted service or database, and no data leaves the machine it runs on.
 - **Not monitoring or alerting.** It is a point-in-time report; run it again after fixes to see the findings go down. Continuous watching is the job of Security Hub, CloudWatch and similar services.
 - **Not a replacement for Patch Manager, Security Hub or Cost Explorer.** It reads and summarizes them.
-- **AWS only.** Commercial and GovCloud (US) partitions; it runs on Linux (including AWS CloudShell) and Windows, with Python 3.10 or later, and depends only on boto3 and openpyxl.
+- **AWS only.** Commercial and GovCloud (US) partitions; it runs on Linux (including AWS CloudShell) and Windows, with Python 3.10 or later, and declares three dependencies: boto3, openpyxl and urllib3 (used through boto3).
 
 ## Quick start
 
@@ -51,7 +51,7 @@ pip install .            # or: pip install -e ".[dev]" for tests
 cloudsitrep              # menu
 ```
 
-**Note:** This path installs the current `main` branch and takes boto3 and openpyxl from PyPI unpinned, so it has none of the release zip's checks (immutable signed release, SHA-256 manifest, pinned and hashed packages, launcher isolation). Fine for trying it out or a lab; use the [release zip](#2-portable-release-zip-no-install-signed) in production. To pin to a release, clone it with `git clone --branch v0.35.0 https://github.com/adamwzl/cloudsitrep.git`.
+**Note:** This path installs the current `main` branch and takes boto3, openpyxl and urllib3 from PyPI unpinned, so it has none of the release zip's checks (immutable signed release, SHA-256 manifest, pinned and hashed packages, launcher isolation). Fine for trying it out or a lab; use the [release zip](#2-portable-release-zip-no-install-signed) in production. To pin to a release, clone it with `git clone --branch v0.35.0 https://github.com/adamwzl/cloudsitrep.git`.
 
 Next time: `cd cloudsitrep && git pull && pip install .` (menu **7** does the pull and then reminds you to reinstall). If `cloudsitrep` isn't found, use `python3 -m cloudsitrep` instead. If `pip` isn't found or refuses, use `python3 -m pip install --user .`. The report zip lands in `~/cloudsitrep-output`; download it with **Actions > Download file**.
 
@@ -90,7 +90,7 @@ Or skip the menu and give a command:
 
 ### 2. Portable release zip (no install, signed)
 
-For a locked-down machine, a CloudShell with no internet, or Windows: download `cloudsitrep-portable.zip` from the [latest release](https://github.com/adamwzl/cloudsitrep/releases/latest). It holds the whole tool and its two dependencies, pinned, signed and checksummed, and it is the build to use in production.
+For a locked-down machine, a CloudShell with no internet, or Windows: download `cloudsitrep-portable.zip` from the [latest release](https://github.com/adamwzl/cloudsitrep/releases/latest). It holds the whole tool and its dependencies (boto3, openpyxl, urllib3), pinned, signed and checksummed, and it is the build to use in production.
 
 ```bash
 unzip -o cloudsitrep-portable.zip && cd cloudsitrep
@@ -101,6 +101,8 @@ unzip -o cloudsitrep-portable.zip && cd cloudsitrep
 The zip unpacks to a `cloudsitrep` folder, so if the git clone is already in that folder, unzip it somewhere else (for example `mkdir ~/zip && cd ~/zip` first).
 
 `./run.sh` shows the same menu as above (1 Full report ... 8 Combine scans, q Quit). `./run.sh scan` starts a full scan with no questions, and every `cloudsitrep <command>` above works as `./run.sh <command>`. Run with no terminal (cron, a scheduled job), a bare `./run.sh` still does a full scan, but schedules should call `./run.sh scan` explicitly: a bare `./run.sh` opens the menu whenever it has a terminal (for example under `ssh -t` or tmux).
+
+The portable zip uses its own bundled copy of the AWS SDK (boto3, botocore, urllib3), so what runs is what was checked and signed, even where another boto3 is installed. A Region or endpoint AWS adds after a release needs a newer CloudSitrep release, or `CLOUDSITREP_BUNDLED_BOTO3=0` (for example in CloudShell, which keeps its own boto3 current). On a network that inspects HTTPS, set `AWS_CA_BUNDLE` to a PEM file holding its certificate authority: the bundled SDK has its own list of authorities and doesn't read the system's store. Credentials from `aws login` need the AWS Common Runtime (`awscrt`), which isn't bundled: `python3 -m pip install --user "boto3[crt]"`, then run with `CLOUDSITREP_BUNDLED_BOTO3=0`. The `pip install` and git checkout ways of running use the installed boto3, as before.
 
 It also runs on networks with no internet, through VPC endpoints (`./run.sh preflight` lists the ones you need). See [CLOUDSHELL.md](CLOUDSHELL.md) and [docs/PORTABLE.md](docs/PORTABLE.md); to update there, see [docs/OFFLINE-UPDATE.md](docs/OFFLINE-UPDATE.md).
 
@@ -142,7 +144,7 @@ Each scan ends with a banner showing the **full path** of the download and, in C
 | `-n/--account-name` | Friendly name shown in the report title and file names |
 | `-w/--workers` | Parallel API workers (default 8; lower it if you hit throttling) |
 | `--fips / --no-fips` | FIPS endpoints on/off. Default `CLOUDSITREP_FIPS=auto`: on in GovCloud, off in commercial. There's never a fallback to a non-FIPS endpoint |
-| `--accounts IDS`, `--org` | Also scan other accounts (comma-separated IDs), or every active account in the Organization, by assuming `--role-name` in each. One combined report; every row and finding has an Account column |
+| `--accounts IDS`, `--org` | Scan exactly the accounts listed (comma-separated IDs; your own only if listed), or every active account in the Organization, by assuming `--role-name` in each. One combined report; every row and finding has an Account column |
 | `--role-name NAME` | Read-only role assumed in each account (default `CloudSitrepReadOnly`) |
 | `--marking TEXT` | Handling banner on every report. Default `CUI` in GovCloud (markings naming a classification level, such as CONFIDENTIAL or SECRET, are refused there) and `FOR INTERNAL USE ONLY` in commercial; required in other partitions (for example aws-iso). In commercial, `CUI` when your organization treats the information as CUI. `none` turns it off |
 | `--organization NAME` | Company or organization name. With a CUI banner (the GovCloud default, or `--marking CUI`) it becomes the "Controlled by" line, unless `--cui-designation` is given; `FOR INTERNAL USE ONLY` takes no name. Also `CLOUDSITREP_ORGANIZATION`, and asked in the menu |
@@ -166,14 +168,14 @@ Each scan ends with a banner showing the **full path** of the download and, in C
 
 ### Updating
 
-Menu choice **7. Check for updates**, or `./run.sh update` (Windows: `run.cmd update`), compares this copy with the latest release on GitHub and, if you say yes, updates it. `./run.sh update --check` only reports and changes nothing. It is the one thing CloudSitrep contacts besides AWS, and only when you start it (a read-only `GET` of the public release page; no account details are sent). What it does depends on how this copy was made:
+Menu choice **7. Check for updates**, or `./run.sh update` (Windows: `run.cmd update`), compares this copy with the latest release on GitHub and, if you say yes, updates it. `./run.sh update --check` only reports and changes no program files (in a git checkout it runs `git fetch`, which updates remote-tracking refs and tags). It is the one thing CloudSitrep contacts besides AWS, and only when you start it (a read-only `GET` of the public release page; no account details are sent). What it does depends on how this copy was made:
 
-- **Release zip** (CloudShell, Linux or Windows): downloads `cloudsitrep-portable.zip` and `DIGESTS.txt` from the GitHub release, checks the zip's SHA-256 against `DIGESTS.txt`, unpacks it next to this folder, runs the new copy's integrity check (`SHA256SUMS`) and only then swaps the folders. The old copy is kept as `cloudsitrep.old`. On Windows the swap can fail while the folder is in use (a console whose current directory is inside it); the verified new copy is then left beside it for you to rename.
-- **Built from git** (`tools/from-git.sh`, CloudShell): fetches in the checkout, shows the incoming commits, asks, then fast-forwards to exactly the commits it showed (never with uncommitted changes or a diverged branch) and rebuilds the bundle with `tools/from-git.sh`.
-- **`pip install .` from a git clone** (README Option C): the clone is updated the same way, with the same safeguards, then it tells you to run `pip install .` again in the clone (`pip install -e .` for an editable install), because pip runs its own copy of the old code until you do.
+- **Release zip** (CloudShell, Linux or Windows): downloads `cloudsitrep-portable.zip` and `DIGESTS.txt` from the GitHub release, checks the zip's SHA-256 against `DIGESTS.txt`, unpacks it next to this folder, runs the new copy's integrity check (`SHA256SUMS`) and only then swaps the folders. The old copy is kept as `cloudsitrep.old`. An earlier `cloudsitrep.old` is removed, after the new copy is in place, only if it is an unchanged CloudSitrep bundle; otherwise it is left alone, the old copy goes to `cloudsitrep.old-2` (and so on) and the update says which folder holds it. On Windows the swap can fail while the folder is in use (a console whose current directory is inside it); the verified new copy is then left beside it for you to rename.
+- **Built from git** (`tools/from-git.sh`, CloudShell): fetches in the checkout, shows the incoming commits, asks, then fast-forwards to exactly the commits it showed (never with uncommitted changes or a diverged branch) and rebuilds the bundle with `tools/from-git.sh`. If the bundle is older than the checkout (a rebuild failed, or you pulled by hand), it says so and offers to rebuild it.
+- **`pip install .` from a git clone** ([HOW-TO Option C](docs/HOW-TO.md)): the clone is updated the same way, with the same safeguards, then it tells you to run `pip install .` again in the clone (`pip install -e .` for an editable install), because pip runs its own copy of the old code until you do.
 - **Running from a source checkout** (`python -m cloudsitrep`): the checkout is pulled, nothing to rebuild. **Any other pip install**: it reports the latest release and the `pip install -U` command.
 
-After an update the program exits; start it again. Reports and settings in `~/cloudsitrep-output` are never touched. On a host with no internet it says so and prints the manual steps (download, `sha256sum`, unzip). The signed release is still checkable with Sigstore as described in [CLOUDSHELL.md](CLOUDSHELL.md).
+After an update the program exits; start it again. Reports and settings in `~/cloudsitrep-output` are never touched. On a host with no internet it says so and prints the manual steps (download, `sha256sum`, unzip). The signed release is still checkable with Sigstore as described in [docs/OFFLINE-UPDATE.md](docs/OFFLINE-UPDATE.md) and [docs/HOW-TO.md](docs/HOW-TO.md).
 
 ## The report
 
@@ -426,7 +428,7 @@ Where the numbers come from, best first, each resource counted once:
 
 So that a GovCloud report still shows an order of magnitude, the Cost Dashboard, the HTML dashboard and the Briefing show an **estimated monthly run rate**: running EC2 instances (on-demand, shared tenancy, Linux / Windows / RHEL / SLES) and EBS volumes, at AWS's public list prices for us-gov-west-1 and us-gov-east-1 (`cloudsitrep/data/govcloud_prices.json`, from the AWS Price List bulk files; maintainers rebuild it with `python -I tools/govcloud_prices.py WORKDIR`). It says how many instances were priced and which types weren't, and it is labelled as an estimate: RDS and other services, Reserved Instances, Savings Plans and discounts aren't in it. The bill itself is in the commercial billing account. Commercial reports never show it.
 
-**Notes:** Cost Explorer charges $0.01 per API request; a run makes four. With `--fips` in a commercial account, Cost Explorer and the Hub are skipped (they have no FIPS endpoint, and FIPS mode never falls back). If Cost Explorer isn't enabled, or billing data is closed to IAM roles, the run says how to turn it on instead of failing. `-s cost` runs just this section.
+**Notes:** Cost Explorer charges $0.01 per API request; a run makes a few requests per account, more when answers come in pages. With `--fips` in a commercial account, Cost Explorer and the Hub are skipped (they have no FIPS endpoint, and FIPS mode never falls back). If Cost Explorer isn't enabled, or billing data is closed to IAM roles, the run says how to turn it on instead of failing. `-s cost` runs just this section.
 
 ## What it collects
 
@@ -450,8 +452,8 @@ Each run saves a small snapshot per account set in `<output>/.cloudsitrep-histor
 
 `--org` (from the management or a delegated administrator account) or `--accounts` scans each account by assuming a read-only role and writes one combined sitrep. Set it up once:
 
-1. Deploy `policies/cloudsitrep-member-role.cfn.json` to every member account, for example as a CloudFormation StackSet, with `HubAccountId` = the account you run CloudSitrep from and `HubRoleName` = the role you run it as (default `CloudSitrepHub`). It creates `CloudSitrepReadOnly` with the same read-only policy, and only that hub role can assume it.
-2. Give the identity that runs CloudSitrep `policies/cloudsitrep-hub.json` (the read-only policy plus `sts:AssumeRole` on that role name and `organizations:ListAccounts`).
+1. Deploy `policies/cloudsitrep-member-role.cfn.json` to every member account, for example as a CloudFormation StackSet, with `HubAccountId` = the account you run CloudSitrep from and `HubRoleName` = the role you run it as (default `CloudSitrepHub`; it needs at least three letters or digits in a row, so `*` alone is refused). It creates `CloudSitrepReadOnly` with the same read-only policy, and only that hub role can assume it.
+2. Add `policies/cloudsitrep-hub.json` to the hub role as an **inline** policy (the read-only actions plus `sts:AssumeRole` on that role name and `organizations:ListAccounts`). It is over the size of a managed policy; an inline role policy holds more.
 
 An account whose role can't be assumed is listed in Scan Errors and the rest are still scanned. Regions are resolved per account, and a `--boundary` file with account IDs refuses any account not listed.
 
@@ -479,7 +481,7 @@ The marking appears as a banner at the top of the Briefing, Summary, Operations 
 
 ## Permissions
 
-Everything is read-only. Attach `ReadOnlyAccess`, or use the least-privilege policy in `policies/cloudsitrep-readonly.json` (regenerate it with `cloudsitrep policy`; `--hub` and `--member-role-template` print the multi-account pieces). It never grants secret values: there's no `GetSecretValue`, `GetParameter` or `Decrypt`, and `apigateway:GET` is limited to the API list resources. If a call is denied, the scan carries on, records it in the Scan Errors workbook and reports itself as Partial.
+Everything is read-only. Attach `ReadOnlyAccess`, or use the least-privilege policy. As managed policies, create and attach both `policies/cloudsitrep-readonly-1.json` and `-2.json` (a managed policy holds 6,144 characters, so it comes in two). As an inline role policy, `policies/cloudsitrep-readonly.json` is the same list in one document. Regenerate them with `cloudsitrep policy` (`--part 1`, `--part 2`; `--hub` and `--member-role-template` print the multi-account pieces). It never grants secret values: there's no `GetSecretValue`, `GetParameter` or `Decrypt`, and `apigateway:GET` is limited to the API list resources. If a call is denied, the scan carries on, records it in the Scan Errors workbook and reports itself as Partial.
 
 ## No internet: VPC endpoints only
 
@@ -491,7 +493,7 @@ taken for "no route"; `CLOUDSITREP_PROBE=off` skips the test); a host with no ro
 retrying for minutes, a region with no route at all is listed
 separately (like a region denied by an SCP), and a single unreachable service is reported with the endpoint
 to create. Custom endpoint URLs (`AWS_ENDPOINT_URL_<SERVICE>`, `endpoint_url` in `~/.aws/config`) and
-`HTTPS_PROXY` are honored. Details: [docs/PORTABLE.md](docs/PORTABLE.md).
+`HTTPS_PROXY` are honored; custom endpoints must be `https`. Details: [docs/PORTABLE.md](docs/PORTABLE.md).
 
 ## Export just what you need (drill-down)
 
@@ -522,7 +524,7 @@ From version 1.0, these stay the same for every 1.x release, so scripts, schedul
 
 - **Commands and options**: every `cloudsitrep` / `./run.sh` / `run.cmd` command and flag, the menu's numbered choices, and the exit codes. New ones may be added.
 - **Sheet names, and the columns `export --where` and `--columns` work on.** Columns and sheets may be added; none is renamed or removed.
-- **Scan data**: a report zip from any 1.x release, and from 0.30.0 on, can still be combined.
+- **Scan data**: only report zips made by 1.0 or later can be combined, and every 1.x release can combine them.
 - **Permissions**: the tool never needs a write action. A new check may need a new read-only action; until your policy has it, that check shows as not checked and the rest of the report is unchanged.
 - **Platforms**: Linux (including AWS CloudShell) and Windows, with Python 3.10 or newer. The Python minimum only rises when the AWS SDK requires it, and the CHANGELOG says so first.
 
@@ -532,9 +534,9 @@ Not covered, and free to improve in any 1.x release: the report's layout and wor
 
 CloudSitrep doesn't hold a DoD-wide approval of its own; it's approved for use within your system's authorization. To make that quick:
 
-- Every GitHub Release is built by `.github/workflows/release.yml`: tests, bundle, CycloneDX SBOM, a `pip-audit` vulnerability report and a `DIGESTS.txt`, all **signed with Sigstore** (keyless, tied to the release workflow). Verify with `python -m sigstore verify github ...` as shown in the workflow file.
+- Every GitHub Release is built by `.github/workflows/release.yml`: tests, bundle, CycloneDX SBOM, a `pip-audit` vulnerability report and a `DIGESTS.txt`. The zip, the SBOM and `DIGESTS.txt` are **signed with Sigstore** (keyless, tied to the release workflow); the vulnerability report isn't. Verify with `python -m sigstore verify github ...` as shown in the workflow file.
 - `docs/ASD-STIG-SELF-ASSESSMENT.md` maps the tool to the Application Security and Development STIG topics, with evidence, ready to transfer into the official checklist.
-- Two runtime dependencies only (boto3, openpyxl). CI fails if another third-party import appears, if the IAM policy files drift from the code, or if bandit, shellcheck or pip-audit find a problem.
+- Three declared runtime dependencies (boto3, openpyxl, and urllib3, used through boto3). CI fails if another third-party import appears, if the IAM policy files drift from the code, or if bandit, shellcheck or pip-audit find a problem.
 
 ## Adding a resource type
 

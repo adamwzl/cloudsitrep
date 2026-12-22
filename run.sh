@@ -13,7 +13,7 @@
 # 10 (update --check) a newer release exists.
 #
 # Nothing is downloaded or installed, except by `update` and only when you run it: boto3 and openpyxl
-# are in this folder. Every run produces ONE download,
+# are in this folder (CLOUDSITREP_BUNDLED_BOTO3=0 uses an installed boto3). Every run produces ONE download,
 # ~/cloudsitrep-output/"<Friendly name> - AWS Situation Report - <Mon YYYY>.zip". The integrity
 # check, import path and defaults are in launch.py, shared with run.cmd, so every OS behaves the same.
 set -euo pipefail
@@ -24,11 +24,20 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 umask 077
 
 # ---- Python ------------------------------------------------------------------
-# Prefer the newest interpreter (3.10+) that already has boto3; otherwise the newest one (the
-# launcher then uses the boto3 bundled in ./vendor-aws). Probes run from / with -I or -E and the
-# current directory removed from the import path, so a stray ./boto3.py can't be picked up.
+# Take the newest interpreter (3.10+): the launcher uses the boto3 bundled in ./vendor-aws. Only with
+# CLOUDSITREP_BUNDLED_BOTO3=0 is one that has boto3 preferred, found as launch.py finds it: the system
+# packages, then the default user site. Probes run from / with -I, so a stray ./boto3.py can't be picked up.
 version_ok() { (cd / && "$1" -I -c 'import sys; sys.exit(0 if sys.version_info >= (3, 10) else 1)') >/dev/null 2>&1; }
-has_boto3()  { (cd / && "$1" -E -c 'import sys; sys.path[:] = [p for p in sys.path if p not in ("", ".")]; import boto3') >/dev/null 2>&1; }
+has_boto3()  { (cd / && "$1" -I -c 'import os, site, sys
+for k in [k for k in os.environ if k.startswith("PYTHON")]: del os.environ[k]
+site.USER_BASE = site.USER_SITE = None
+sys.path[:] = [p for p in sys.path if p not in ("", ".")] + [site.getusersitepackages()]
+import boto3') >/dev/null 2>&1; }
+
+case "$(printf '%s' "${CLOUDSITREP_BUNDLED_BOTO3:-}" | tr '[:upper:]' '[:lower:]')" in
+  0|off|no|false) installed=1 ;;
+  *) installed="" ;;
+esac
 
 PY="${PYTHON:-}"
 if [ -z "$PY" ]; then
@@ -37,7 +46,7 @@ if [ -z "$PY" ]; then
     p="$(command -v "$c" 2>/dev/null)" || continue
     version_ok "$p" || continue
     candidates="$candidates $p"
-    if has_boto3 "$p"; then PY="$p"; break; fi
+    if [ -z "$installed" ] || has_boto3 "$p"; then PY="$p"; break; fi
   done
   [ -n "$PY" ] || PY="$(echo "$candidates" | awk '{print $1}')"
 fi

@@ -8,11 +8,13 @@ The one thing CloudSitrep contacts besides AWS, and only when you start it (menu
                   then tools/from-git.sh rebuilds this folder
   release zip     downloads the release's cloudsitrep-portable.zip and DIGESTS.txt from
                   github.com/adamwzl/cloudsitrep, checks the SHA-256, unpacks next to this folder,
-                  runs the new copy's integrity check (SHA256SUMS), then swaps the folders
+                  runs the new copy's integrity check (SHA256SUMS), then swaps the folders; nothing is
+                  deleted until the new copy is in place
   git checkout    `python -m cloudsitrep` from a clone: the same fetch and fast-forward, no rebuild
   pip install     reports the latest release and how to upgrade
 
-Nothing is changed without a yes (`--check` never changes anything). Reports and settings live in
+Nothing is installed without a yes. `--check` changes no program files; in a git checkout it runs
+`git fetch`, which updates remote-tracking refs and tags. Reports and settings live in
 ~/cloudsitrep-output, outside the bundle, and are never touched.
 
 Exit codes of `update --check`: 0 up to date, 10 an update is available, 4 could not check.
@@ -466,6 +468,55 @@ def _manual_steps(say: Say, reason: str) -> None:
     say("Copy it across however your site allows. HTTPS_PROXY is honoured here if a proxy is needed.")
 
 
+def _is_link(path: Path) -> bool:
+    """A symlink, or on Windows a junction."""
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return False
+    return stat.S_ISLNK(st.st_mode) or (
+        getattr(st, "st_reparse_tag", 0) == getattr(stat, "IO_REPARSE_TAG_MOUNT_POINT", -1))
+
+
+def pure_bundle(folder: Path) -> bool:
+    """A CloudSitrep bundle holding nothing of the user's: every file is listed in its own SHA256SUMS and
+    unchanged (.pyc in __pycache__ aside), and there are no links. Only such a folder is ever removed."""
+    def fail(error):
+        raise error
+    try:
+        if _is_link(folder):
+            return False
+        listed = {}
+        for line in (folder / "SHA256SUMS").read_text(encoding="utf-8").splitlines():
+            digest, _, rel = line.partition("  ")
+            if rel:
+                listed[rel] = digest
+        if "launch.py" not in listed or "cloudsitrep/__init__.py" not in listed:
+            return False
+        for d, dirs, files in os.walk(folder, onerror=fail):
+            if any(_is_link(Path(d, n)) for n in dirs + files):
+                return False
+            for name in files:
+                path = Path(d, name)
+                rel = path.relative_to(folder).as_posix()
+                if rel == "SHA256SUMS" or (path.parent.name == "__pycache__" and name.endswith(".pyc")):
+                    continue
+                if rel not in listed or not path.is_file() or sha256_file(path) != listed[rel]:
+                    return False
+    except (OSError, ValueError):
+        return False
+    return True
+
+
+def _free_name(path: Path) -> Path:
+    """`path`, or `path-2`, `path-3` ... : the first that nothing is using."""
+    free, n = path, 1
+    while os.path.lexists(free):
+        n += 1
+        free = path.with_name(f"{path.name}-{n}")
+    return free
+
+
 def _rmtree(path: Path) -> None:
     """Remove a folder. A symlink in its place is unlinked, never followed (the staging and .old folders
     sit in a parent that other users may write to)."""
@@ -482,7 +533,8 @@ def _rmtree(path: Path) -> None:
 
 def install_release(inst: Install, rel: Release, say: Say) -> Outcome:
     root = inst.root
-    old = root.parent / f"{root.name}.old"
+    previous = root.parent / f"{root.name}.old"
+    old = _free_name(previous)          # nothing is deleted before the new copy is in place
     staged = None            # set once the fresh staging folder exists (never the install itself)
     tmp = Path(tempfile.mkdtemp(prefix="cloudsitrep-update-"))
     try:
@@ -534,8 +586,6 @@ def install_release(inst: Install, rel: Release, say: Say) -> Outcome:
 
     moved = False
     try:
-        if old.exists() or os.path.islink(old):
-            _rmtree(old)
         os.rename(root, old)
         moved = True
         os.rename(staged, root)
@@ -552,11 +602,21 @@ def install_release(inst: Install, rel: Release, say: Say) -> Outcome:
         say("Reports and settings in the output folder are untouched.")
         return Outcome(EXIT_FAILED, stop=True)
     say("")
+    if old != previous:                 # an earlier .old: removed only if it holds nothing of the user's
+        if pure_bundle(previous):
+            try:
+                _rmtree(previous)
+                os.rename(old, previous)
+                old = previous
+            except OSError as e:
+                say(f"Could not remove the earlier {previous.name} ({e}).")
+        else:
+            say(f"{previous} was kept: it is not an unchanged CloudSitrep bundle.")
     say(f"Updated to {rel.version} (old copy kept at {old}).")
     say(f"Start again: {_start_hint(root)}")
     say("Reports and settings (the output folder) were not touched. To check the release yourself: "
         f"`gh release verify-asset {rel.tag} {ZIP_NAME} --repo {REPO}`, or the Sigstore signature check "
-        "in CLOUDSHELL.md.")
+        "in docs/OFFLINE-UPDATE.md.")
     return Outcome(EXIT_OK, stop=True)
 
 
@@ -564,7 +624,10 @@ def read_git_state(src: Path) -> GitState:
     rc, out = _git(src, "rev-parse", "--abbrev-ref", "HEAD")
     if rc != 0:
         raise UpdateError(f"{src} is not a git checkout ({out.strip()[:80]})")
-    st = GitState(branch=out.strip(), commit=_git(src, "rev-parse", "--short", "HEAD")[1].strip())
+    rc, head = _git(src, "rev-parse", "--short", "HEAD")
+    if rc != 0:
+        raise UpdateError(f"could not read HEAD ({head.strip()[:80]})")
+    st = GitState(branch=out.strip(), commit=head.strip())
     st.dirty = bool(_git(src, "status", "--porcelain", "--untracked-files=no")[1].strip())
     rc, up = _git(src, "rev-parse", "--abbrev-ref", "@{u}")
     if rc != 0:
@@ -575,10 +638,14 @@ def read_git_state(src: Path) -> GitState:
         raise UpdateError(f"could not read {st.upstream} ({sha.strip()[:80]})")
     st.target = sha.strip()
     rc, counts = _git(src, "rev-list", "--left-right", "--count", f"HEAD...{st.target}")
-    if rc == 0:
-        st.ahead, st.behind = parse_counts(counts)
+    if rc != 0:                       # never "up to date" when the comparison failed
+        raise UpdateError(f"could not compare with {st.upstream} ({counts.strip()[:80]})")
+    st.ahead, st.behind = parse_counts(counts)
     if st.behind:
-        st.log = [ln for ln in _git(src, "log", "--oneline", "-n", "10", f"HEAD..{st.target}")[1].splitlines() if ln][:10]
+        rc, log = _git(src, "log", "--oneline", "-n", "10", f"HEAD..{st.target}")
+        if rc != 0:
+            raise UpdateError(f"could not list the new commits ({log.strip()[:80]})")
+        st.log = [ln for ln in log.splitlines() if ln][:10]
         rc, init = _git(src, "show", f"{st.target}:cloudsitrep/__init__.py")
         m = _VERSION_LINE.search(init) if rc == 0 else None
         st.version = m.group(1) if m else ""
@@ -601,6 +668,19 @@ def git_update(inst: Install, check_only: bool, confirm: Optional[Confirm], say:
         say(f"Update stopped: {e}")
         return Outcome(EXIT_FAILED)
     say(f"  branch {st.branch} @ {st.commit}" + (f", tracking {st.upstream}" if st.upstream else ""))
+    # nothing to pull, but the bundle may be older than the checkout (a failed rebuild, or a pull by hand)
+    built = inst.commit if inst.kind == "git-bundle" and inst.commit != "?" else ""
+    if built and not st.behind and not (st.commit.startswith(built) or built.startswith(st.commit)):
+        say(f"  This bundle was built from {built} but the checkout is at {st.commit}: it needs a rebuild.")
+        if check_only:
+            return Outcome(EXIT_AVAILABLE)
+        if st.dirty:
+            say("  The checkout has uncommitted changes, so it is not rebuilt. Commit or stash them first.")
+            return Outcome(EXIT_OK)
+        if not (confirm and confirm(f"Rebuild {inst.root} from the checkout?")):
+            say("Nothing was changed.")
+            return Outcome(EXIT_OK)
+        return _rebuild_bundle(src, inst.root, st.version or st.commit, say)
     if not st.upstream:
         say(f"  Branch {st.branch} has no upstream branch, so there is nothing to pull "
             "(git branch --set-upstream-to=origin/<branch>). Nothing was changed.")
@@ -646,14 +726,18 @@ def git_update(inst: Install, check_only: bool, confirm: Optional[Confirm], say:
             say("Start CloudSitrep again to use it. If you also installed it with pip install ., run that "
                 f"again in {src}.")
         return Outcome(EXIT_OK, stop=True)
-    say(f"  Rebuilding {inst.root} (downloads the pinned packages from PyPI, about a minute) ...")
-    if _rebuild(src, inst.root) != 0:
+    return _rebuild_bundle(src, inst.root, st.version, say)
+
+
+def _rebuild_bundle(src: Path, root: Path, version: str, say: Say) -> Outcome:
+    say(f"  Rebuilding {root} (downloads the pinned packages from PyPI, about a minute) ...")
+    if _rebuild(src, root) != 0:
         say("The rebuild failed (see above); the checkout is updated. Fix the problem and run "
-            f"{src}/tools/from-git.sh {inst.root} yourself.")
+            f"{src}/tools/from-git.sh {root} yourself.")
         return Outcome(EXIT_FAILED, stop=True)
-    new = package_version(inst.root / "cloudsitrep" / "__init__.py") or st.version or "the new version"
+    new = package_version(root / "cloudsitrep" / "__init__.py") or version or "the new version"
     say("")
-    say(f"Updated to {new}. Start the menu again: {_start_hint(inst.root)}")
+    say(f"Updated to {new}. Start the menu again: {_start_hint(root)}")
     return Outcome(EXIT_OK, stop=True)
 
 
@@ -699,7 +783,8 @@ def run_update(check_only: bool = False, confirm: Optional[Confirm] = None, say:
         say(f"Update stopped: {e}")
         return Outcome(EXIT_FAILED)
     say(f"Update available: {__version__} -> {latest.version}. It is downloaded from github.com/{REPO}, "
-        "checked against the published SHA-256 and the bundle's SHA256SUMS, then swapped in; the old copy is kept.")
+        "checked against the published SHA-256 and the bundle's SHA256SUMS, then swapped in. The old copy is kept "
+        "as cloudsitrep.old; an earlier cloudsitrep.old is removed only if it is an unchanged CloudSitrep bundle.")
     if not (confirm and confirm(f"Download and install {latest.version}?")):
         say("Nothing was changed.")
         return Outcome(EXIT_OK)

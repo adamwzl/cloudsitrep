@@ -14,7 +14,7 @@ from botocore.exceptions import BotoCoreError, ClientError, NoCredentialsError
 
 from .registry import Collector
 from .session import AwsContext, RegionContext
-from .util import error_code
+from .util import error_code, own_only
 
 # Error codes meaning "not enabled / not available here" rather than a real failure.
 NOT_AVAILABLE = {
@@ -142,6 +142,8 @@ def _run_log(msg: str) -> None:
         old = os.umask(0o077)
         try:
             with open(path, "a", encoding="utf-8") as fh:
+                if os.path.basename(path) == "last-run.log":        # ours, never a device the user named
+                    own_only(fh.fileno())
                 fh.write(f"{datetime.now().strftime('%H:%M:%S')} {msg}\n")
         finally:
             os.umask(old)
