@@ -77,6 +77,9 @@ def ec2_instances(ctx):
             "_virt": i.get("VirtualizationType", ""),
             "_root": i.get("RootDeviceType", ""),
             "_ena": i.get("EnaSupport"),
+            "_imds_endpoint": (i.get("MetadataOptions") or {}).get("HttpEndpoint"),
+            "_delete_on_termination": [b["Ebs"]["VolumeId"] for b in i.get("BlockDeviceMappings", [])
+                                       if (b.get("Ebs") or {}).get("DeleteOnTermination")],
             **os_cols,
             "AvailabilityZone": i.get("Placement", {}).get("AvailabilityZone"),
             "VpcId": i.get("VpcId"),

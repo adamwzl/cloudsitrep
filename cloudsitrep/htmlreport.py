@@ -355,11 +355,11 @@ def dashboard_html(res: ScanResult, ops, sheet_names: set[str]) -> str:
                                data_table=_table(["Action", "Per month"], [[a, money(v)] for a, v, _ in items])))
         svc = by_service_rows(res)[:8]
         if svc:
-            cards.append(_card("Top services, last month", _bars([(r["Service"][:30], r["LastMonth"], SERIES_1)
+            cards.append(_card("Top services, last month", _bars([(r["Service"][:30] + (f" ({str(r['Account'])[-4:]})" if r.get("Account") else ""), r["LastMonth"], SERIES_1)
                                                                   for r in svc], "Cost by service", prefix="$"),
                                link="Cost by Service", data_table=_table(
                                    ["Service", "Last month", "Share", "This month so far"],
-                                   [[r["Service"], money(r["LastMonth"]), r["ShareOfLastMonth"], money(r["MonthToDate"])]
+                                   [[r["Service"] + (f" ({r['Account']})" if r.get("Account") else ""), money(r["LastMonth"]), r["ShareOfLastMonth"], money(r["MonthToDate"])]
                                     for r in svc])))
     # patch status
     if "patch_compliance" in res.rows:

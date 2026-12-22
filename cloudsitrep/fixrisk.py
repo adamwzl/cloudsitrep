@@ -7,6 +7,8 @@ platform update) or deletes something is "review" whatever its check is called.
 """
 from __future__ import annotations
 
+import re
+
 LOW = "low"
 REVIEW = "review"
 
@@ -28,18 +30,19 @@ _COST = {
                   "long as it is on. Nothing is interrupted.",
         "before": "Check the cost with the DynamoDB pricing page and confirm the table needs it.",
         "undo": "aws dynamodb update-continuous-backups --table-name <name> "
-                "--point-in-time-recovery-specification PointInTimeRecoveryEnabled=false"},
+                "--point-in-time-recovery-specification PointInTimeRecoveryEnabled=false "
+                "--region <region>"},
     "VPC without flow logs": {
         "impact": "Adds a charge: flow logs delivered to S3 are billed as vended logs (ingestion and archival), "
                   "plus S3 storage, growing with the VPC's traffic. Nothing is interrupted.",
         "before": "Fill in FLOW_LOG_BUCKET, give it a lifecycle rule, and estimate the volume first.",
-        "undo": "aws ec2 delete-flow-logs --flow-log-ids <id>"},
+        "undo": "aws ec2 delete-flow-logs --flow-log-ids <id> --region <region>"},
     "Client VPN endpoint without connection logging": {
         "impact": "Adds a charge: connection logs go to CloudWatch Logs, billed for ingestion and storage. "
                   "Existing VPN connections are not reset.",
         "before": "Set a retention period on the log group.",
         "undo": "aws ec2 modify-client-vpn-endpoint --client-vpn-endpoint-id <id> "
-                "--connection-log-options Enabled=false"},
+                "--connection-log-options Enabled=false --region <region>"},
     "Security Hub not enabled in region": {
         "impact": "Adds a charge after a 30-day free trial: Security Hub bills per security check and finding "
                   "in each Region where it is on, including Regions the account doesn't use.",
@@ -49,7 +52,7 @@ _COST = {
         "impact": "Keeps a key that is billed monthly; it comes back Disabled, so nothing can use it until "
                   "it is enabled.",
         "before": "Confirm something still needs the key (data encrypted under it is lost once it is deleted).",
-        "undo": "aws kms schedule-key-deletion --key-id <id> --pending-window-in-days 30"},
+        "undo": "aws kms schedule-key-deletion --key-id <id> --pending-window-in-days 30 --region <region>"},
 }
 
 # A command with one of these is review first, whatever the check is called.
@@ -86,14 +89,14 @@ _ZOMBIE = {
               "An instance in an Auto Scaling group is replaced.",
     "before": "Confirm with the owner (Owner column on the Zombie Instances sheet) and check for instance "
               "store volumes.",
-    "undo": "aws ec2 start-instances --instance-ids <id>",
+    "undo": "aws ec2 start-instances --instance-ids <id> --region <region>",
 }
 _IMDS = {
     "impact": "Requires IMDSv2: anything on the instance still making IMDSv1 calls (old SDKs, scripts using "
               "plain curl to 169.254.169.254) gets errors.",
     "before": "Check that the instance's MetadataNoToken CloudWatch metric is 0.",
     "undo": "aws ec2 modify-instance-metadata-options --instance-id <id> --http-tokens optional "
-            "--http-endpoint enabled",
+            "--region <region>",
 }
 _ASG = {
     "impact": "Replaces every instance in the group: old instances are terminated, and data on them that isn't "
@@ -101,7 +104,7 @@ _ASG = {
     "before": "Publish the launch template version with the current AMI first, and check the group's minimum "
               "healthy percentage.",
     "undo": "aws autoscaling rollback-instance-refresh --auto-scaling-group-name <name> "
-            "(while the refresh is still running)",
+            "--region <region> (while the refresh is still running)",
 }
 _EB = {
     "impact": "Updates the environment's platform: its instances are updated or replaced.",
@@ -109,9 +112,10 @@ _EB = {
     "undo": "Deploy the previous platform version.",
 }
 _RDS = {
-    "impact": "Changing backup retention from 0 to a nonzero value causes an outage, and --apply-immediately "
-              "makes it happen now.",
-    "before": "Run it in a change window, or remove --apply-immediately so it waits for the maintenance window.",
+    "impact": "Changing backup retention from 0 to a nonzero value causes a brief I/O suspension (seconds to a few "
+              "minutes). The change waits for the next maintenance window.",
+    "before": "Check the maintenance window and PendingModifiedValues. Adding --apply-immediately makes it happen now "
+              "and also applies every other pending change.",
     "undo": "Setting retention back to 0 causes another outage and deletes the automated backups.",
 }
 _GP2 = {
@@ -153,7 +157,16 @@ _OTHER = {
 
 
 def notes_for(check: str, command: str) -> dict:
-    """{"impact", "before", "undo"} for a review-first command; {} for a low-risk one."""
+    """{"impact", "before", "undo"} for a review-first command; {} for a low-risk one.
+    The undo line gets the command's own region."""
+    notes = _notes(check, command)
+    region = re.search(r"--region ([A-Za-z0-9-]+)", command or "")
+    if notes and region:
+        notes["undo"] = notes["undo"].replace("<region>", region.group(1))
+    return notes
+
+
+def _notes(check: str, command: str) -> dict:
     if risk_for(check, command) == LOW:
         return {}
     from .tickets import _INSPECTOR_PATCH, _PATCH_INSTALL

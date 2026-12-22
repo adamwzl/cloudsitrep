@@ -2004,9 +2004,12 @@ def test_cost_collectors_with_stubbed_aws():
         rows = cost_by_service(ctx)
     assert rows[0]["Service"].startswith("Amazon Elastic Compute") and rows[0]["LastMonth"] == 1200.5
     st = Stubber(ce)
-    for amount in ("700", "1300"):
-        st.add_response("get_cost_forecast", {"Total": {"Amount": amount, "Unit": "USD"}, "ForecastResultsByTime": [
-            {"MeanValue": amount, "PredictionIntervalLowerBound": "1100", "PredictionIntervalUpperBound": "1500"}]}, None)
+    this = dt.datetime.now(dt.timezone.utc).date().replace(day=1)
+    months = (this, (this + dt.timedelta(days=32)).replace(day=1))
+    st.add_response("get_cost_forecast", {"Total": {"Amount": "2000", "Unit": "USD"}, "ForecastResultsByTime": [
+        {"TimePeriod": {"Start": m.isoformat(), "End": m.isoformat()}, "MeanValue": amount,
+         "PredictionIntervalLowerBound": "1100", "PredictionIntervalUpperBound": "1500"}
+        for m, amount in zip(months, ("700", "1300"))]}, None)
     with st:
         fc = cost_forecast(ctx)
     assert {r["Period"]: r["Forecast"] for r in fc}["Next month"] == 1300.0

@@ -44,8 +44,8 @@ def test_only_the_line_with_the_value_is_flagged():
     out = _co_fix({"ResourceType": "EC2 Instance", "ResourceId": "i-1&x", "Region": REGION, "Recommended": "m5.large"})
     lines = out.split("\n")
     assert lines[0].startswith("# needs a stop/start")
-    assert lines[1].startswith("# check first:") and lines[2].startswith("# check first:")
-    assert "&x" in lines[1]
+    assert lines[1].startswith("# check first:") and "&x" in lines[1]      # one line: stop, wait, change, start
+    assert all(ln.startswith("#") for ln in lines)
 
 
 def test_cost_fix_flags_special_volume_id():
@@ -130,12 +130,12 @@ def _export(tmp_path, header, rows):
     return p
 
 
-def test_export_fallback_reads_only_the_summary(tmp_path):
+def test_export_without_labels_is_not_matched(tmp_path):
     p = _export(tmp_path, ["Issue key", "Summary", "Description", "Comment", "Status"],
                 [["P-1", "[High] x CS-AAAAAAAAAA", "", "", "To Do"],
                  ["P-2", "harmless", "CS-BBBBBBBBBB in the description", "CS-CCCCCCCCCC", "Done"]])
-    got = tickets.read_jira_export(p)
-    assert set(got) == {"CS-AAAAAAAAAA"}
+    with pytest.raises(ValueError, match="Labels"):
+        tickets.read_jira_export(p)
 
 
 def test_export_prefers_the_labels_column(tmp_path):

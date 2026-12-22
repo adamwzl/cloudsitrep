@@ -350,7 +350,7 @@ def write_all(res: ScanResult, out_dir: Path, formats: list[str], account_name: 
         written.append(dpath)
     if ops[0]:
         from .fixscript import write_fix_script
-        from .tickets import fix_command_rows, write_fix_commands_txt, write_ticket_csvs
+        from .tickets import fix_command_rows, write_fix_commands_txt
         fixes = fix_command_rows(ops[0])
         if fixes:
             written.append(write_fix_commands_txt(fixes, _unique(out_dir / f"{base} - Fix Commands.txt"),
@@ -370,6 +370,8 @@ def write_all(res: ScanResult, out_dir: Path, formats: list[str], account_name: 
                                                 other_name=low_path.name if low_path else ""))
         from .poam import poam_rows, write_poam_csv
         written.append(write_poam_csv(poam_rows(res, ops[0]), _unique(out_dir / f"{base} - POA&M.csv")))
+    if ops[0] or (res.extras.get("changes") or {}).get("resolved"):   # the last closure must reach the tickets
+        from .tickets import write_ticket_csvs
         tdir = _unique(out_dir / f"{base} Tickets")
         write_ticket_csvs(res, ops[0], tdir, base, account_name)
         written.append(tdir)

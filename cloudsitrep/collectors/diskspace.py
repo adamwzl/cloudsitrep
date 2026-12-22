@@ -80,14 +80,19 @@ def build_queries(disks: dict) -> tuple[list[dict], dict]:
     return queries, index
 
 
-def fetch_latest(cw, queries: list[dict], start: datetime, end: datetime) -> dict:
-    """{query id: (latest value, its timestamp)} for one GetMetricData call (paginated, merged by id)."""
+def fetch_latest(cw, queries: list[dict], start: datetime, end: datetime, incomplete: list | None = None) -> dict:
+    """{query id: (latest value, its timestamp)} for one GetMetricData call (paginated, merged by id). Queries whose
+    last status is not Complete are added to `incomplete`."""
     seen: dict = {}
+    status: dict = {}
     for res in paginate(cw, "get_metric_data", "MetricDataResults", MetricDataQueries=queries,
                         StartTime=start, EndTime=end, ScanBy="TimestampDescending"):
+        status[res["Id"]] = res.get("StatusCode") or "Complete"
         vals, stamps = res.get("Values") or [], res.get("Timestamps") or []
         if vals and stamps and res["Id"] not in seen:
             seen[res["Id"]] = (vals[0], stamps[0])
+    if incomplete is not None:
+        incomplete += [(qid, state) for qid, state in status.items() if state != "Complete"]
     return seen
 
 
@@ -255,9 +260,14 @@ def disk_space(ctx):
     start = end - timedelta(hours=LOOKBACK_HOURS)
     latest: dict = {}
     for k in range(0, len(queries), BATCH):
-        got = ctx.try_call("cloudwatch:GetMetricData (disk space)", fetch_latest, cw, queries[k:k + BATCH], start, end)
+        bad: list = []
+        got = ctx.try_call("cloudwatch:GetMetricData (disk space)", fetch_latest, cw, queries[k:k + BATCH], start, end,
+                           bad)
         if got:
             latest.update(got)        # a failed batch is noted as a partial error; its disks show "No recent data"
+        if bad:
+            ctx.note("MetricDataIncomplete", f"cloudwatch:GetMetricData (disk space): {len(bad)} metric(s) not "
+                     f"returned in full ({', '.join(sorted({s for _, s in bad}))})")
     return rows_for(disks, latest, index, instances, ns, unread)
 
 

@@ -16,6 +16,9 @@ one running RED_DAYS days or more with fewer than RED_MIN_DAYS days of metrics, 
 (not a finding). LaunchTime restarts when an instance is stopped and started.
 
 An instance tagged ZombieIgnore=true (case-insensitive) is listed as "Exempt (tag)" and is not a finding.
+A day is counted only when CPU, NetworkIn and NetworkOut all have a value; a metric CloudWatch did not return in
+full is noted as a partial error.
+
 Disk (EBS) operations are shown for context only: they exist for Nitro instances alone and never change the verdict.
 
 Cost: GetMetricData bills $0.01 per 1,000 metrics requested; six metrics per instance, so about $0.06 per
@@ -79,16 +82,22 @@ def _queries(batch: list[str]) -> list[dict]:
 
 def fetch_batch(cw, batch: list[str], start: datetime, end: datetime) -> dict:
     """{instance id: {prefix: {date: value}}} for up to BATCH instances, one GetMetricData call (paginated).
-    One query's datapoints can arrive on several pages: they are merged per query id."""
+    One query's datapoints can arrive on several pages: they are merged per query id. An instance with a
+    query whose last status is not Complete also gets "bad": [(metric, status)]."""
     merged: dict[str, dict] = {}
+    status: dict[str, str] = {}
     for res in paginate(cw, "get_metric_data", "MetricDataResults", MetricDataQueries=_queries(batch),
                         StartTime=start, EndTime=end):
         m = merged.setdefault(res["Id"], {})
+        status[res["Id"]] = res.get("StatusCode") or "Complete"
         for ts, v in zip(res.get("Timestamps", []), res.get("Values", [])):
             m[ts.astimezone(timezone.utc).date()] = v
     out: dict[str, dict] = {}
     for n, iid in enumerate(batch):
         out[iid] = {p: merged.get(f"{p}{n}", {}) for p in _QUERIES}
+        bad = [(_QUERIES[p][0], status[f"{p}{n}"]) for p in _QUERIES if status.get(f"{p}{n}", "Complete") != "Complete"]
+        if bad:
+            out[iid]["bad"] = bad
     return out
 
 
@@ -126,13 +135,15 @@ def judge(inst: dict, series: dict | None, now: datetime | None = None, region: 
     days_running = (now - launch).days
     if days_running < ZOMBIE_LOW_DAYS:
         return None
+    from ..morechecks import replaced_by
     tags = tag_dict(inst.get("Tags"))
     exempt = str(tags.get(IGNORE_TAG, "")).strip().lower() == "true"
     row = {"Level": "", "Verdict": "", "InstanceId": inst["InstanceId"], "Name": tags.get("Name", ""),
            "InstanceType": inst.get("InstanceType", ""), "LaunchTime": launch, "DaysRunning": days_running,
            "LowDays14": "", "AvgCPUPct14d": "", "AvgNetMBPerDay14d": "",
            "IdleDays30": "", "DaysWithData30": "", "PeakCPUPct30d": "", "MaxNetMBPerDay30d": "", "DiskOps30d": "n/a",
-           "Owner": next((tags[k] for k in OWNER_TAGS if tags.get(k)), ""), "EstMonthlyCost": "", "Why": ""}
+           "Owner": next((tags[k] for k in OWNER_TAGS if tags.get(k)), ""), "EstMonthlyCost": "", "Why": "",
+           "_replaced_by": replaced_by({"_tags": tags})}
     price = hourly_price(region, row["InstanceType"], inst.get("PlatformDetails") or "Linux/UNIX")
     if price is not None and not inst.get("InstanceLifecycle") and \
             (inst.get("Placement") or {}).get("Tenancy", "default") == "default":
@@ -143,20 +154,24 @@ def judge(inst: dict, series: dict | None, now: datetime | None = None, region: 
     if series is None:
         return None
 
+    # a day with a metric missing is unmeasured, not zero
+    netin, netout = series.get("i", {}), series.get("o", {})
+    both = set(netin) & set(netout)
+
     def net(d):
-        return series.get("i", {}).get(d, 0) + series.get("o", {}).get(d, 0)
+        return netin[d] + netout[d]
 
     # Yellow: the last 14 days, daily AVERAGE CPU
     _, end = window(now)
     recent = (end - timedelta(days=ZOMBIE_DAYS)).date()
-    avg = {d: v for d, v in series.get("c", {}).items() if d >= recent}
+    avg = {d: v for d, v in series.get("c", {}).items() if d >= recent and d in both}
     low = [d for d in avg if avg[d] <= ZOMBIE_CPU_PCT and net(d) <= ZOMBIE_NET_MB_DAY * MB]
     if avg:
         row["LowDays14"] = len(low)
         row["AvgCPUPct14d"] = round(sum(avg.values()) / len(avg), 1)            # Trusted Advisor's 14-day averages
         row["AvgNetMBPerDay14d"] = round(sum(net(d) for d in avg) / len(avg) / MB, 2)
     # Red: the last 30 days, daily PEAK CPU
-    peak = series.get("m", {})
+    peak = {d: v for d, v in series.get("m", {}).items() if d in both}
     idle = [d for d in peak if peak[d] < RED_CPU_PCT and net(d) < RED_NET_MB_DAY * MB]
     row["DaysWithData30"] = len(peak)
     if peak:
@@ -205,8 +220,13 @@ def zombie_instances(ctx):
     todo = [i["InstanceId"] for i in old if str(tag_dict(i.get("Tags")).get(IGNORE_TAG, "")).strip().lower() != "true"]
     for k in range(0, len(todo), BATCH):
         got = ctx.try_call("cloudwatch:GetMetricData (zombie check)", fetch_batch, cw, todo[k:k + BATCH], start, end)
+        bad = [(i, metric, state) for i, s in (got or {}).items() for metric, state in s.get("bad", [])]
         if got:
             series.update(got)        # a failed batch is noted as a partial error and its instances are not judged
+        if bad:
+            ctx.note("MetricDataIncomplete", "cloudwatch:GetMetricData (zombie check): " + "; ".join(
+                f"{i} {metric} {state}" for i, metric, state in bad[:5])
+                + (f" and {len(bad) - 5} more" if len(bad) > 5 else "") + "; unmeasured days are not counted")
     rows = [r for r in (judge(i, series.get(i["InstanceId"]), now, ctx.region) for i in old) if r]
     order = {("Zombie", "Red"): 0, ("Zombie", "Yellow"): 1, ("Not enough data", ""): 2, ("Exempt (tag)", ""): 3}
     rows.sort(key=lambda r: (order[(r["Verdict"], r["Level"])], -(r["EstMonthlyCost"] or 0), r["InstanceId"]))

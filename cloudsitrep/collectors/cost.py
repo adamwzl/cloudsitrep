@@ -5,11 +5,12 @@ All read-only. Cost Explorer and Cost Optimization Hub exist only in the commerc
 skipped with a note and the report says so. Compute Optimizer runs in both partitions (FIPS
 endpoints in GovCloud); idle-resource recommendations are commercial only.
 
-Cost Explorer bills $0.01 per API request: a run makes four (two cost queries, two forecasts).
+Cost Explorer bills $0.01 per API request: a run makes three (two cost queries, one forecast) per account,
+more when a query spans pages.
 """
 from __future__ import annotations
 
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 
 from botocore.exceptions import ClientError
 
@@ -25,12 +26,18 @@ def _add_month(d: date) -> date:
     return (d.replace(day=28) + timedelta(days=4)).replace(day=1)
 
 
+def _today() -> date:
+    return datetime.now(timezone.utc).date()     # Cost Explorer's days are UTC
+
+
 def _account_filter(ctx) -> dict:
     return {"Dimensions": {"Key": "LINKED_ACCOUNT", "Values": [ctx.account]}}
 
 
 def _not_commercial(ctx, what: str) -> bool:
-    if ctx.partition == "aws" and getattr(ctx, "fips", False):
+    # the effective setting: the runner leaves ctx.fips unset (same rule as session.fips_off_note)
+    fips = getattr(getattr(ctx, "aws", None), "fips", False) if getattr(ctx, "fips", None) is None else ctx.fips
+    if ctx.partition == "aws" and fips:
         ctx.note("NoFipsEndpoint", f"{what} has no FIPS endpoint, and FIPS mode never falls back to a non-FIPS "
                  "one; run without --fips (or CLOUDSITREP_FIPS=off) to include costs.", severity="info")
         return True
@@ -68,7 +75,7 @@ def cost_by_service(ctx):
     if _not_commercial(ctx, "Cost Explorer"):
         return []
     ce = ctx.client("ce")
-    today = date.today()
+    today = _today()
     this_month, last_month = _first_of_month(today), _first_of_month(_first_of_month(today) - timedelta(days=1))
 
     def by_service(start: date, end: date) -> dict[str, tuple[float, str]]:
@@ -96,6 +103,9 @@ def cost_by_service(ctx):
             return []
         raise
     mtd = by_service(this_month, today) if today > this_month else {}   # the 1st: nothing billed yet
+    # actuals stop at today's exclusive boundary, so the label ends yesterday
+    so_far = (f"{this_month.strftime('%d %b')} - {(today - timedelta(days=1)).strftime('%d %b %Y')}"
+              if today > this_month else "nothing yet (1st of the month)")
     rows = []
     for svc in sorted(set(last) | set(mtd)):
         lm, unit = last.get(svc, (0.0, "USD"))
@@ -103,8 +113,7 @@ def cost_by_service(ctx):
         if not lm and not m:
             continue
         rows.append({"Service": svc, "LastMonth": lm, "MonthToDate": m, "Currency": unit2 or unit,
-                     "LastMonthPeriod": last_month.strftime("%b %Y"), "MonthToDatePeriod":
-                     f"{this_month.strftime('%d %b')} - {today.strftime('%d %b %Y')}"})
+                     "LastMonthPeriod": last_month.strftime("%b %Y"), "MonthToDatePeriod": so_far})
     rows.sort(key=lambda r: -max(r["LastMonth"], r["MonthToDate"]))
     return rows
 
@@ -116,31 +125,32 @@ def cost_forecast(ctx):
     if _not_commercial(ctx, "Cost Explorer"):
         return []
     ce = ctx.client("ce")
-    today = date.today()
+    today = _today()
     nxt = _add_month(_first_of_month(today))
+    after = _add_month(nxt)
+    # one request from today (the API accepts no later start date) to the end of next month, split by month
+    try:
+        r = ce.get_cost_forecast(TimePeriod={"Start": today.isoformat(), "End": after.isoformat()},
+                                 Metric="UNBLENDED_COST", Granularity="MONTHLY", PredictionIntervalLevel=80,
+                                 Filter=_account_filter(ctx))
+    except ClientError as exc:
+        if _ce_not_enabled(ctx, exc):
+            return []
+        if error_code(exc) == "DataUnavailableException":
+            ctx.note("DataUnavailableException", "ce:GetCostForecast: not enough cost history yet", severity="info")
+            return []
+        raise
+    unit = (r.get("Total") or {}).get("Unit", "USD")
+    months = {str((x.get("TimePeriod") or {}).get("Start", ""))[:7]: x for x in r.get("ForecastResultsByTime", [])}
     rows = []
-    for label, start, end in (("Rest of this month", today + timedelta(days=1), nxt), ("Next month", nxt, _add_month(nxt))):
-        if start >= end:
+    for label, start, end in (("Rest of this month", today, nxt), ("Next month", nxt, after)):
+        x = months.get(start.isoformat()[:7])
+        if x is None:
             continue
-        try:
-            r = ce.get_cost_forecast(TimePeriod={"Start": start.isoformat(), "End": end.isoformat()},
-                                     Metric="UNBLENDED_COST", Granularity="MONTHLY", PredictionIntervalLevel=80,
-                                     Filter=_account_filter(ctx))
-        except ClientError as exc:
-            if _ce_not_enabled(ctx, exc):
-                return []
-            if error_code(exc) == "DataUnavailableException":
-                ctx.note("DataUnavailableException", f"ce:GetCostForecast {label}: not enough cost history yet",
-                         severity="info")
-                continue
-            raise
-        tot = r.get("Total") or {}
-        lo = [x.get("PredictionIntervalLowerBound") for x in r.get("ForecastResultsByTime", [])]
-        hi = [x.get("PredictionIntervalUpperBound") for x in r.get("ForecastResultsByTime", [])]
-        rows.append({"Period": label, "Start": start.isoformat(), "End": end.isoformat(),
-                     "Forecast": _money(tot), "Low": round(sum(float(x) for x in lo if x), 2) if any(lo) else "",
-                     "High": round(sum(float(x) for x in hi if x), 2) if any(hi) else "",
-                     "Currency": tot.get("Unit", "USD")})
+        low, high = (_money({"Amount": x.get(f"PredictionInterval{k}Bound")}) for k in ("Lower", "Upper"))
+        rows.append({"Period": label, "Start": start.isoformat(), "End": (end - timedelta(days=1)).isoformat(),
+                     "Forecast": _money({"Amount": x.get("MeanValue")}), "Low": "" if low is None else low,
+                     "High": "" if high is None else high, "Currency": unit})
     return rows
 
 
@@ -207,12 +217,15 @@ def compute_optimizer(ctx):
     acct = {"accountIds": [ctx.account]}
     rows = []
 
-    def add(rtype, rid, name, finding, current, opt, recommended, risk=""):
+    def add(rtype, rid, name, finding, current, opt, recommended, risk="", tags=()):
+        from ..morechecks import replaced_by
         sav = _co_savings(opt)
         rows.append({"Finding": finding, "ResourceType": rtype, "ResourceId": rid, "Name": name,
                      "Current": current, "Recommended": recommended, "MonthlySavings": sav,
                      "SavingsPct": ((opt or {}).get("savingsOpportunity") or {}).get("savingsOpportunityPercentage"),
-                     "PerformanceRisk": risk})
+                     "PerformanceRisk": risk,
+                     # owner from the recommendation's own tags: a cost-only scan has no inventory
+                     "_replaced_by": replaced_by({"_tags": {t.get("key"): t.get("value") for t in tags or []}})})
 
     try:
         for r in _paged(lambda **k: co.get_ec2_instance_recommendations(**acct, **k), "instanceRecommendations"):
@@ -222,7 +235,7 @@ def compute_optimizer(ctx):
             best = opts[0] if opts else {}
             add("EC2 Instance", str(r.get("instanceArn", "")).split("/")[-1], r.get("instanceName", ""),
                 r.get("finding", ""), r.get("currentInstanceType", ""), best, best.get("instanceType", ""),
-                best.get("performanceRisk", ""))
+                best.get("performanceRisk", ""), r.get("tags"))
     except ClientError as exc:
         if error_code(exc) in ("OptInRequiredException", "OptInRequired"):
             ctx.note(error_code(exc), "Compute Optimizer isn't opted in for this account (free): Compute Optimizer "

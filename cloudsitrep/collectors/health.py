@@ -194,9 +194,15 @@ def service_quotas(ctx):
             res = ctx.try_call("cloudwatch:GetMetricData (quota usage)", lambda: list(paginate(
                 cw, "get_metric_data", "MetricDataResults", MetricDataQueries=queries,
                 StartTime=end - timedelta(hours=24), EndTime=end)), default=[])
+            status = {}
             for r in res:            # one query's values can span pages: keep the peak
+                status[r["Id"]] = r.get("StatusCode") or "Complete"
                 if r.get("Values"):
                     usage[r["Id"]] = max(max(r["Values"]), usage.get(r["Id"], 0))
+            bad = [s for s in status.values() if s != "Complete"]
+            if bad:
+                ctx.note("MetricDataIncomplete", f"cloudwatch:GetMetricData (quota usage): {len(bad)} metric(s) not "
+                         f"returned in full ({', '.join(sorted(set(bad)))})")
     rows = []
     for q in quotas:
         has_metric = id(q) in qid

@@ -4,8 +4,8 @@ Sources, best first, one recommendation per resource (no double counting):
   1. Cost Optimization Hub   - AWS's consolidated recommendations with estimated monthly savings
   2. Compute Optimizer       - right-sizing / idle (EC2, Auto Scaling, EBS, Lambda)
   3. Own estimates          - things the scan itself found (unattached volumes, idle Elastic IPs,
-                               old snapshots, load balancers with no targets, gp2 -> gp3, stopped
-                               instances' storage), priced from a small bundled list-price table;
+                               old snapshots, gp2 -> gp3, stopped instances' storage that termination
+                               deletes; load balancers with no targets are listed to check, not counted), priced from a small bundled list-price table;
                                in GovCloud us-gov-west-1, previous-generation (Xen) instances that
                                would be cheaper on the same size in the current Nitro family, priced
                                from a bundled on-demand table (instance_prices.json).
@@ -17,12 +17,14 @@ Nothing here calls AWS.
 from __future__ import annotations
 
 import json
+import re
 import shlex
 from functools import lru_cache
 from pathlib import Path
 
 from .runner import ScanResult
-from .tickets import flag_commands
+from .morechecks import replaced_by
+from .tickets import flag_commands, q_text
 from .util import days_since
 
 
@@ -79,24 +81,66 @@ def _unread(res: ScanResult, key: str) -> bool:
 
 # ---- headline -------------------------------------------------------------------------------------
 
+def _accounts(res: ScanResult) -> list[str]:
+    rows = res.rows.get("cost_by_service", []) + res.rows.get("cost_forecast", [])
+    return sorted({str(r.get("Account") or res.account) for r in rows})
+
+
+def _forecasts(res: ScanResult) -> dict:
+    """Forecast figures summed over the accounts; an account without one counts its last month."""
+    spend: dict = {}
+    for r in res.rows.get("cost_by_service", []):
+        a = spend.setdefault(str(r.get("Account") or res.account), [0.0, 0.0])
+        a[0] += _n(r["LastMonth"])
+        a[1] += _n(r["MonthToDate"])
+    fc = {(str(r.get("Account") or res.account), r["Period"]): r for r in res.rows.get("cost_forecast", [])}
+    accounts = _accounts(res)
+
+    def total(period, so_far):
+        have = [a for a in accounts if (fc.get((a, period)) or {}).get("Forecast") is not None]
+        if not have:
+            return None, [], {}
+        missing = [a for a in accounts if a not in have]
+        value = sum(_n(fc[(a, period)]["Forecast"]) + (spend.get(a, [0, 0])[1] if so_far else 0) for a in have)
+        value += sum(spend.get(a, [0, 0])[0] for a in missing)
+        ranges = {}
+        for k in ("Low", "High"):
+            vals = [(fc.get((a, period)) or {}).get(k) for a in accounts]
+            if all(v not in (None, "") for v in vals):
+                ranges[k] = round(sum(map(_n, vals)), 2)
+        return round(value, 2), missing, ranges
+
+    this_month, this_missing, _ = total("Rest of this month", True)
+    nxt, missing, ranges = total("Next month", False)
+    return {"this": this_month, "this_missing": this_missing, "next": nxt, "missing": missing,
+            "low": ranges.get("Low"), "high": ranges.get("High"), "accounts": len(accounts)}
+
+
 def cost_summary(res: ScanResult) -> dict:
     svc = res.rows.get("cost_by_service", [])
-    fc = {r["Period"]: r for r in res.rows.get("cost_forecast", [])}
+    fc = _forecasts(res)
     last = round(sum(_n(r["LastMonth"]) for r in svc), 2) if svc else None
     mtd = round(sum(_n(r["MonthToDate"]) for r in svc), 2) if svc else None
-    rest = fc.get("Rest of this month", {}).get("Forecast")
-    this_month = round(mtd + _n(rest), 2) if mtd is not None and rest is not None else None
-    nxt = fc.get("Next month", {}).get("Forecast")
+    this_month = fc["this"]
+    nxt = fc["next"]
     recs = savings_rows(res)
     no_commit = round(sum(_n(r["MonthlySavings"]) for r in recs if r["Action"] not in COMMITMENT), 2)
     commit = round(sum(_n(r["MonthlySavings"]) for r in recs if r["Action"] in COMMITMENT), 2)
     base, basis = (nxt, "AWS forecast for next month") if nxt is not None else \
         ((last, "last month's actual cost (no forecast available)") if last else (None, ""))
+    if nxt is not None and fc["missing"]:
+        basis += f"; last month's actual cost for account(s) {', '.join(fc['missing'])} (no forecast)"
+    note = ""
+    if this_month is not None:
+        note = "so far + AWS forecast for the rest of the month"
+        if fc["this_missing"]:
+            note += f"; last month's actual cost for account(s) {', '.join(fc['this_missing'])} (no forecast)"
     return {
         "currency": (svc[0]["Currency"] if svc else "USD"),
         "last_month": last, "last_month_period": svc[0]["LastMonthPeriod"] if svc else "",
         "month_to_date": mtd, "forecast_this_month": this_month, "forecast_next_month": nxt,
-        "next_low": fc.get("Next month", {}).get("Low"), "next_high": fc.get("Next month", {}).get("High"),
+        "next_low": fc["low"], "next_high": fc["high"], "this_month_note": note,
+        "range_label": "sum of per-account 80% ranges" if fc["accounts"] > 1 else "80% range",
         "savings": no_commit, "savings_commitments": commit,
         "recommendations": len(recs), "delete_candidates": sum(bool(r.get("DeleteCandidate")) for r in recs),
         "baseline": base, "baseline_basis": basis,
@@ -114,11 +158,23 @@ UNBLENDED_NOTE = ("unblended cost, before credits, discounts and refunds; may no
                   "(for example, when billed through a reseller)")
 
 
-def _estimates(res: ScanResult) -> list[dict]:
+def _vol_key(res: ScanResult, v: dict) -> tuple:
+    return str(v.get("Account") or res.account), str(v.get("Region") or ""), str(v.get("VolumeId"))
+
+
+def _replaced_note(rid, rb: str) -> str:
+    kind, _, name = rb.partition(":")
+    owner = "Auto Scaling group" if kind == "asg" else "Elastic Beanstalk environment"
+    return (f"# no command: {q_text(rid)} belongs to {owner} {q_text(name)}, which would replace it; "
+            "change the instance type in the group's launch template (or the environment's settings) instead")
+
+
+def _estimates(res: ScanResult, credited: dict | None = None) -> list[dict]:
     """Things the scan found that cost money, priced from list prices (us-east-1, see prices.json)."""
     from .opschecks import SNAPSHOT_DAYS, STOPPED_DAYS
     P = prices()
     ebs, out = P["ebs_gb_month"], []
+    credited = dict(credited or {})   # (account, region, volume) -> saving already counted for that volume
     vols = res.rows.get("ebs_volumes", [])
 
     base_region = P.get("region", "us-east-1")
@@ -142,12 +198,19 @@ def _estimates(res: ScanResult) -> list[dict]:
                 v.get("Region"), f"{vt} {size:g} GiB, unattached", "delete", size * rate,
                 f"not attached to any instance; {size:g} GiB x ${rate}/GiB-month",
                 f"aws ec2 create-snapshot --volume-id {_q(v.get('VolumeId'))} --description 'before delete' "
-                f"--region {_q(v.get('Region'))}\n# after the snapshot completes:\n"
-                f"aws ec2 delete-volume --volume-id {_q(v.get('VolumeId'))} --region {_q(v.get('Region'))}")
+                f"--region {_q(v.get('Region'))}\n"
+                "# step 2, only after the snapshot shows completed and you have checked it:\n"
+                f"# aws ec2 delete-volume --volume-id {_q(v.get('VolumeId'))} --region {_q(v.get('Region'))}")
         elif vt == "gp2":
+            credited.setdefault(_vol_key(res, v), size * (ebs["gp2"] - ebs["gp3"]))
+            why = "gp3 costs about 20% less per GiB with the same baseline performance; changed online"
+            if size >= 334:
+                why = ("gp3 costs about 20% less per GiB, changed online, but starts at 3,000 IOPS and 125 MiB/s: "
+                       "this gp2 volume has 250 MiB/s (and over 1,000 GiB more than 3,000 IOPS), so add --iops / "
+                       "--throughput to match; that costs extra and lowers the saving")
             est("Modify (gp2 -> gp3)", "EBS Volume", v.get("VolumeId"), v.get("Name"), v.get("Account"),
                 v.get("Region"), f"gp2 {size:g} GiB", "gp3, same size", size * (ebs["gp2"] - ebs["gp3"]),
-                "gp3 costs about 20% less per GiB with the same baseline performance; changed online",
+                why,
                 f"aws ec2 modify-volume --volume-id {_q(v.get('VolumeId'))} --volume-type gp3 --region {_q(v.get('Region'))}")
     for e in res.rows.get("elastic_ips", []):
         if not e.get("Associated"):
@@ -170,12 +233,11 @@ def _estimates(res: ScanResult) -> list[dict]:
         if lb.get("TargetGroups") == 0 or ht in ("0/0", "0 registered"):
             kind = str(lb.get("Type") or "application")
             hourly = P["lb_hour"].get(kind, P["lb_hour"]["application"])
-            est("Delete", "Load Balancer", lb.get("Name"), lb.get("Name"), lb.get("Account"), lb.get("Region"),
-                f"{kind}, no targets", "delete", hourly * HOURS_PER_MONTH,
-                f"billed ${hourly}/hour with nothing behind it (capacity units extra)",
-                (f"aws elbv2 delete-load-balancer --load-balancer-arn {_q(lb.get('_arn'))} --region {_q(lb.get('Region'))}"
-                 if lb.get("_arn") else f"aws elb delete-load-balancer --load-balancer-name {_q(lb.get('Name'))} "
-                                        f"--region {_q(lb.get('Region'))}"))
+            # not counted as a saving: the scan can't tell unused from redirect-only or scaled to zero
+            est("Check (no targets)", "Load Balancer", lb.get("Name"), lb.get("Name"), lb.get("Account"),
+                lb.get("Region"), f"{kind}, no targets", "check listeners and traffic", 0.0,
+                "check listeners and traffic first: it may only redirect or return a fixed response, or its targets "
+                f"may be scaled to zero. Billed ${hourly}/hour (capacity units extra); not counted as a saving")
     attached: dict[str, list] = {}
     for v in vols:
         for iid in str(v.get("AttachedTo") or "").split(", "):
@@ -185,15 +247,21 @@ def _estimates(res: ScanResult) -> list[dict]:
         since = i.get("StoppedSince")
         age = days_since(since) if since else None
         if i.get("State") == "stopped" and age is not None and age > STOPPED_DAYS:
-            vs = attached.get(i["InstanceId"], [])
-            cost = sum(_n(v.get("SizeGiB")) * ebs.get(str(v.get("VolumeType") or "gp3"), ebs["gp3"]) for v in vs)
+            attached_vs = attached.get(i["InstanceId"], [])
+            # only volumes that termination deletes, less what is already counted for each one
+            gone = set(i.get("_delete_on_termination") or [])
+            vs = [v for v in attached_vs if v.get("VolumeId") in gone]
+            cost = sum(max(0.0, _n(v.get("SizeGiB")) * ebs.get(str(v.get("VolumeType") or "gp3"), ebs["gp3"])
+                           - credited.get(_vol_key(res, v), 0.0)) for v in vs)
             if cost:
                 est("Delete (snapshot first)", "EC2 Instance", i["InstanceId"], i.get("Name"), i.get("Account"),
-                    i.get("Region"), f"stopped {age} days, {len(vs)} volume(s)", "terminate after an AMI/snapshot",
-                    cost, "a stopped instance still pays for its EBS volumes",
+                    i.get("Region"), f"stopped {age} days, {len(attached_vs)} volume(s)",
+                    "terminate after an AMI/snapshot", cost,
+                    f"a stopped instance still pays for its EBS volumes; counts the {len(vs)} deleted on termination",
                     f"aws ec2 create-image --instance-id {_q(i['InstanceId'])} --name {_q('archive-' + i['InstanceId'])} "
-                    f"--no-reboot --region {_q(i.get('Region'))}\n# after the image is available:\n"
-                    f"aws ec2 terminate-instances --instance-ids {_q(i['InstanceId'])} --region {_q(i.get('Region'))}")
+                    f"--no-reboot --region {_q(i.get('Region'))}\n"
+                    "# step 2, only after the AMI shows available and you have checked it:\n"
+                    f"# aws ec2 terminate-instances --instance-ids {_q(i['InstanceId'])} --region {_q(i.get('Region'))}")
     _instance_moves(res, est)
     return out
 
@@ -282,26 +350,54 @@ def _instance_moves(res: ScanResult, est) -> None:
         if new.startswith("t3."):
             why += ("; t3 runs in unlimited CPU-credit mode by default, so sustained high CPU is billed extra; "
                     "use standard mode if that matters")
-        est("Upgrade generation", "EC2 Instance", iid, i.get("Name"), i.get("Account"), region,
-            f"{old} ({os_[1]}), ${p_old}/hr", f"{new}, ${p_new}/hr", monthly, why,
+        rb = replaced_by(i)
+        fix = _replaced_note(iid, rb) if rb else (
             "# Before the move: install the ENA and NVMe drivers and mount file systems by UUID or label (Nitro); "
             "see AWS \"Compatibility for changing the instance type\"\n"
-            f"aws ec2 stop-instances --instance-ids {_q(iid)} --region {_q(region)}\n"
-            f"aws ec2 wait instance-stopped --instance-ids {_q(iid)} --region {_q(region)}\n"
-            + (f"aws ec2 modify-instance-attribute --instance-id {_q(iid)} --ena-support --region {_q(region)}\n"
-               if i.get("_ena") is False else "") +
-            f"aws ec2 modify-instance-attribute --instance-id {_q(iid)} --instance-type {shlex.quote(value_arg)} "
-            f"--region {_q(region)}\n"
-            f"aws ec2 start-instances --instance-ids {_q(iid)} --region {_q(region)}",
+            + _resize(iid, region, old, shlex.quote(value_arg), ena=i.get("_ena") is False))
+        est("Upgrade generation", "EC2 Instance", iid, i.get("Name"), i.get("Account"), region,
+            f"{old} ({os_[1]}), ${p_old}/hr", f"{new}, ${p_new}/hr", monthly, why, fix,
             basis=f"Estimate ({T['source']}, {T['as_of']}; on-demand)", effort="Medium")
+
+
+def _resize(iid, region, old, type_arg: str, ena: bool = False) -> str:
+    """Stop, wait, change, start on one line: a failed step stops the rest."""
+    who, where = _q(iid), _q(region)
+    steps = [f"aws ec2 stop-instances --instance-ids {who} --region {where}",
+             f"aws ec2 wait instance-stopped --instance-ids {who} --region {where}"]
+    if ena:
+        steps.append(f"aws ec2 modify-instance-attribute --instance-id {who} --ena-support --region {where}")
+    steps += [f"aws ec2 modify-instance-attribute --instance-id {who} --instance-type {type_arg} --region {where}",
+              f"aws ec2 start-instances --instance-ids {who} --region {where}"]
+    was = f" ({q_text(old)})" if old else ""
+    return (" && ".join(steps) + "\n"
+            "# if it was already stopped, leave off the final start-instances\n"
+            f"# if the type change fails it stays stopped: start it again on the old type{was} with "
+            f"aws ec2 start-instances --instance-ids {who} --region {where}")
+
+
+def _type_key(t) -> str:
+    """One name per resource type: Hub says Ec2Instance, the others "EC2 Instance"."""
+    k = re.sub(r"[^a-z0-9]", "", str(t).lower())
+    return {"ec2autoscalinggroup": "autoscalinggroup"}.get(k, k)
 
 
 def savings_rows(res: ScanResult) -> list[dict]:
     """Every cost recommendation, one per resource, biggest saving first."""
     rows, seen = [], set()
-    for r in res.rows.get("cost_optimization_hub", []):
+
+    def key_of(r, n, commitment=False):
+        rid = str(r.get("ResourceId") or "") or f"rec:{r.get('RecommendationId') or n}"
+        return (str(r.get("Account") or res.account), str(r.get("Region") or ""),
+                _type_key(r.get("ResourceType", "")), rid, commitment)
+
+    owners = {(str(z.get("Account") or res.account), z.get("InstanceId")): z.get("_replaced_by", "")
+              for z in res.rows.get("zombie_instances", [])}
+    owners.update({(str(i.get("Account") or res.account), i.get("InstanceId")): replaced_by(i)
+                   for i in res.rows.get("ec2_instances", [])})
+    for n, r in enumerate(res.rows.get("cost_optimization_hub", [])):
         action = ACTION.get(r.get("Action"), r.get("Action", ""))
-        key = (str(r.get("ResourceId")), action in COMMITMENT)
+        key = key_of(r, n, action in COMMITMENT)
         if key in seen:
             continue
         seen.add(key)
@@ -313,8 +409,8 @@ def savings_rows(res: ScanResult) -> list[dict]:
                      "Why": (f"saves {r['SavingsPct']:.0f}%" if isinstance(r.get("SavingsPct"), (int, float)) else "")
                      + ("; restart needed" if r.get("RestartNeeded") else ""),
                      "Effort": r.get("Effort", ""), "Fix": ""})
-    for r in res.rows.get("compute_optimizer", []):
-        key = (str(r.get("ResourceId")), False)
+    for n, r in enumerate(res.rows.get("compute_optimizer", [])):
+        key = key_of(r, f"co{n}")
         if key in seen:
             continue
         seen.add(key)
@@ -330,9 +426,16 @@ def savings_rows(res: ScanResult) -> list[dict]:
                      "Basis": "AWS estimate" if r.get("MonthlySavings") is not None else "no estimate from AWS",
                      "Source": "Compute Optimizer", "Why": f"{finding}" + (
                          f"; performance risk {r['PerformanceRisk']}" if r.get("PerformanceRisk") not in ("", None) else ""),
-                     "Effort": "Medium" if not idle else "Low", "Fix": _co_fix(r)})
-    for r in _estimates(res):
-        key = (str(r["ResourceId"]), False)
+                     "Effort": "Medium" if not idle else "Low",
+                     "Fix": _co_fix(r, r.get("_replaced_by")
+                                   or owners.get((str(r.get("Account") or res.account), r.get("ResourceId")), ""))})
+    credited: dict = {}
+    for r in rows:
+        if _type_key(r["ResourceType"]) == "ebsvolume":
+            k = (str(r["Account"]), str(r["Region"]), str(r["ResourceId"]))
+            credited[k] = credited.get(k, 0.0) + r["MonthlySavings"]
+    for n, r in enumerate(_estimates(res, credited)):
+        key = key_of(r, f"own{n}")
         if key in seen:
             continue
         seen.add(key)
@@ -343,16 +446,16 @@ def savings_rows(res: ScanResult) -> list[dict]:
     return rows
 
 
-def _co_fix(r: dict) -> str:
-    return flag_commands(_co_fix_marked(r))
+def _co_fix(r: dict, owner: str = "") -> str:
+    return flag_commands(_co_fix_marked(r, owner))
 
 
-def _co_fix_marked(r: dict) -> str:
+def _co_fix_marked(r: dict, owner: str = "") -> str:
     rid, region, rec = r.get("ResourceId", ""), r.get("Region", ""), str(r.get("Recommended", ""))
     if r.get("ResourceType") == "EC2 Instance" and rec and "idle" not in rec:
-        return (f"# needs a stop/start (downtime):\naws ec2 stop-instances --instance-ids {_q(rid)} --region {_q(region)}\n"
-                f"aws ec2 modify-instance-attribute --instance-id {_q(rid)} --instance-type {_q('Value=' + rec)} --region {_q(region)}\n"
-                f"aws ec2 start-instances --instance-ids {_q(rid)} --region {_q(region)}")
+        if owner:
+            return _replaced_note(rid, owner)
+        return "# needs a stop/start (downtime):\n" + _resize(rid, region, r.get("Current", ""), _q('Value=' + rec))
     if r.get("ResourceType") == "Lambda function" and rec.endswith(" MB"):
         return (f"aws lambda update-function-configuration --function-name {_q(rid)} --memory-size "
                 f"{_q(rec.split()[0])} --region {_q(region)}")
@@ -362,8 +465,14 @@ def _co_fix_marked(r: dict) -> str:
 def by_service_rows(res: ScanResult) -> list[dict]:
     rows = []
     total_last = sum(_n(r["LastMonth"]) for r in res.rows.get("cost_by_service", [])) or 1
+    several = len(_accounts(res)) > 1
     for r in res.rows.get("cost_by_service", []):
         lm, m = _n(r["LastMonth"]), _n(r["MonthToDate"])
-        rows.append({"Service": r["Service"], "LastMonth": round(lm, 2), "ShareOfLastMonth": f"{100 * lm / total_last:.1f}%",
-                     "MonthToDate": round(m, 2), "Currency": r.get("Currency", "USD")})
+        row = {"Service": r["Service"], "LastMonth": round(lm, 2), "ShareOfLastMonth": f"{100 * lm / total_last:.1f}%",
+               "MonthToDate": round(m, 2), "Currency": r.get("Currency", "USD")}
+        if several:
+            row["Account"] = str(r.get("Account") or res.account)
+        rows.append(row)
+    if several:
+        rows.sort(key=lambda r: -max(r["LastMonth"], r["MonthToDate"]))
     return rows

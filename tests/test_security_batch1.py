@@ -93,7 +93,8 @@ def test_cost_commands_quote_data(bad):
         "elastic_ips": [{"PublicIp": "1.2.3.4", "AllocationId": bad, "Region": "us-east-1"}],
         "ebs_snapshots": [{"SnapshotId": bad, "StartTime": old, "SizeGiB": 5, "Region": "us-east-1"}],
         "load_balancers": [{"Name": bad, "TargetGroups": 0, "Region": "us-east-1", "_arn": bad}],
-        "ec2_instances": [{"InstanceId": bad, "State": "stopped", "StoppedSince": old, "Region": "us-east-1"}]})
+        "ec2_instances": [{"InstanceId": bad, "State": "stopped", "StoppedSince": old, "Region": "us-east-1",
+                           "_delete_on_termination": [bad]}]})
     fixes = [r["Fix"] for r in cost._estimates(res) if r["Fix"]]
     assert len(fixes) >= 5
     for fix in fixes:

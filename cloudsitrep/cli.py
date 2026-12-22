@@ -554,6 +554,7 @@ def finish_scan(result, output, formats, account_name="", *, zip_output=True, au
         except Exception as exc:  # noqa: BLE001 - never fail the scan for this
             if not quiet:
                 print(f"  note: could not save the scan data for combining: {exc}", file=sys.stderr)
+    result.extras["output_root"] = str(output)   # where jira-issues.csv is; set after the scan data is serialized
     if zip_output:
         # Write into a private staging folder, then package everything into one zip in `output`.
         import shutil

@@ -65,6 +65,28 @@ def replaced_by(i: dict) -> str:
     return ""
 
 
+def _port_rules(R, acct_of, acct, region, inst: dict, hot: list) -> str:
+    """What to say about the rules that open the first sensitive port: a revoke command only for a rule that is
+    exactly that port, otherwise the rule in words (revoking a wider rule would cut more than the finding)."""
+    if not hot:
+        return ""
+    mine = {g for g in str(inst.get("SecurityGroups") or "").split(", ") if g}
+    out = []
+    for r in R.get("security_group_rules", []):
+        if (acct_of(r), r.get("Region")) != (acct, region) or r.get("GroupId") not in mine \
+                or r.get("Direction") != "Inbound" or r.get("Source") not in ("0.0.0.0/0", "::/0"):
+            continue
+        proto, ports = str(r.get("Protocol")), str(r.get("Ports"))
+        if proto == "tcp" and ports == str(hot[0]) and r.get("Source") == "0.0.0.0/0":
+            out.append(f"Example: aws ec2 revoke-security-group-ingress --group-id {_q(str(r['GroupId']))} "
+                       f"--protocol tcp --port {hot[0]} --cidr 0.0.0.0/0 --region {_q(str(region))}")
+        elif proto == "all" or (proto == "tcp" and _in_range(ports, hot[0])):
+            what = "all traffic" if proto == "all" else f"tcp ports {ports}"
+            out.append(f"Security group {_q(str(r['GroupId']))} allows {what} from {r['Source']}, which covers more than "
+                       f"port {hot[0]}: replace that rule with narrower ones")
+    return "".join(f"{line}. " for line in dict.fromkeys(out))
+
+
 def run_more(res, check, add, R, instances) -> None:
     now = res.started if res.started.tzinfo else res.started.replace(tzinfo=timezone.utc)
     today: date = now.date()
@@ -141,7 +163,7 @@ def run_more(res, check, add, R, instances) -> None:
             + f"; last successful Patch Manager operation: {str(ok_at)[:16] if ok_at else 'none recorded'}"
             + f" ({r.get('Failed30d')} failed run(s) in 30 days)",
             f"Read the output (aws ssm get-command-invocation --command-id {_q(str(r.get('LastFailureCommandId')))} "
-            f"--instance-id {_q(str(r['InstanceId']))}), fix the cause (disk space, repository access, agent), re-run.",
+            f"--instance-id {_q(str(r['InstanceId']))} --region {_q(str(r.get('Region')))}), fix the cause (disk space, repository access, agent), re-run.",
             acct=acct_of(r))
     cr = check("State Manager association failing", "Patching", ("patch_runs",))
     for r in R.get("patch_runs", []):
@@ -173,7 +195,7 @@ def run_more(res, check, add, R, instances) -> None:
                 + (f": {w['LastRunDetail']}" if w.get("LastRunDetail") else "")
                 + f"; last success {str(w.get('LastSuccess'))[:10] if w.get('LastSuccess') else 'none in 35 days'}",
                 f"aws ssm describe-maintenance-window-execution-tasks --window-execution-id "
-                f"{_q(str(w.get('LastRunExecutionId')))}: see which task failed on which instances, fix, and re-run.",
+                f"{_q(str(w.get('LastRunExecutionId')))} --region {_q(str(w.get('Region')))}: see which task failed on which instances, fix, and re-run.",
                 acct=acct_of(w))
         if w.get("Enabled") and not w.get("Runs35d") and "rate(" not in str(w.get("Schedule", "")) \
                 and "at(" not in str(w.get("Schedule", "")):
@@ -262,13 +284,13 @@ def run_more(res, check, add, R, instances) -> None:
     for (acct, region, iid), rs in sorted(by_inst.items(), key=lambda kv: str(kv[0])):
         hot = sorted({p for r in rs for p in RISKY_PORTS if _in_range(r.get("Ports"), p)})
         lst = sorted({f"{r.get('Protocol')}/{r.get('Ports')}" for r in rs})
+        how = _port_rules(R, acct_of, acct, region, inst_by.get((acct, iid), {}), hot)
         add(cr, "High" if hot else "Medium", "EC2 Instance", iid, inst_by.get((acct, iid), {}).get("Name"), region,
             f"Reachable from the Internet through AWS networking (not the host firewall): {', '.join(lst[:12])}"
             + (" ..." if len(lst) > 12 else "") + (f"; sensitive ports: {', '.join(map(str, hot))}" if hot else ""),
             "Narrow the security group (and NACL) to known source ranges, or remove the rule; for SSH/RDP use Session "
-            f"Manager. Example: aws ec2 revoke-security-group-ingress --group-id <sg-id> --protocol tcp --port {hot[0] if hot else '<port>'} "
-            f"--cidr 0.0.0.0/0 --region {_q(str(region))} (find the group: aws ec2 describe-instances --instance-ids {_q(str(iid))} "
-            "--query 'Reservations[].Instances[].SecurityGroups').", acct=acct)
+            f"Manager. {how}(List the groups: aws ec2 describe-instances --instance-ids {_q(str(iid))} "
+            f"--query 'Reservations[].Instances[].SecurityGroups' --region {_q(str(region))}).", acct=acct)
 
     # ---- Reliability: EC2 health and events ------------------------------------------------------------
     cr = check("EC2 scheduled event (retirement, reboot, maintenance)", "Housekeeping", ("ec2_health",))
@@ -332,7 +354,8 @@ def run_more(res, check, add, R, instances) -> None:
             sev = "High" if p.get("Severity") in ("critical",) else "Medium" if p.get("Severity") == "important" else "Low"
             when = f"; apply by {str(p.get('AppliesBy'))[:10]}" if p.get("AppliesBy") else ""
         act = (f"Apply it in your own window before AWS does: aws rds apply-pending-maintenance-action "
-               f"--resource-identifier {_q(str(p.get('_arn')))} --apply-action {_q(str(p.get('Action')))} --opt-in-type next-maintenance"
+               f"--resource-identifier {_q(str(p.get('_arn')))} --apply-action {_q(str(p.get('Action')))} --opt-in-type next-maintenance "
+               f"--region {_q(str(p.get('Region')))}"
                if p.get("Service") == "RDS" and p.get("_arn") else
                "Apply the service update in a quiet period (ElastiCache > Service updates), before its apply-by date.")
         add(cr, sev, f"{p.get('Service')} resource", p.get("Resource"), "", p.get("Region"),
@@ -461,8 +484,10 @@ def run_more(res, check, add, R, instances) -> None:
         groups = {}
         for r in R["security_group_rules"]:
             groups.setdefault((acct_of(r), r.get("Region"), r.get("GroupId")), r)
+        from .opschecks import _failed
+        unread = _failed(res, "network_interfaces")
         for key, r in sorted(groups.items(), key=str):
-            if r.get("GroupName") == "default":
+            if r.get("GroupName") == "default" or key[:2] in unread:
                 continue
             cr.checked += 1
             if key not in used and key not in referenced:
@@ -649,7 +674,8 @@ def _data_service_checks(check, add, R, acct_of) -> None:
                 + ("no auto-termination policy" if e.get("IdleTimeoutSeconds") == "none"
                    else "its release has no auto-termination policy"),
                 "If it is not a permanent cluster, add an auto-termination idle timeout (aws emr put-auto-termination-policy "
-                "--cluster-id ID --auto-termination-policy IdleTimeout=3600) or terminate it; releases before 5.30 or "
+                f"--cluster-id {_q(str(e.get('ClusterId')))} --auto-termination-policy IdleTimeout=3600 "
+                f"--region {_q(str(e.get('Region')))}) or terminate it; releases before 5.30 or "
                 "6.0.x have to be terminated by hand.", acct=acct_of(e))
 
     cr = check("SageMaker notebook has direct internet access", "Security", ("sagemaker_notebooks",))
@@ -678,16 +704,17 @@ def _data_service_checks(check, add, R, acct_of) -> None:
         for x in (cr, cr2, cr3, cr4):
             x.checked += 1
         cid, region = c.get("ClusterIdentifier"), c.get("Region")
+        modify = f"aws redshift modify-cluster --cluster-identifier {_q(str(cid))} --region {_q(str(region))}"
         if c.get("Encrypted") is False:
             add(cr, "High", "Redshift Cluster", cid, cid, region, "Cluster encryption at rest is off",
-                "Turn on encryption with a KMS key (modify-cluster --encrypted); Redshift migrates the data in the background.",
+                f"Turn on encryption with a KMS key ({modify} --encrypted); Redshift migrates the data in the background.",
                 acct=acct_of(c))
         if c.get("PubliclyAccessible") is True:
             add(cr2, "High", "Redshift Cluster", cid, cid, region, "Cluster has a public endpoint (PubliclyAccessible)",
-                "modify-cluster --no-publicly-accessible, and keep the security group closed to 0.0.0.0/0.", acct=acct_of(c))
+                f"{modify} --no-publicly-accessible, and keep the security group closed to 0.0.0.0/0.", acct=acct_of(c))
         if c.get("SnapshotRetentionDays") == 0:
             add(cr3, "High", "Redshift Cluster", cid, cid, region, "Automated snapshot retention is 0 days",
-                "modify-cluster --automated-snapshot-retention-period 7 (or more) so the cluster can be restored.",
+                f"{modify} --automated-snapshot-retention-period 7 (or more days) so the cluster can be restored.",
                 acct=acct_of(c))
         if str(c.get("NodeType") or "").startswith("dc1."):
             add(cr4, "Medium", "Redshift Cluster", cid, cid, region,
@@ -811,7 +838,8 @@ def _security_service_checks(check, add, R, acct_of) -> None:
         if f["DeleteProtection"] is False:
             add(cr, "Low", "Network Firewall", f.get("FirewallName"), f.get("FirewallName"), f.get("Region"),
                 f"Delete protection is off (VPC {f.get('VpcId')})",
-                "aws network-firewall update-firewall-delete-protection --firewall-name NAME --delete-protection",
+                f"aws network-firewall update-firewall-delete-protection --firewall-name {_q(str(f.get('FirewallName')))} "
+                f"--delete-protection --region {_q(str(f.get('Region')))}",
                 acct=acct_of(f))
 
 

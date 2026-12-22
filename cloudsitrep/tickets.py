@@ -146,8 +146,8 @@ def _replacement_command(replaced_by: str, region: str) -> str:
     if kind == "eb":
         return (f"aws elasticbeanstalk apply-environment-managed-action --environment-name {_q(name)} "
                 f"--action-id <ACTION-ID from describe-environment-managed-actions> --region {_q(region)}\n"
-                "# or update the environment to the latest platform version of its branch:\n"
-                f"aws elasticbeanstalk update-environment --environment-name {_q(name)} "
+                "# or, instead, update the environment to the latest platform version of its branch:\n"
+                f"# aws elasticbeanstalk update-environment --environment-name {_q(name)} "
                 f"--platform-arn <LATEST-PLATFORM-ARN> --region {_q(region)}")
     return ""
 
@@ -166,7 +166,12 @@ def _command_for(check: str, rtype: str, ids: list[str], region: str, name: str 
     if check == "Never scanned by Patch Manager":
         return _run_patch(ids, region, "Scan")
     if check == "Patched but reboot pending":
-        return f"aws ec2 reboot-instances --instance-ids {' '.join(_q(i) for i in ids)} --region {_q(region)}"
+        nodes = [i for i in ids if str(i).startswith("mi-")]     # hybrid nodes: EC2 can't reboot them
+        lines = [f"# {q_text(i)} is a hybrid (non-EC2) node: reboot it from its operating system" for i in nodes]
+        ec2 = [i for i in ids if i not in nodes]
+        if ec2:
+            lines.append(f"aws ec2 reboot-instances --instance-ids {' '.join(_q(i) for i in ec2)} --region {_q(region)}")
+        return "\n".join(lines)
     if check == "EC2 instance idle for 30 days (zombie)":
         # red only: stop, never terminate (a stopped instance keeps its volumes and can be started again).
         # Yellow (low utilization) is "downsize or schedule it": no stop command.
@@ -180,16 +185,19 @@ def _command_for(check: str, rtype: str, ids: list[str], region: str, name: str 
                          f"--region {_q(region)}" for i in ids)
     if check == "Instance allows IMDSv1":
         return "\n".join(f"aws ec2 modify-instance-metadata-options --instance-id {_q(i)} --http-tokens required "
-                         f"--http-endpoint enabled --region {_q(region)}" for i in ids)
+                         f"--region {_q(region)}" for i in ids)
     if check == "Auto Scaling launches from a stale or deprecated image" and rtype == "Auto Scaling group":
         return "# after publishing a launch template version with a current AMI:\n" + "\n".join(
             f"aws autoscaling start-instance-refresh --auto-scaling-group-name {_q(i)} --region {_q(region)}"
             for i in ids)
     if check == "RDS automated backups off":
-        return "\n".join(f"aws rds modify-db-instance --db-instance-identifier {_q(i)} --backup-retention-period 7 "
-                         f"--apply-immediately --region {_q(region)}" for i in ids)
+        return ("# applies in the next maintenance window; adding --apply-immediately applies it now, together with "
+                "every other pending change\n") + "\n".join(
+            f"aws rds modify-db-instance --db-instance-identifier {_q(i)} --backup-retention-period 7 "
+            f"--region {_q(region)}" for i in ids)
     if check == "Database without deletion protection" and rtype.startswith("RDS"):
-        return "\n".join(f"aws rds modify-db-instance --db-instance-identifier {_q(i)} --deletion-protection "
+        what = "cluster" if rtype == "RDS Cluster" else "instance"
+        return "\n".join(f"aws rds modify-db-{what} --db-{what}-identifier {_q(i)} --deletion-protection "
                          f"--region {_q(region)}" for i in ids)
     if check == "DynamoDB point-in-time recovery off":
         return "\n".join(f"aws dynamodb update-continuous-backups --table-name {_q(i)} "
@@ -246,6 +254,15 @@ def _command_for(check: str, rtype: str, ids: list[str], region: str, name: str 
 _SEND_COMMAND = _PATCH_INSTALL + _INSPECTOR_PATCH + ("Never scanned by Patch Manager", "SSM agent out of date")
 
 
+_STALE_IMAGE = "Auto Scaling launches from a stale or deprecated image"
+_ZOMBIE_STOP = "EC2 instance idle for 30 days (zombie)"
+
+
+def _image_fixes(check: str) -> bool:
+    """A check that installing patches or a new image fixes: only these justify an instance refresh."""
+    return check in _PATCH_INSTALL or check in _INSPECTOR_PATCH or check.startswith("Critical or security patch missing over")
+
+
 class _Instances:
     """What the scan knows about each EC2 instance, to leave out fix commands that can't work there
     (found on a real account: a patch install aimed at stopped, unmanaged instances)."""
@@ -259,6 +276,16 @@ class _Instances:
         self.ssm_unread = {(str(e.get("Account", res.account)), e.get("Region", "")) for e in res.errors
                            if e.get("Collector") == "patch_compliance" and e.get("Severity") != "info"}
         self.account = res.account
+        # owner of each instance, from the zombie rows too (a cost-only scan has no inventory)
+        self.zombie_owner = {(str(r.get("Account", res.account)), r.get("InstanceId")): r.get("_replaced_by", "")
+                             for r in res.rows.get("zombie_instances", [])}
+
+    def row(self, f) -> dict:
+        return self.ec2.get((str(f.account or self.account), str(f.resource))) or {}
+
+    def owner(self, f) -> str:
+        from .morechecks import replaced_by
+        return replaced_by(self.row(f)) or self.zombie_owner.get((str(f.account or self.account), str(f.resource)), "")
 
     def can_run_command(self, f) -> bool:
         key = (str(f.account or self.account), str(f.resource))
@@ -276,6 +303,9 @@ class _Instances:
 
 
 def _no_command(inst: _Instances, f) -> bool:
+    if f.check == "Instance allows IMDSv1":
+        row = inst.row(f)        # nothing to change on a terminated instance or a disabled endpoint
+        return row.get("State") == "terminated" or row.get("_imds_endpoint") == "disabled"
     if f.resource_type not in ("EC2 Instance", "AWS_EC2_INSTANCE") or not str(f.resource).startswith("i-"):
         return False
     if f.check in _SEND_COMMAND or f.check.startswith("Critical or security patch missing over"):
@@ -305,12 +335,26 @@ def enrich_findings(res: ScanResult, findings) -> None:
             f.due = (start + timedelta(days=days.get(f.severity, 180))).isoformat()
             f.due_basis = f"first seen + {days.get(f.severity, 180)} days ({f.severity})"
         f.overdue = f.due < today.isoformat()
-        if getattr(f, "replaced_by", "") and command_for(f.check, f.resource_type, [str(f.resource)], f.region):
+        owner = inst.owner(f) if f.check == _ZOMBIE_STOP else ""
+        if owner:      # a stopped group member is just replaced
+            kind, _, name = owner.partition(":")
+            group = "Auto Scaling group" if kind == "asg" else "Elastic Beanstalk environment"
+            f.fix = ""
+            f.action = (f"Part of {group} {name}: stopping it only gets it replaced, so change the group "
+                        "(capacity or schedule) instead. ") + f.action
+        elif getattr(f, "replaced_by", "") and _image_fixes(f.check) \
+                and command_for(f.check, f.resource_type, [str(f.resource)], f.region):
             f.fix = replacement_command(f.replaced_by, f.region)
         elif _no_command(inst, f):
             f.fix = ""
         else:
             f.fix = command_for(f.check, f.resource_type, [str(f.resource)], f.region, f.name)
+
+
+def _cut(items: list[str], limit: int = 2000) -> str:
+    """Joined for a cell; when too long, cut at a separator so no ID is left half written."""
+    text = ", ".join(items)
+    return text if len(text) <= limit else text[:max(text.rfind(", ", 0, limit + 1), 0)]
 
 
 def fix_command_rows(findings) -> list[dict]:
@@ -319,28 +363,32 @@ def fix_command_rows(findings) -> list[dict]:
     for f in findings:
         if not getattr(f, "fix", ""):
             continue
-        rb = getattr(f, "replaced_by", "")
-        g = groups.setdefault((f.account, f.region, f.check, f.resource_type, rb),
-                              {"severity": f.severity, "ids": [], "due": f.due, "fids": []})
-        g["ids"].append(str(f.resource))
-        g["fids"].append(f.finding_id)
-        g["due"] = min(g["due"], f.due)
-        if {"High": 0, "Medium": 1, "Low": 2}.get(f.severity, 9) < {"High": 0, "Medium": 1, "Low": 2}.get(g["severity"], 9):
-            g["severity"] = f.severity
+        rb = getattr(f, "replaced_by", "") if _image_fixes(f.check) else ""
+        if f.check == _STALE_IMAGE and f.resource_type == "Auto Scaling group":
+            rb = f"asg:{f.resource}"
+        # one refresh per group and region, whichever checks ask for it
+        key = (f.account, f.region, "", "", rb) if rb else (f.account, f.region, f.check, f.resource_type, "")
+        g = groups.setdefault(key, {"ids": {}, "rtype": f.resource_type})
+        g["ids"].setdefault(str(f.resource), []).append(f)
     from .fixrisk import notes_for, risk_for, risk_label
+    rank = {"High": 0, "Medium": 1, "Low": 2}
     rows = []
-    for (acct, region, check, rtype, rb), g in groups.items():
-        ids = sorted(dict.fromkeys(g["ids"]))
+    for (acct, region, _, _, rb), g in groups.items():
+        ids = sorted(g["ids"])
         batches = [ids[n:n + 50] for n in range(0, len(ids), 50)] if not rb else [ids]
         for b in batches:
-            marked = _replacement_command(rb, region) if rb else _command_for(check, rtype, b, region)
+            members = [f for i in b for f in g["ids"][i]]       # severity, due date and IDs of this batch only
+            worst = min(members, key=lambda f: rank.get(f.severity, 9))
+            check = "; ".join(sorted({f.check for f in members}))
+            marked = _replacement_command(rb, region) if rb else _command_for(check, g["rtype"], b, region)
             cmd, raw = flag_commands(marked), flag_commands(marked, raw=True)
             level = risk_for(check, raw)
-            rows.append({"Severity": g["severity"], "Risk": risk_label(level),
-                         "Due": g["due"], "Check": check, "Account": acct,
+            rows.append({"Severity": worst.severity, "Risk": risk_label(level),
+                         "Due": min(f.due for f in members), "Check": check, "Account": acct,
                          "Region": region, "Resources": len(b), "Command": cmd, "_raw": raw,
                          "Impact": notes_for(check, cmd).get("impact", ""),
-                         "ResourceIds": ", ".join(b), "_ids": list(b), "FindingIds": ", ".join(sorted(set(g["fids"])))[:2000]})
+                         "ResourceIds": ", ".join(b), "_ids": list(b),
+                         "FindingIds": _cut(sorted({f.finding_id for f in members}))})
     sev = {"High": 0, "Medium": 1, "Low": 2}
     rows.sort(key=lambda r: (sev.get(r["Severity"], 9), r["Due"], r["Check"], r["Account"], r["Region"]))
     return rows
@@ -480,7 +528,11 @@ def group_info(res: ScanResult, findings, name: str | None = None) -> dict:
     plain = (f"Report: {nm}. Scan date: {res.started.date().isoformat()}. Open findings: {len(findings)} "
              f"(High {counts['High']}, Medium {counts['Medium']}, Low {counts['Low']}). "
              "Every CloudSitrep ticket for this report is grouped under this one.")
-    return {"name": nm, "id": group_id(nm), "title": f"{nm} - AWS findings", "text": plain}
+    gid = group_id(nm)
+    if not " ".join(str(name or "").split()) and len(res.accounts) > 1:
+        # "2 accounts" names any pair: the parent is keyed on which accounts they are
+        gid = group_id(f"{res.partition}|{','.join(sorted(map(str, res.accounts)))}")
+    return {"name": nm, "id": gid, "title": f"{nm} - AWS findings", "text": plain}
 
 
 def write_ticket_csvs(res: ScanResult, findings, folder: Path, base: str, name: str | None = None) -> list[Path]:
@@ -516,10 +568,13 @@ def _jira_env(name: str, default: str = "") -> str:
 
 def jira_issue_file(res: ScanResult) -> Path | None:
     """Where your Jira export of CloudSitrep issues is read from: CLOUDSITREP_JIRA_ISSUES (or
-    --jira-issues), else jira-issues.csv in the output folder (found through the history folder)."""
+    --jira-issues), else jira-issues.csv in the output folder (else found through the history folder)."""
     env = _jira_env("ISSUES")
     if env:
         return Path(env).expanduser()
+    out = res.extras.get("output_root")
+    if out and (Path(out) / "jira-issues.csv").is_file():
+        return Path(out) / "jira-issues.csv"
     h = res.extras.get("history") or {}
     if h.get("path"):
         cand = Path(h["path"]).parent.parent / "jira-issues.csv"
@@ -527,9 +582,10 @@ def jira_issue_file(res: ScanResult) -> Path | None:
     return None
 
 
-def read_jira_export(path: Path) -> dict[str, dict]:
+def read_jira_export(path: Path, duplicates: dict | None = None) -> dict[str, dict]:
     """Finding ID -> {key, status, priority} from a Jira CSV export (search 'labels = cloudsitrep',
-    Export > CSV). Labels may be one per column or space-separated; unknown columns are ignored."""
+    Export > CSV). Labels may be one per column or space-separated; unknown columns are ignored.
+    A finding ID labelled on several issues keeps the first and is listed in `duplicates`."""
     out: dict[str, dict] = {}
     with open(path, newline="", encoding="utf-8-sig") as fh:
         rows = list(csv.reader(fh))
@@ -540,16 +596,20 @@ def read_jira_export(path: Path) -> dict[str, dict]:
     if key_i is None:
         raise ValueError(f"{path}: no 'Issue key' column - export the issues from a Jira search as CSV")
     label_i = [n for n, h in enumerate(head) if h in ("labels", "label")]
-    summ_i = next((n for n, h in enumerate(head) if h == "summary"), None)
+    if not label_i:      # summaries hold resource names, which can look like finding IDs
+        raise ValueError(f"{path}: no 'Labels' column - export again with all fields, so issues can be matched")
     stat_i = next((n for n, h in enumerate(head) if h == "status"), None)
     prio_i = next((n for n, h in enumerate(head) if h == "priority"), None)
     for r in rows[1:]:
         if len(r) <= key_i or not r[key_i].strip():
             continue
-        # the Labels column; with none, only the Summary (never descriptions or comments, where anyone can type a CS- ID)
-        text = " ".join(r[n] for n in label_i if n < len(r)) if label_i else (
-            r[summ_i] if summ_i is not None and summ_i < len(r) else "")
-        for fid in _CS_ID.findall(text):
+        # only the Labels columns (never summaries, descriptions or comments, where anyone can type a CS- ID)
+        text = " ".join(r[n] for n in label_i if n < len(r))
+        for fid in dict.fromkeys(_CS_ID.findall(text)):
+            if fid in out:
+                if duplicates is not None:
+                    duplicates.setdefault(fid, [out[fid]["key"]]).append(_safe(r[key_i].strip()))
+                continue
             out[fid] = {"key": _safe(r[key_i].strip()),
                         "status": _safe(r[stat_i].strip()) if stat_i is not None and stat_i < len(r) else "",
                         "priority": _safe(r[prio_i].strip()) if prio_i is not None and prio_i < len(r) else ""}
@@ -566,7 +626,7 @@ def read_jira_epics(path: Path) -> dict[str, dict]:
         return out
     head = [h.strip().lower() for h in rows[0]]
     key_i = next((n for n, h in enumerate(head) if h in ("issue key", "key")), None)
-    if key_i is None:
+    if key_i is None or not {"labels", "label"} & set(head):
         return out
     label_i = [n for n, h in enumerate(head) if h in ("labels", "label")]
     summ_i = next((n for n, h in enumerate(head) if h == "summary"), None)
@@ -574,8 +634,7 @@ def read_jira_epics(path: Path) -> dict[str, dict]:
     for r in rows[1:]:
         if len(r) <= key_i or not r[key_i].strip():
             continue
-        text = " ".join(r[n] for n in label_i if n < len(r)) if label_i else (
-            r[summ_i] if summ_i is not None and summ_i < len(r) else "")
+        text = " ".join(r[n] for n in label_i if n < len(r))
         num = r[id_i].strip() if id_i is not None and id_i < len(r) else ""
         for gid in _CSG_ID.findall(text):
             out.setdefault(gid, {"key": _safe(r[key_i].strip()), "id": num if re.fullmatch(r"[0-9]{1,18}", num) else "",
@@ -603,9 +662,13 @@ def write_jira(res: ScanResult, findings, resolved, folder: Path, base: str, gro
     note = ""
     if src is not None:
         try:
-            known = read_jira_export(src)
+            dups: dict = {}
+            known = read_jira_export(src, dups)
             epics = read_jira_epics(src) if use_epic else {}
             note = f"Matched against your Jira export {src} ({len(known)} CloudSitrep issues found)."
+            if dups:
+                note += ("\nDUPLICATE LABELS: these finding IDs are on more than one issue; only the first is updated: "
+                         + "; ".join(f"{fid} ({', '.join(keys)})" for fid, keys in sorted(dups.items())) + ".")
         except (OSError, ValueError, csv.Error) as exc:
             note = f"Your Jira export {src} couldn't be read ({exc}); every open finding is in the new-issues file."
     else:

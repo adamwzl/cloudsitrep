@@ -620,7 +620,7 @@ def test_review_only_the_word_yes_runs_a_check(tmp_path):
     assert r.returncode == 0, r.stderr
     calls = _real_calls(tmp_path)
     assert calls == [f"ec2 modify-instance-metadata-options --instance-id i-1 --http-tokens required "
-                     f"--http-endpoint enabled --region {REGION}"]
+                     f"--region {REGION}"]
     assert r.stdout.count("Type yes to run this check") == 5     # y, YES-ish, a, all re-prompt; then yes runs
     assert "Checks: 1 run, 0 skipped, 0 with failures. Commands: 1 ok, 0 failed." in r.stdout
     log = (tmp_path / "run.log").read_text()

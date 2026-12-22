@@ -68,7 +68,7 @@ def _fix_available(f, ref: str) -> str:
     from .tickets import command_for
     # an enriched finding's fix is final: "" can mean no command works for this resource (stopped, unmanaged)
     cmd = f.fix if hasattr(f, "fix") else command_for(f.check, f.resource_type, [str(f.resource)], f.region, f.name)
-    if cmd:
+    if any(ln.strip() and not ln.lstrip().startswith("#") for ln in cmd.split("\n")):   # advice alone is no command
         return "Fix command - low risk" if risk_for(f.check, cmd) == LOW else "Fix command - review first"
     return "Guide" if ref else ""
 

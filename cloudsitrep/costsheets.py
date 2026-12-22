@@ -48,9 +48,9 @@ def write_cost_dashboard(sh, res: ScanResult, Font, head_font, head_fill, link_f
     for label, v, n in (
             (f"Last month ({c['last_month_period']})" if c["last_month_period"] else "Last month", c["last_month"], ""),
             ("This month so far", c["month_to_date"], ""),
-            ("This month, forecast", c["forecast_this_month"], "so far + AWS forecast for the rest of the month"),
+            ("This month, forecast", c["forecast_this_month"], c["this_month_note"]),
             ("Next month, AWS forecast", c["forecast_next_month"],
-             f"80% range {money(_num(c['next_low']), cur)} - {money(_num(c['next_high']), cur)}"
+             f"{c['range_label']} {money(_num(c['next_low']), cur)} - {money(_num(c['next_high']), cur)}"
              if c["next_low"] not in (None, "") else ""),
             ("Savings found (per month)", c["savings"], f"{c['recommendations']} recommendations, "
                                                          f"{c['delete_candidates']} to delete or release"),
@@ -85,7 +85,8 @@ def write_cost_dashboard(sh, res: ScanResult, Font, head_font, head_fill, link_f
     if svc:
         header("Top services (last month)", "Last month", "Share", "This month so far")
         for r in svc[:12]:
-            sh.append((r["Service"], money(r["LastMonth"], cur), r["ShareOfLastMonth"], money(r["MonthToDate"], cur)))
+            name = f"{r['Service']} ({r['Account']})" if r.get("Account") else r["Service"]
+            sh.append((name, money(r["LastMonth"], cur), r["ShareOfLastMonth"], money(r["MonthToDate"], cur)))
             for i in (2, 3, 4):
                 sh.cell(row=sh.max_row, column=i).alignment = left
         sh.append(())
@@ -97,7 +98,8 @@ def write_cost_dashboard(sh, res: ScanResult, Font, head_font, head_fill, link_f
                   "one for a resource; each resource is counted once.",
                   f"Own estimates use list prices for {prices()['region']} ({prices()['as_of']}): other "
                   "regions, GovCloud and discounts change the real figure.",
-                  "Cost Explorer bills $0.01 per API request; a run makes four."]
+                  "Cost Explorer bills $0.01 per API request; a run makes about three per account (more with "
+                  "many services, fewer on the 1st)."]
                  + sorted({f"{e.get('Collector')}: {str(e.get('Message'))[:220]}" for e in notes})):
         sh.append((line,))
         sh.cell(row=sh.max_row, column=1).alignment = wrap
