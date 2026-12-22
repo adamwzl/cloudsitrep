@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from .cost_mode import keys_left_out
+from .coverage import none_text
 from .runner import ScanResult
 from .xlsxutil import DATA_HEADER_ROW, _cell, _num, banner, internal_link
 
@@ -132,7 +133,8 @@ def write_savings_sheets(wb, res: ScanResult, kit) -> None:
         for r in rows:
             sh.append([_cell(r[c]) for c in cols])
         if not rows:
-            sh.append(("", "", empty))
+            sh.append(("", "", none_text(res, ("cost_optimization_hub", "compute_optimizer", "ebs_volumes",
+                                               "elastic_ips", "ec2_instances"), empty)))
         style_header(sh, len(cols))
         if rows:
             filter_all(sh)

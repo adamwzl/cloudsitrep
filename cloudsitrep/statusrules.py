@@ -10,7 +10,7 @@ ACT, WATCH, OK = "Act", "Watch", "OK"
 
 # status -> (font colour, fill) for the Status cell; verdict word -> font colour
 STATUS_STYLE = {ACT: ("C00000", "FFC7CE"), WATCH: ("9C5700", "FFEB9C"), OK: ("375623", "C6EFCE")}
-VERDICT_COLOUR = {"Needs action": "C00000", "Watch": "9C5700", "On track": "375623"}
+VERDICT_COLOUR = {"Needs action": "C00000", "Watch": "9C5700", "Not fully checked": "9C5700", "On track": "375623"}
 
 
 def _pos(v) -> bool:
@@ -54,21 +54,38 @@ STATUS_KEYS = ("high", "medium", "compliance_pct", "critical", "kev_instances", 
                "disks_warning", "status")
 
 
+def figure_text(now: dict, key: str, shown) -> str:
+    """A figure's value as printed. now["cov_<key>"] is set when its sources weren't fully read: 0 = nothing was
+    read, 1 = some (the number is a minimum)."""
+    how = now.get(f"cov_{key}")
+    if how is None:
+        return shown
+    if not how:
+        return "not checked"
+    if now.get(key, shown) is None:
+        return "n/a"
+    return f"{shown} of what was read" if key == "compliance_pct" else f"at least {shown}"
+
+
 def figure_status(key: str, now: dict) -> str:
-    """'Act', 'Watch', 'OK', or '' for a figure that carries no status."""
+    """'Act', 'Watch', 'OK', or '' for a figure that carries no status. A figure that wasn't fully read is never
+    OK: it is graded only when what was read already breaks a rule."""
     for k, _, test in ACT_RULES:
         if k == key and test(now):
             return ACT
     for k, _, test in WATCH_RULES:
         if k == key and test(now):
             return WATCH
-    return OK if key in STATUS_KEYS else ""
+    return OK if key in STATUS_KEYS and f"cov_{key}" not in now else ""
 
 
 def overall_status(now: dict) -> str:
-    """The verdict word: 'Needs action' if any rule says Act, 'Watch' if any says Watch, else 'On track'."""
+    """The verdict word: 'Needs action' if any rule says Act, 'Watch' if any says Watch, else 'On track', or
+    'Not fully checked' when a figure with a status wasn't fully read."""
     found = {figure_status(k, now) for k in STATUS_KEYS}
-    return "Needs action" if ACT in found else "Watch" if WATCH in found else "On track"
+    unread = any(f"cov_{k}" in now for k in STATUS_KEYS)
+    return ("Needs action" if ACT in found else "Watch" if WATCH in found
+            else "Not fully checked" if unread else "On track")
 
 
 def rule_lines() -> list[tuple[str, str]]:

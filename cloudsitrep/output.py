@@ -55,7 +55,9 @@ def open_ports_note(res: ScanResult) -> str:
 
 
 def _nothing_note(res: ScanResult, key: str) -> str:
-    codes = sorted({e.get("Code", "") for e in res.errors if e.get("Collector") == key and e.get("Severity") != "info"})
+    from .coverage import SUSPECT
+    codes = sorted({e.get("Code", "") for e in res.errors if e.get("Collector") == key
+                    and (e.get("Severity") != "info" or e.get("Code") in SUSPECT)})
     if codes:
         return f"(not read: {', '.join(codes)} - see the Scan Errors workbook)"
     from .cost_mode import keys_left_out

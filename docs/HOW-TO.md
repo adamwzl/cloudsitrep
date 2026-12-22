@@ -327,7 +327,7 @@ Work from the top of the report and stop when you have what you need. Every figu
 
 ### 1. Briefing
 
-One printable page. At the top: the scope (including the version that made the report, also on the Summary), then the **verdict** (*Needs action*, *Watch* or *On track*) with a few plain sentences, patching first. Below it, the top instances to fix first, then the key figures in themed panels (patching, end of support, disk space, findings, cost, scan). An EC2 disk 90% or more full is *Act*; one 80% or more full is *Watch*. Each figure shows the last run and the change, a status (*Act*, *Watch* or *OK*) and one sentence on what it means. Then the top 10 actions, each with a due date and whether a fix command or guide exists, and what changed since the last run. If the scan role is missing read-only permissions, a red line says how many and names the first few (see [section 9](#9-after-an-upgrade-update-the-role)).
+One printable page. At the top: the scope (including the version that made the report, also on the Summary), then the **verdict** (*Needs action*, *Watch*, *Not fully checked* or *On track*) with a few plain sentences, patching first. Below it, the top instances to fix first, then the key figures in themed panels (patching, end of support, disk space, findings, cost, scan). An EC2 disk 90% or more full is *Act*; one 80% or more full is *Watch*. Each figure shows the last run and the change, a status (*Act*, *Watch* or *OK*) and one sentence on what it means. A figure whose data was not all read shows *at least N* or *not checked* and is never *OK*. Then the top 10 actions, each with a due date and whether a fix command or guide exists, and what changed since the last run. If the scan role is missing read-only permissions, a red line says how many and names the first few (see [section 9](#9-after-an-upgrade-update-the-role)).
 
 The **Summary** explains the report: what was scanned, how complete it is, what is there, and how to read it. It lists the rules behind *Act*, *Watch* and *OK*, defines the terms (in patch scope, managed, compliant, overdue, end of support) and ends with a guide to every sheet.
 
@@ -440,7 +440,7 @@ CloudSitrep tells you when this happens. Look for this line on the Briefing, in 
 
 > The scan role is missing N read-only permission(s), so M sheet(s) are empty or incomplete: ...
 
-It names the first six actions. The **Scan Errors** workbook has a **Missing permissions** table with the full list: each action, the accounts it is missing in, and the sheets that are affected.
+It names the first six actions. The **Scan Errors** workbook has a **Missing permissions** table with the full list: each action, the accounts it is missing in, and the sheets that are affected. A denial where AWS did not name the action is listed separately and is not counted as a missing permission.
 
 To fix it:
 

@@ -28,13 +28,15 @@ Builds delivered between 0.1.0 and 0.2.0 still reported version 0.1.0; they are 
 
 From an outside review of 0.35.0 (77 findings, each checked against the code). Some counts and severities change on the first scan with this version.
 
-- **Unread data no longer looks clean.** Every scan now records what it read, for each account, region and resource type. Data that could not be read is never reported as fixed, unmanaged, unscheduled or in order, and an export says when a sheet was not fully read.
+- **Unread data no longer looks clean.** Every scan now records what it read, for each account, region and resource type. Data that could not be read is never reported as fixed, unmanaged, unscheduled or in order, and an export says when a sheet was not fully read. Briefing figures show "at least N" or "not checked" instead of 0 or OK, and a report with such gaps says *Not fully checked* instead of *On track*. Bucket settings that could not be read make the scan Partial.
 - **Fix commands:** instance resizes stop at the first failed step; deletes and terminations that need a snapshot first are commented out as a second step; RDS backup changes wait for the maintenance window; instances in an Auto Scaling group or Beanstalk environment get no stop or resize command; load balancers with no targets are listed to check, never to delete.
 - **Patching:** reboot-pending and rejected patches are no longer counted as missing; schedules that will not run again cover nothing; servers from two accounts are no longer mixed up; a server removed since its last patch report is dropped.
 - **Security checks:** a port range that includes SSH or RDP is High; a security group rule for ICMP is not treated as an admin port; a CloudTrail or Inspector status that could not be read is Unknown, not off.
 - **Cost:** forecasts are added up per account; the same saving is no longer counted twice; stopped-instance savings count only the disks that termination deletes.
 - **Multi-account scans:** `--org` never falls back to scanning only your own account; `--accounts` scans exactly the accounts listed; member-account scans stop before their one-hour session ends.
 - **Tickets (experimental):** each batch lists its own findings, dates and severity; a Jira export needs its Labels column; the last resolved finding still reaches the files.
+- **Findings:** several conditions on one resource under the same check are now one finding, so counts can drop. Finding IDs change once with this version (they now include the resource type); first-seen dates carry over. Due dates for known-exploited CVEs use every CVE on the resource, not only those shown.
+- **Missing permissions:** only an action AWS names, or that the failed call identifies, is reported as missing.
 - **History:** a damaged history file is kept under a new name and reported, not overwritten; ages use each account's own scan day.
 - A malformed patch schedule, Jira `Issue id`, history file or scan file no longer hangs or crashes a run.
 - A network diagram too large to draw is left out of the workbook with a note, instead of using up memory; the draw.io file and the HTML report still have it.

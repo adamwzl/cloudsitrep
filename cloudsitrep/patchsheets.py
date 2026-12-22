@@ -1,7 +1,9 @@
 """Patch Manager sheets: Patch Dashboard, Missing Patches, Patch Coverage, End of Support, SSM Not Managed and Fix First."""
 from __future__ import annotations
 
+from .coverage import none_text
 from .runner import ScanResult
+from .sections import LIFECYCLE_SOURCES
 from .xlsxutil import DATA_HEADER_ROW, _cell, _colour_column, banner, internal_link
 
 
@@ -55,6 +57,23 @@ def write_patch_dashboard(sh, res: ScanResult, Font, head_font, head_fill, link_
     sh.append(())
 
     header("Key figures", "Value")
+    from .coverage import extent
+    from .statusrules import figure_text
+    from .summarysheets import figure_flags
+    flags = figure_flags(res)
+
+    def marked(label, value):
+        """The value, or how much of it was read."""
+        key = ("kev_instances" if "known-exploited" in label else "overdue_instances" if "missing over" in label
+               else "compliance_pct" if label.startswith("Compliance") else "critical")
+        how = flags.get(f"cov_{key}")
+        if label == "Patching schedules found":
+            got = extent(res, ("patch_schedules",))
+            how = None if got == "all" else int(got == "some")
+        return value if how is None else figure_text({f"cov_{key}": how}, key, value)
+    if "cov_compliance_pct" in flags:
+        sh.append(("Not all patch data was read: the fleet status counts above are not the whole fleet.",))
+        sh.cell(row=sh.max_row, column=1).font = Font(italic=True, color="C00000")
     pct = "n/a (nothing scanned)" if d["compliance_pct"] is None else f"{d['compliance_pct']}% of {d['scanned']} scanned"
     for label, value in (("Compliance rate (AWS definition: reboot-pending and rejected count as non-compliant)", pct),
                          ("Critical patches missing", d["critical"]),
@@ -68,7 +87,7 @@ def write_patch_dashboard(sh, res: ScanResult, Font, head_font, head_fill, link_
                          (f"Instances with a critical/security patch missing over {PATCH_SLA_DAYS} days",
                           d["overdue_instances"]),
                          ("Patching schedules found", len(d["schedules"]))):
-        sh.append((label, value))
+        sh.append((label, marked(label, value)))
         sh.cell(row=sh.max_row, column=2).alignment = left
     sh.append(())
 
@@ -133,7 +152,8 @@ def write_missing_patches(wb, res: ScanResult, pos: int, kit) -> None:
     for r in mp:
         sh.append([_cell(r[c]) for c in cols])
     if not mp:
-        sh.append(("", "", "No missing or failed patches reported by Patch Manager"))
+        sh.append(("", "", none_text(res, ("patch_details",),
+                                         "No missing or failed patches reported by Patch Manager")))
     style_header(sh, len(cols))
     if mp:
         filter_all(sh)
@@ -154,7 +174,7 @@ def write_patch_coverage(wb, res: ScanResult, kit) -> None:
     for r in cov:
         sh.append([_cell(r[c]) for c in cols])
     if not cov:
-        sh.append(("", "", "No EC2 instances in this scan"))
+        sh.append(("", "", none_text(res, ("ec2_instances",), "No EC2 instances in this scan")))
     style_header(sh, len(cols))
     if cov:
         filter_all(sh)
@@ -178,7 +198,8 @@ def write_end_of_support(wb, res: ScanResult, kit) -> None:
     for r in sup:
         sh.append([_cell(r[c]) for c in cols])
     if not sup:
-        sh.append(("", "", "Nothing in this scan has a published end of support date"))
+        sh.append(("", "", none_text(res, LIFECYCLE_SOURCES,
+                                         "Nothing in this scan has a published end of support date")))
     style_header(sh, len(cols))
     if sup:
         filter_all(sh)
@@ -201,7 +222,8 @@ def write_ssm_not_managed(wb, res: ScanResult, kit) -> None:
     for r in um:
         sh.append([_cell(r[c]) for c in cols])
     if not um:
-        sh.append(("", "", "Every EC2 instance in this scan is managed by Systems Manager"))
+        sh.append(("", "", none_text(res, ("ec2_instances", "ssm_managed_nodes"),
+                                         "Every EC2 instance in this scan is managed by Systems Manager")))
     style_header(sh, len(cols))
     if um:
         filter_all(sh)
@@ -219,11 +241,15 @@ def write_fix_first(wb, res: ScanResult, kit) -> None:
     cols = ["Rank", "Score", "InstanceId", "ResourceType", "Name", "Account", "Region", "OS", "PatchStatus",
             "KnownExploitedCVEs", "CriticalSecurityMissing", "OldestMissingDays", "Exposure", "Why"]
     start_table(sh, cols)
+    from .fixfirst import is_minimum, unranked_note
     for r in ff:
         sh.append([_cell(r[c]) for c in cols])
-    from .fixfirst import unranked_note
+        if is_minimum(r):
+            sh.cell(row=sh.max_row, column=2).number_format = '0"+"'     # still sorts as a number
     if not ff:
-        sh.append(("", "", "Nothing to rank" if unranked_note(res) else "Nothing to patch on running instances, and nothing past end of support"))
+        sh.append(("", "", "Nothing to rank" if unranked_note(res) else none_text(
+            res, ("patch_compliance", "patch_details", *LIFECYCLE_SOURCES),
+            "Nothing to patch on running instances, and nothing past end of support")))
     if unranked_note(res):
         sh.append(("", "", unranked_note(res)))
         sh.cell(row=sh.max_row, column=3).font = Font(bold=True, color="C00000")

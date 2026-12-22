@@ -15,6 +15,7 @@ listed on End of Support and in the Why column of the register, not scored twice
 """
 from __future__ import annotations
 
+from .coverage import was_read
 from .runner import ScanResult
 
 ADMIN_PORTS = {"22", "3389", "5985", "5986"}
@@ -53,6 +54,19 @@ def _n(v) -> int:
     return v if isinstance(v, int) else 0
 
 
+# what the exposure signals of a server are read from
+EXPOSURE_SOURCES = ("load_balancers", "security_group_rules", "ec2_instances")
+
+
+def _not_checked(keys) -> str:
+    return f"not fully checked ({', '.join(k.replace('_', ' ') for k in keys)} not read)" if keys else ""
+
+
+def is_minimum(row: dict) -> bool:
+    """A score that could be higher: some exposure signal wasn't read."""
+    return "not fully checked (" in str(row.get("Exposure", ""))
+
+
 def _eos_rows(res: ScanResult) -> list[dict]:
     """Non-EC2 resources past (or near) end of support, from the End of Support register."""
     from .lifecycle import DEPRECATED, PAST, SOON, support_rows
@@ -86,11 +100,15 @@ def _eos_rows(res: ScanResult) -> list[dict]:
         if label:
             score += POINTS["public_ip"]
             exposure.append(label)
+        unread = ""
+        if e["ResourceType"] == "RDS Instance" and not was_read(res, ("rds_instances",), e["Account"], e["Region"]):
+            unread = _not_checked(("rds_instances",))
+            why.append(f"score is a minimum: exposure {unread}")
         rows.append({
             "Rank": 0, "Score": score, "InstanceId": e["Resource"], "ResourceType": e["ResourceType"],
             "Name": e["Name"], "Account": e["Account"], "Region": e["Region"], "OS": e["Version"],
             "PatchStatus": e["Status"], "KnownExploitedCVEs": "", "CriticalSecurityMissing": "",
-            "OldestMissingDays": "", "Exposure": "; ".join(exposure) or "none found",
+            "OldestMissingDays": "", "Exposure": "; ".join(exposure + ([unread] if unread else [])) or "none found",
             "Why": "; ".join(why + exposure),
         })
     return rows
@@ -197,13 +215,15 @@ def _patch_rows(res: ScanResult) -> list[dict]:
         if inst and inst.get("IMDSv2Required") is False:
             score += POINTS["imdsv1"]
             exposure.append("IMDSv1 allowed")
+        unread = _not_checked([k for k in EXPOSURE_SOURCES
+                               if not was_read(res, (k,), st.get("Account"), st.get("Region", ""))])
         rows.append({
             "Rank": 0, "Score": score, "InstanceId": iid, "ResourceType": "EC2 Instance", "Name": st.get("Name", ""),
             "Account": st.get("Account", ""), "Region": st.get("Region", ""), "OS": st.get("OS", ""),
             "PatchStatus": st["PatchStatus"], "KnownExploitedCVEs": ", ".join(kev),
             "CriticalSecurityMissing": (crit if absent else "") or "", "OldestMissingDays": oldest or "",
-            "Exposure": "; ".join(exposure) or "none found",
-            "Why": "; ".join(why + exposure),
+            "Exposure": "; ".join(exposure + ([unread] if unread else [])) or "none found",
+            "Why": "; ".join(why + exposure + ([f"score is a minimum: exposure {unread}"] if unread else [])),
         })
     rows.sort(key=lambda r: (-r["Score"], r["Name"].lower(), r["InstanceId"]))
     for n, r in enumerate(rows, 1):

@@ -1,57 +1,78 @@
-from botocore.exceptions import ClientError
+from botocore.exceptions import BotoCoreError, ClientError
 
 from ..registry import collector
+from ..session import TaskTimeout
 from ..util import error_code, join, name_tag, paginate, tags_str
 
 
-def _bucket_region(s3, name):
+def _detail(failed, action, name, call, absent=None):
+    """call()'s answer. `absent`: {error code: the answer it stands for} (nothing is configured). Any other
+    failure gives "<Code>" and is collected in `failed`, to be reported once per action."""
     try:
-        loc = s3.get_bucket_location(Bucket=name).get("LocationConstraint")
-    except ClientError as exc:
-        return f"<{error_code(exc)}>"
+        return call()
+    except (ClientError, BotoCoreError) as exc:
+        code = error_code(exc)
+        if code in (absent or {}):
+            return absent[code]
+        # a bucket policy's own explicit deny is kept apart from a missing permission
+        key = (action, code, "explicit deny" in str(exc).lower())
+        failed.setdefault(key, ([], str(exc)))[0].append(name)
+        return f"<{code}>"
+
+
+def _bucket_region(s3, name, failed):
     # Legacy values: None == us-east-1, "EU" == eu-west-1
-    return {None: "us-east-1", "": "us-east-1", "EU": "eu-west-1"}.get(loc, loc)
+    def call():
+        loc = s3.get_bucket_location(Bucket=name).get("LocationConstraint")
+        return {None: "us-east-1", "": "us-east-1", "EU": "eu-west-1"}.get(loc, loc)
+    return _detail(failed, "s3:GetBucketLocation", name, call)
 
 
-def _encryption(s3, name):
-    try:
+def _encryption(s3, name, failed):
+    def call():
         rules = s3.get_bucket_encryption(Bucket=name)["ServerSideEncryptionConfiguration"]["Rules"]
         algs = [r["ApplyServerSideEncryptionByDefault"]["SSEAlgorithm"] for r in rules
                 if "ApplyServerSideEncryptionByDefault" in r]
         return join(algs) or "none"
-    except ClientError as exc:
-        code = error_code(exc)
-        return "none" if code == "ServerSideEncryptionConfigurationNotFoundError" else f"<{code}>"
+    return _detail(failed, "s3:GetEncryptionConfiguration", name, call,
+                   {"ServerSideEncryptionConfigurationNotFoundError": "none"})
 
 
-def _public_access_block(s3, name):
-    try:
+def _public_access_block(s3, name, failed):
+    def call():
         cfg = s3.get_public_access_block(Bucket=name)["PublicAccessBlockConfiguration"]
         return "all blocked" if all(cfg.values()) else join(k for k, v in cfg.items() if not v) + " OFF"
-    except ClientError as exc:
-        code = error_code(exc)
-        return "not configured" if code == "NoSuchPublicAccessBlockConfiguration" else f"<{code}>"
+    return _detail(failed, "s3:GetBucketPublicAccessBlock", name, call,
+                   {"NoSuchPublicAccessBlockConfiguration": "not configured"})
 
 
 _PUBLIC_GRANTEES = ("http://acs.amazonaws.com/groups/global/AllUsers",
                     "http://acs.amazonaws.com/groups/global/AuthenticatedUsers")
 
 
-def _acl_public(s3, name):
+def _acl_public(s3, name, failed):
     """True if the bucket ACL grants anything to everyone / any AWS account."""
-    try:
-        grants = s3.get_bucket_acl(Bucket=name).get("Grants", [])
-    except ClientError as exc:
-        return f"<{error_code(exc)}>"
-    return any((g.get("Grantee") or {}).get("URI") in _PUBLIC_GRANTEES for g in grants)
+    return _detail(failed, "s3:GetBucketAcl", name, lambda: any(
+        (g.get("Grantee") or {}).get("URI") in _PUBLIC_GRANTEES
+        for g in s3.get_bucket_acl(Bucket=name).get("Grants", [])))
 
 
-def _policy_public(s3, name):
-    try:
-        return s3.get_bucket_policy_status(Bucket=name).get("PolicyStatus", {}).get("IsPublic", False)
-    except ClientError as exc:
-        code = error_code(exc)
-        return False if code == "NoSuchBucketPolicy" else f"<{code}>"
+def _policy_public(s3, name, failed):
+    return _detail(failed, "s3:GetBucketPolicyStatus", name,
+                   lambda: s3.get_bucket_policy_status(Bucket=name).get("PolicyStatus", {}).get("IsPublic", False),
+                   {"NoSuchBucketPolicy": False})
+
+
+def _buckets(s3):
+    """Every bucket. Paged: AWS rejects an unpaged ListBuckets where the bucket quota is over 10,000."""
+    if not s3.can_paginate("list_buckets"):      # an SDK from before the paginator has no page size either
+        return s3.list_buckets().get("Buckets", [])
+    pages = s3.get_paginator("list_buckets").paginate(PaginationConfig={"PageSize": 1000})
+    return (b for page in pages for b in page.get("Buckets", []))
+
+
+_SETTINGS = ("DefaultEncryption", "Versioning", "PublicAccessBlock", "PolicyIsPublic", "AclPublic",
+             "AccessLoggingTarget")
 
 
 @collector("s3_buckets", "S3 Buckets", "core", "s3", is_global=True,
@@ -63,21 +84,32 @@ def s3_buckets(ctx):
     rows = []
     scope = getattr(ctx.aws, "scope", None)     # the authorization boundary's Regions, when one is in force
     outside = unknown = 0
-    for b in s3.list_buckets().get("Buckets", []):
+    failed: dict[tuple, tuple] = {}             # (action, code, explicit deny) -> (buckets, first message)
+    for b in _buckets(s3):
         try:
             region = None
             if scope:                           # checked before any detail call
                 try:
-                    region = _bucket_region(s3, b["Name"])
+                    region = _bucket_region(s3, b["Name"], failed)
+                except TaskTimeout:
+                    raise
                 except Exception:  # noqa: BLE001 - can't tell where it is: leave it alone
                     region = "<unknown>"
                 if region not in scope:
                     outside += 1
                     unknown += str(region).startswith("<")
                     continue
-            rows.append(_bucket_row(ctx, s3, b, region))
+            rows.append(_bucket_row(ctx, s3, b, failed, region))
+        except TaskTimeout:                     # ends the task: the rest would only be placeholders
+            raise
         except Exception as exc:  # noqa: BLE001 - one odd bucket must not drop the rest
-            rows.append({"Bucket": b["Name"], "BucketRegion": f"<{error_code(exc)}: {exc}>"[:200]})
+            code = error_code(exc)
+            failed.setdefault(("s3 bucket", code, False), ([], str(exc)))[0].append(b["Name"])
+            rows.append({"Bucket": b["Name"], "BucketRegion": f"<{code}: {exc}>"[:200],
+                         **dict.fromkeys(_SETTINGS, f"<{code}>")})
+    for (action, code, _), (names, message) in failed.items():
+        shown = ", ".join(names[:3]) + (f" and {len(names) - 3} more" if len(names) > 3 else "")
+        ctx.note(code, f"{action}: not readable for {len(names)} bucket(s) ({shown}): {message}")
     if outside:
         ctx.note("BucketsOutsideBoundary", f"{outside} bucket(s) skipped: outside the boundary's Regions"
                  + (f" ({unknown} of them because their Region couldn't be read)" if unknown else ""),
@@ -85,35 +117,27 @@ def s3_buckets(ctx):
     return rows
 
 
-def _bucket_row(ctx, s3, b, region=None):
+def _bucket_row(ctx, s3, b, failed, region=None):
     name = b["Name"]
-    region = region or _bucket_region(s3, name)
+    region = region or _bucket_region(s3, name, failed)
     # Detail calls go to the bucket's own region (avoids redirects; required for FIPS).
     rs3 = ctx.client("s3", region) if region and not region.startswith("<") else s3
-    try:
-        versioning = rs3.get_bucket_versioning(Bucket=name).get("Status", "Disabled")
-    except ClientError as exc:
-        versioning = f"<{error_code(exc)}>"
-    try:
-        logging_target = rs3.get_bucket_logging(Bucket=name).get("LoggingEnabled", {}).get("TargetBucket", "")
-    except ClientError as exc:
-        logging_target = f"<{error_code(exc)}>"
-    row = {
+    versioning = _detail(failed, "s3:GetBucketVersioning", name,
+                         lambda: rs3.get_bucket_versioning(Bucket=name).get("Status", "Disabled"))
+    logging_target = _detail(failed, "s3:GetBucketLogging", name, lambda: rs3.get_bucket_logging(
+        Bucket=name).get("LoggingEnabled", {}).get("TargetBucket", ""))
+    # a detail that could not be read shows as <ErrorCode> in its cell
+    return {
         "Bucket": name,
         "BucketRegion": region,
         "CreationDate": b.get("CreationDate"),
-        "DefaultEncryption": _encryption(rs3, name),
+        "DefaultEncryption": _encryption(rs3, name, failed),
         "Versioning": versioning,
-        "PublicAccessBlock": _public_access_block(rs3, name),
-        "PolicyIsPublic": _policy_public(rs3, name),
-        "AclPublic": _acl_public(rs3, name),
+        "PublicAccessBlock": _public_access_block(rs3, name, failed),
+        "PolicyIsPublic": _policy_public(rs3, name, failed),
+        "AclPublic": _acl_public(rs3, name, failed),
         "AccessLoggingTarget": logging_target,
     }
-    # Any detail that could not be read is shown as <ErrorCode> in its cell AND recorded.
-    for k, v in row.items():
-        if isinstance(v, str) and v.startswith("<"):
-            ctx.note(v.strip("<>").split(":")[0], f"s3 {name}: {k} not readable ({v})")
-    return row
 
 
 # ---- FSx ----------------------------------------------------------------------------------------

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import ipaddress
 from datetime import date, datetime, timezone
+from .coverage import was_read
 from .tickets import q_text as _q
 
 
@@ -87,7 +88,7 @@ def _port_rules(R, acct_of, acct, region, inst: dict, hot: list) -> str:
     return "".join(f"{line}. " for line in dict.fromkeys(out))
 
 
-def run_more(res, check, add, R, instances) -> None:
+def run_more(res, check, add, R, instances, readable) -> None:
     now = res.started if res.started.tzinfo else res.started.replace(tzinfo=timezone.utc)
     today: date = now.date()
     acct_of = lambda r: r.get("Account") or res.account  # noqa: E731
@@ -225,7 +226,7 @@ def run_more(res, check, add, R, instances) -> None:
                 acct=acct_of(e))
 
     # ---- Patching: Amazon Inspector ------------------------------------------------------------------
-    from .kev import KevUnavailable, catalog, known_exploited, ransomware
+    from .kev import KevUnavailable, catalog, due_date, known_exploited, ransomware
     from .patching import status_rows
     pstatus = {(r.get("Account") or res.account, r["InstanceId"]): r for r in status_rows(res)} \
         if "patch_compliance" in R else {}
@@ -260,7 +261,8 @@ def run_more(res, check, add, R, instances) -> None:
                 f"{len(kev)} known-exploited CVE(s) found by Inspector: {', '.join(kev[:6])}"
                 + (" ..." if len(kev) > 6 else "") + (" - used in ransomware campaigns" if ransomware(kev) else ""),
                 "Patch first (CISA KEV due dates apply); for Lambda and container images rebuild with fixed packages.",
-                acct=acct_of(r), inputs=("inspector", "kev"))
+                acct=acct_of(r), inputs=("inspector", "kev"),
+                kev_due=min(filter(None, map(due_date, kev)), default=""))
     cr = check("Lambda function or container image with critical vulnerabilities", "Patching", ("inspector",))
     for r in insp:
         if r.get("ResourceType") == "EC2 Instance":
@@ -397,11 +399,17 @@ def run_more(res, check, add, R, instances) -> None:
     cr = check("Service quota nearly used", "Housekeeping", ("service_quotas",))
     for q in R.get("service_quotas", []):
         used, value = q.get("Usage"), q.get("Value")
-        if q.get("_counted"):
-            if q["_counted"] not in R:
-                continue
-            used = counts.get((q["_counted"], acct_of(q), q.get("Region")), 0)
-            q["Usage"], q["UsagePct"] = used, round(100 * used / value, 1) if value else None
+        counted = q.get("_counted")
+        inputs = ("service_quotas",)
+        if counted:
+            if counted in R and was_read(res, (counted,), acct_of(q), q.get("Region")):
+                used = counts.get((counted, acct_of(q), q.get("Region")), 0)
+                q["Usage"], q["UsagePct"] = used, round(100 * used / value, 1) if value else None
+                inputs = ("service_quotas", counted)
+            elif not str(q.get("UsageSource", "")).startswith("CloudWatch"):    # a measured value stays
+                used = q["Usage"] = q["UsagePct"] = None
+                q["UsageSource"] = f"not checked: {counted} not read"
+                readable(cr, (counted,), acct_of(q), q.get("Region"))
         if used is None or not value:
             continue
         cr.checked += 1
@@ -411,7 +419,7 @@ def run_more(res, check, add, R, instances) -> None:
                 q.get("QuotaName"), q.get("Region"), f"{used:g} of {value:g} used ({pct:.0f}%)",
                 "Request an increase (Service Quotas console) before a launch or scale-out fails"
                 + ("" if q.get("Adjustable") is not False else "; this quota isn't adjustable: clean up instead") + ".",
-                acct=acct_of(q))
+                acct=acct_of(q), inputs=inputs)
     cr = check("Subnet running out of IP addresses", "Housekeeping", ("subnets",))
     for s in R.get("subnets", []):
         free = s.get("AvailableIps")
@@ -486,19 +494,17 @@ def run_more(res, check, add, R, instances) -> None:
             add(cr, "Low", "Network Interface", n.get("NetworkInterfaceId"), n.get("Description"), n.get("Region"),
                 f"Not attached ({n.get('SubnetId')}, {n.get('PrivateIp')})",
                 "Delete it if nothing re-attaches it (it holds a subnet IP address).", acct=acct_of(n))
-    if "network_interfaces" in R and "security_group_rules" in R:
+    if "security_group_rules" in R:
         cr = check("Security group not used", "Housekeeping", ("security_group_rules", "network_interfaces"))
-        used = {(acct_of(n), n.get("Region"), g) for n in R["network_interfaces"]
+        used = {(acct_of(n), n.get("Region"), g) for n in R.get("network_interfaces", [])
                 for g in str(n.get("SecurityGroups") or "").split(", ") if g}
         referenced = {(acct_of(r), r.get("Region"), r.get("Source")) for r in R["security_group_rules"]
                       if str(r.get("Source", "")).startswith("sg-")}
         groups = {}
         for r in R["security_group_rules"]:
             groups.setdefault((acct_of(r), r.get("Region"), r.get("GroupId")), r)
-        from .opschecks import _failed
-        unread = _failed(res, "network_interfaces")
         for key, r in sorted(groups.items(), key=str):
-            if r.get("GroupName") == "default" or key[:2] in unread:
+            if r.get("GroupName") == "default" or not readable(cr, cr.sources, key[0], key[1]):
                 continue
             cr.checked += 1
             if key not in used and key not in referenced:
@@ -510,7 +516,7 @@ def run_more(res, check, add, R, instances) -> None:
     _zombie_check(check, add, R, now, acct_of)
     _disk_space_check(check, add, R, acct_of)
     _data_service_checks(check, add, R, acct_of)
-    _security_service_checks(check, add, R, acct_of)
+    _security_service_checks(check, add, R, acct_of, readable)
     _network_extra_checks(check, add, R, acct_of)
 
 
@@ -739,7 +745,7 @@ def _count(row, key) -> str:
     return f"{row.get(key)}{'+' if row.get('FindingsCapped') and row.get(key) else ''}"
 
 
-def _security_service_checks(check, add, R, acct_of) -> None:
+def _security_service_checks(check, add, R, acct_of, readable) -> None:
     """Security Hub, IAM Access Analyzer, Macie, WAF and Network Firewall (collected in 0.18)."""
     cr = check("Security Hub not enabled in region", "Monitoring", ("securityhub",))
     cr2 = check("Security Hub enabled with no standards", "Monitoring", ("securityhub",))
@@ -822,24 +828,30 @@ def _security_service_checks(check, add, R, acct_of) -> None:
         protected.setdefault(key, set()).update(w.get("_resources", []))
     for lb in R.get("load_balancers", []):
         key = (acct_of(lb), lb.get("Region"))
-        if lb.get("Type") != "application" or lb.get("Scheme") != "internet-facing" or key in unread:
+        if lb.get("Type") != "application" or lb.get("Scheme") != "internet-facing":
+            continue
+        inputs = ("load_balancers", "waf_web_acls")
+        if not readable(cr, inputs, *key) or key in unread:
             continue
         cr.checked += 1
         if lb.get("_arn") not in protected.get(key, ()):
             add(cr, "Medium", "Load Balancer", lb.get("Name"), lb.get("Name"), lb.get("Region"),
                 "Internet-facing ALB with no AWS WAF web ACL associated",
                 "Associate a web ACL (WAF & Shield > Web ACLs > Associated AWS resources) with the AWS managed core rule "
-                "set; skip it only when CloudFront with WAF is the only way in.", acct=key[0])
+                "set; skip it only when CloudFront with WAF is the only way in.", acct=key[0], inputs=inputs)
     for g in R.get("api_gateways", []):
         key = (acct_of(g), g.get("Region"))
-        if g.get("Type") != "REST" or "PRIVATE" in str(g.get("Endpoint")) or key in unread:
+        if g.get("Type") != "REST" or "PRIVATE" in str(g.get("Endpoint")):
             continue      # HTTP and WebSocket APIs can't have a web ACL; private APIs aren't on the internet
+        inputs = ("api_gateways", "waf_web_acls")
+        if not readable(cr, inputs, *key) or key in unread:
+            continue
         cr.checked += 1
         if not any(f"/restapis/{g.get('ApiId')}/" in arn for arn in protected.get(key, ())):
             add(cr, "Medium", "API Gateway", g.get("ApiId"), g.get("Name"), g.get("Region"),
                 f"{g.get('Endpoint') or 'REST'} API with no stage behind a WAF web ACL",
                 "Associate a web ACL with each stage (WAF & Shield > Web ACLs), or put CloudFront with WAF in front.",
-                acct=key[0])
+                acct=key[0], inputs=inputs)
 
     cr = check("Network Firewall without delete protection", "Reliability & backup", ("network_firewalls",))
     for f in R.get("network_firewalls", []):

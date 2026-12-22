@@ -214,6 +214,7 @@ def dashboard_html(res: ScanResult, ops, sheet_names: set[str]) -> str:
     from collections import Counter
     from .opschecks import CATEGORY_ORDER
     from .output import sitrep_summary
+    from .statusrules import figure_text
     findings = ops[0] if ops else []
     now = res.extras.get("summary") or sitrep_summary(res, ops)
     chg = res.extras.get("changes") or {}
@@ -222,12 +223,13 @@ def dashboard_html(res: ScanResult, ops, sheet_names: set[str]) -> str:
     def tile(label, key, value=None, unit="", good_low=True, link=""):
         v = now.get(key) if value is None else value
         if v is None:
-            shown, delta = "n/a", ""
+            shown, delta = figure_text(now, key, "n/a"), ""
         else:
-            shown = f"{v}{unit}"
+            shown = figure_text(now, key, f"{v}{unit}")
             p = prev.get(key)
             delta = ""
-            if isinstance(v, (int, float)) and isinstance(p, (int, float)) and v != p:
+            if (isinstance(v, (int, float)) and isinstance(p, (int, float)) and v != p
+                    and f"cov_{key}" not in now and f"cov_{key}" not in prev):
                 better = (v < p) if good_low else (v > p)
                 delta = f'<span class="delta {"up" if better else "down"}">{"+" if v > p else ""}{v - p}{unit} since last</span>'
         tag = "a" if link and link in sheet_names else "div"
@@ -268,26 +270,31 @@ def dashboard_html(res: ScanResult, ops, sheet_names: set[str]) -> str:
     parts.append(f'<div class="tiles">{"".join(t for t in tiles)}</div>')
 
     # bottom line
+    def n(key, unit=""):
+        return figure_text(now, key, f"{now[key]}{unit}")
     bl = []
     if now.get("compliance_pct") is not None:
-        bl.append(f"Patching {now['compliance_pct']}% compliant")
+        bl.append(f"Patching {n('compliance_pct', '%')} compliant")
     if now.get("kev_instances"):
-        bl.append(f"{now['kev_instances']} instance(s) missing fixes for actively exploited CVEs")
+        bl.append(f"{n('kev_instances')} instance(s) missing fixes for actively exploited CVEs")
     if now.get("unscheduled_gap"):
-        bl.append(f"{now['unscheduled_gap']} instance(s) missing patches that no schedule installs")
+        bl.append(f"{n('unscheduled_gap')} instance(s) missing patches that no schedule installs")
     if now.get("not_managed"):
-        bl.append(f"{now['not_managed']} instance(s) invisible to Patch Manager")
+        bl.append(f"{n('not_managed')} instance(s) invisible to Patch Manager")
     if now.get("eos_past"):
-        bl.append(f"{now['eos_past']} resource(s) past end of support")
+        bl.append(f"{n('eos_past')} resource(s) past end of support")
     if now.get("disks_critical"):
-        bl.append(f"{now['disks_critical']} EC2 disk(s) 90% or more full")
-    bl.append(f"{now.get('high', 0)} High finding(s)")
+        bl.append(f"{n('disks_critical')} EC2 disk(s) 90% or more full")
+    bl.append("High findings not checked" if now.get("cov_high") == 0 else
+              f"{figure_text(now, 'high', now.get('high', 0))} High finding(s)")
+    if any(k.startswith("cov_") for k in now):
+        bl.append("some figures not fully checked")
     if now.get("status") != "Complete":
         bl.append(f"scan {str(now.get('status', '')).upper()} - some data unread")
     from .permissions import missing_summary
     if missing_summary(res):
         parts.insert(0, f'<p class="bottomline">{_e(missing_summary(res))}</p>')
-    parts.insert(0, f'<p class="bottomline">{_e("; ".join(bl))}.</p>')
+    parts.insert(0, f'<p class="bottomline">{_e("; ".join(bl)[:1].upper() + "; ".join(bl)[1:])}.</p>')
 
     cards = []
     # fix first
@@ -296,10 +303,11 @@ def dashboard_html(res: ScanResult, ops, sheet_names: set[str]) -> str:
         from .fixfirst import fix_first_rows
         ff = fix_first_rows(res)
     if ff:
+        from .fixfirst import is_minimum
         rows = "".join(
             f'<tr><td class="rank">{r["Rank"]}</td><td><a href="#sheet=Fix%20First&row={r["Rank"] + 2}">'
             f'{_e(r["Name"] or r["InstanceId"])}</a><div class="muted small">{_e(r["InstanceId"])} - {_e(r["Account"])} '
-            f'{_e(r["Region"])}{" - " + _e(r["ResourceType"]) if r.get("ResourceType", "EC2 Instance") != "EC2 Instance" else ""}</div></td><td class="score">{r["Score"]}</td><td>{_e(r["Why"])}</td></tr>'
+            f'{_e(r["Region"])}{" - " + _e(r["ResourceType"]) if r.get("ResourceType", "EC2 Instance") != "EC2 Instance" else ""}</div></td><td class="score">{r["Score"]}{"+" if is_minimum(r) else ""}</td><td>{_e(r["Why"])}</td></tr>'
             for r in ff[:5])
         cards.append(f'<section class="card wide"><h3>Fix these {min(5, len(ff))} first</h3>'
                      f'<table class="mini fix"><thead><tr><th>#</th><th>Resource</th><th>Score</th><th>Why</th></tr>'
@@ -368,14 +376,16 @@ def dashboard_html(res: ScanResult, ops, sheet_names: set[str]) -> str:
         from .patching import dashboard
         d = dashboard(res)
         items = [(s, n, PATCH_COLOUR.get(s, STATUS["none"])) for s, n in d["status"] if n]
+        partly = " Not all patch data was read." if "cov_compliance_pct" in now else ""
         cards.append(_card("Patch status (instances in scope)", _segmented(items, "Patch status"),
-                           link="Patch Compliance", note="AWS's definition: reboot-pending counts as non-compliant.",
+                           link="Patch Compliance",
+                           note="AWS's definition: reboot-pending counts as non-compliant." + partly,
                            data_table=_table(["Status", "Instances"], [[s, n] for s, n, _ in items])))
         by_os = [(r["Group"], r["Compliance %"], SERIES_1) for r in d["by_os"][:8]
                  if (r["Compliant"] + r["Non-compliant"])]
         if by_os:
             cards.append(_card("Compliance by operating system", _bars(by_os, "Compliance by OS", "%", 100),
-                               link="Patch Dashboard",
+                               link="Patch Dashboard", note=partly.strip(),
                                data_table=_table(["OS", "Instances", "Compliant", "Non-compliant", "Compliance %"],
                                                  [[r["Group"], r["Instances"], r["Compliant"], r["Non-compliant"],
                                                    r["Compliance %"]] for r in d["by_os"]])))
@@ -393,7 +403,9 @@ def dashboard_html(res: ScanResult, ops, sheet_names: set[str]) -> str:
         gap = sum(bool(r["Gap"]) for r in cov)
         cards.append(_card("Patch schedule coverage (running instances)", _segmented(items, "Coverage"),
                            link="Patch Coverage",
-                           note=f"{gap} instance(s) are missing patches that nothing will install." if gap else
+                           note=(f"{figure_text(now, 'unscheduled_gap', gap)} instance(s) are missing patches that "
+                                 "nothing will install.") if gap else
+                           "Not fully checked: patch or schedule data wasn't read." if "cov_unscheduled_gap" in now else
                            "Every instance missing patches has a schedule that installs them.",
                            data_table=_table(["Coverage", "Instances"], [[k, v] for k, v, _ in items])))
     # findings by category x severity
@@ -452,8 +464,9 @@ def dashboard_html(res: ScanResult, ops, sheet_names: set[str]) -> str:
                                                       "unpatched.",
                                data_table=_table(["Status", "Sources"], [[k, v] for k, v, _ in items])))
     # trend
-    trend = [t for t in res.extras.get("trend") or [] if t.get("compliance_pct") is not None]
-    if trend and now.get("compliance_pct") is not None:
+    trend = [t for t in res.extras.get("trend") or []
+             if t.get("compliance_pct") is not None and "cov_compliance_pct" not in t]
+    if trend and now.get("compliance_pct") is not None and "cov_compliance_pct" not in now:
         pts = [(t["taken"][:10], t["compliance_pct"]) for t in trend] + [("now", now["compliance_pct"])]
         cards.append(_card("Patch compliance over time", _line(pts, "Compliance trend"),
                            data_table=_table(["Report", "Compliance %"], [list(p) for p in pts])))

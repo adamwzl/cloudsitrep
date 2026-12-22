@@ -147,7 +147,8 @@ def test_partial_scan_explains_why_compliance_is_unavailable(tmp_path):
     text = _text(wb["Briefing"])
     assert "Patch compliance can't be stated: patch data couldn't be read in us-east-1 (see Scan Errors)." in text
     row = next(r for r in wb["Briefing"].iter_rows() if r[0].value == "Patch compliance (% of scanned)")
-    assert row[1].value == "n/a" and row[4].value == "Act" and "n/a: patch data couldn't be read" in row[5].value
+    assert row[1].value == "not checked" and row[4].value == "Act"
+    assert "Not checked: patch data couldn't be read" in row[5].value
     assert next(r for r in wb["Briefing"].iter_rows() if r[0].value == "Scan status")[4].value == "Act"
     assert wb["Briefing"].cell(row=1, column=1).value.endswith("Briefing")
 

@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import os
 
+from .coverage import SUSPECT
+
 
 # Workbook sections: tabs are ordered and coloured by section so related sheets sit together.
 # (name, tab colour, report sheets that lead the section, collector keys in reading order)
@@ -228,7 +230,7 @@ def empty_collectors(res) -> list:
     found): they get no sheet, only a line on the Summary. One that failed or was denied keeps its sheet."""
     if keep_empty_sheets():
         return []
-    problem = {e.get("Collector") for e in res.errors if e.get("Severity") != "info"}
+    problem = {e.get("Collector") for e in res.errors if e.get("Severity") != "info" or e.get("Code") in SUSPECT}
     from .cost_mode import keys_left_out      # part of the accounts not read: not "nothing found"
     return [c for c in res.collectors
             if section_of(c.key) not in ALWAYS_SECTIONS and c.key not in ALWAYS_KEYS and not res.rows.get(c.key)
