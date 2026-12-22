@@ -105,53 +105,70 @@ def fix_first_rows(res: ScanResult) -> list[dict]:
 
 
 def _patch_rows(res: ScanResult) -> list[dict]:
-    from .patching import PATCH_SLA_DAYS, status_rows
+    from .patching import PATCH_SLA_DAYS, instance_key, status_rows, urgent
     R = res.rows
     if "patch_compliance" not in R:
         return []
-    ec2 = {(str(i.get("Account")), i["InstanceId"]): i for i in R.get("ec2_instances", [])}
-    kev_cves: dict[str, set] = {}
-    ransom: set[str] = set()
+    # everything is joined per account: the same ID can exist in two of them
+    acct = lambda row: str(row.get("Account") or res.account)  # noqa: E731
+    ec2 = {instance_key(res, i): i for i in R.get("ec2_instances", [])}
+    kev_cves: dict[tuple, set] = {}
+    ransom: set[tuple] = set()
+    late: dict[tuple, int] = {}        # age of the oldest urgent missing patch, as in the Operations Checks
     for d in R.get("patch_details", []):
-        if d.get("State") in ("Missing", "Failed") and d.get("KnownExploited"):
-            kev_cves.setdefault(d["InstanceId"], set()).update(c for c in str(d["KnownExploited"]).split(", ") if c)
+        if d.get("State") not in ("Missing", "Failed"):
+            continue
+        key = instance_key(res, d)
+        if urgent(d):
+            late[key] = max(late.get(key, 0), _n(d.get("DaysMissing")))
+        if d.get("KnownExploited"):
+            kev_cves.setdefault(key, set()).update(c for c in str(d["KnownExploited"]).split(", ") if c)
             if d.get("Ransomware"):
-                ransom.add(d["InstanceId"])
+                ransom.add(key)
     world = {}
     for r in R.get("security_group_rules", []):
         if r.get("OpenToWorld"):
-            world.setdefault(r["GroupId"], set()).add(str(r.get("Ports") or "all"))
+            icmp = str(r.get("Protocol")).lower().startswith("icmp") or str(r.get("Protocol")) in ("1", "58")
+            world.setdefault((acct(r), r["GroupId"]), set()).add("icmp" if icmp else str(r.get("Ports") or "all"))
     behind_lb = {}
     for lb in R.get("load_balancers", []):
         if lb.get("Scheme") == "internet-facing":
             for iid in lb.get("_instances") or []:
-                behind_lb.setdefault(iid, []).append(lb.get("Name", ""))
+                behind_lb.setdefault((acct(lb), iid), []).append(lb.get("Name", ""))
     rows = []
     for st in status_rows(res):
-        if st["State"] != "running":
+        if st["State"] not in ("running", "EC2 state unknown"):
             continue
         iid = st["InstanceId"]
-        inst = ec2.get((str(st.get("Account")), iid), {})
+        key = instance_key(res, st)
+        inst = ec2.get(key, {})
         score, why = 0, []
         patch_issue = False
-        kev = sorted(kev_cves.get(iid, ()))
+        kev = sorted(kev_cves.get(key, ()))
         if kev:
             score += POINTS["kev"] + min(15, 5 * (len(kev) - 1))
             why.append(f"{len(kev)} known-exploited CVE{'s' if len(kev) > 1 else ''} unpatched "
                        f"({', '.join(kev[:3])}{' ...' if len(kev) > 3 else ''})")
             patch_issue = True
-            if iid in ransom:
+            if key in ransom:
                 score += POINTS["ransomware"]
                 why.append("used in ransomware campaigns")
         crit = _n(st.get("CriticalMissing")) + _n(st.get("SecurityMissing"))
+        absent = _n(st.get("MissingCount")) or _n(st.get("FailedCount"))
         if crit:
             score += POINTS["critical"]
-            why.append(f"{crit} critical/security patches missing")
+            if absent:
+                why.append(f"{crit} critical/security patches missing")
+            elif st["PatchStatus"] == "Reboot pending":
+                why.append(f"{crit} critical/security patches installed, reboot pending")
+            else:
+                why.append(f"{crit} critical/security patches reported non-compliant")
             patch_issue = True
         oldest = _n(st.get("OldestMissingDays"))
-        if oldest > PATCH_SLA_DAYS and (kev or crit):
+        if late.get(key, 0) > PATCH_SLA_DAYS:
             score += POINTS["overdue"]
-            why.append(f"oldest missing {oldest} days (SLA {PATCH_SLA_DAYS})")
+            why.append(f"oldest critical/security patch missing {late[key]} days (SLA {PATCH_SLA_DAYS})")
+            patch_issue = True
         other = _n(st.get("MissingCount")) + _n(st.get("FailedCount"))
         if other and not crit and not kev:
             score += POINTS["missing"]
@@ -167,12 +184,12 @@ def _patch_rows(res: ScanResult) -> list[dict]:
         if inst.get("PublicIp"):
             score += POINTS["public_ip"]
             exposure.append(f"public IP {inst['PublicIp']}")
-        if iid in behind_lb:
+        if key in behind_lb:
             score += POINTS["lb"]
-            exposure.append(f"behind internet-facing LB {', '.join(behind_lb[iid][:2])}")
+            exposure.append(f"behind internet-facing LB {', '.join(behind_lb[key][:2])}")
         open_ports = set()
         for g in str(inst.get("SecurityGroups") or "").replace(";", ",").split(","):
-            open_ports |= world.get(g.strip(), set())
+            open_ports |= world.get((key[0], g.strip()), set())
         if open_ports:
             admin = sorted(p for p in open_ports if _covers_admin(p))
             score += POINTS["open_admin"] if admin else POINTS["open_any"]
@@ -184,7 +201,7 @@ def _patch_rows(res: ScanResult) -> list[dict]:
             "Rank": 0, "Score": score, "InstanceId": iid, "ResourceType": "EC2 Instance", "Name": st.get("Name", ""),
             "Account": st.get("Account", ""), "Region": st.get("Region", ""), "OS": st.get("OS", ""),
             "PatchStatus": st["PatchStatus"], "KnownExploitedCVEs": ", ".join(kev),
-            "CriticalSecurityMissing": crit or "", "OldestMissingDays": oldest or "",
+            "CriticalSecurityMissing": (crit if absent else "") or "", "OldestMissingDays": oldest or "",
             "Exposure": "; ".join(exposure) or "none found",
             "Why": "; ".join(why + exposure),
         })

@@ -71,7 +71,7 @@ def run_more(res, check, add, R, instances) -> None:
     acct_of = lambda r: r.get("Account") or res.account  # noqa: E731
 
     # ---- Lifecycle: the End of Support register ----------------------------------------------------
-    from .lifecycle import DEPRECATED, EXTENDED, PAST, SOON, support_rows
+    from .lifecycle import DEPRECATED, EXTENDED, PAST, SOON, check_tables, support_rows
     sup = support_rows(res, today)
     plans = (
         ("WorkSpace operating system past or near end of support", "WorkSpace", ("workspaces",),
@@ -104,6 +104,10 @@ def run_more(res, check, add, R, instances) -> None:
     )
     for name, prefix, sources, action in plans:
         cr = check(name, "Lifecycle", sources)
+        for table, key in (("lambda_runtimes", "lambda_functions"), ("engine_support", "elasticache_clusters"),
+                           ("engine_support", "opensearch_domains")):
+            if key in sources and table in check_tables(res):
+                cr.not_checked = cr.not_checked or f"{table}.csv unreadable"
         for r in sup:
             if not r["ResourceType"].startswith(prefix):
                 continue
@@ -196,7 +200,7 @@ def run_more(res, check, add, R, instances) -> None:
                 acct=acct_of(e))
 
     # ---- Patching: Amazon Inspector ------------------------------------------------------------------
-    from .kev import known_exploited, ransomware
+    from .kev import KevUnavailable, catalog, known_exploited, ransomware
     from .patching import status_rows
     pstatus = {(r.get("Account") or res.account, r["InstanceId"]): r for r in status_rows(res)} \
         if "patch_compliance" in R else {}
@@ -219,7 +223,11 @@ def run_more(res, check, add, R, instances) -> None:
                 "filters, or packages outside the OS repositories). Widen the baseline or patch the application "
                 "packages; see the Inspector Findings sheet.", acct=acct_of(r))
     cr = check("Inspector: known-exploited CVE (CISA KEV) present", "Patching", ("inspector",))
-    for r in insp:
+    try:
+        catalog()
+    except KevUnavailable as exc:
+        cr.not_checked = cr.not_checked or "CISA KEV catalog unreadable - " + str(exc)[:120]
+    for r in [] if cr.not_checked.startswith("CISA KEV") else insp:
         cr.checked += 1
         kev = known_exploited(" ".join(r.get("_cve_list") or []) or r.get("CriticalHighCVEs", ""))
         if kev:
@@ -400,7 +408,7 @@ def run_more(res, check, add, R, instances) -> None:
     cr3 = check("GuardDuty off or holding high-severity findings", "Monitoring", ("account_monitoring",))
     for m in R.get("account_monitoring", []):
         reg = m.get("Region")
-        cr.checked += 1
+        cr.checked += m.get("CloudTrailLogging") is not None
         if m.get("CloudTrailLogging") is False:
             add(cr, "High", "Region", reg, "", reg, "No CloudTrail trail is logging this region",
                 "Create (or restart) a multi-region trail - organization trail where possible.", acct=acct_of(m))

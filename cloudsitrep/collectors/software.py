@@ -11,11 +11,11 @@ from ..util import name_tag, paginate
 
 
 def _instance_names(ctx) -> dict:
-    names = {}
-    for res in paginate(ctx.client("ec2"), "describe_instances", "Reservations"):
-        for i in res["Instances"]:
-            names[i["InstanceId"]] = name_tag(i.get("Tags"))
-    return names
+    """Name tags; only a label, so a failure here keeps the SSM rows (noted)."""
+    return ctx.try_call("ec2:DescribeInstances (instance names)", lambda: {
+        i["InstanceId"]: name_tag(i.get("Tags"))
+        for res in paginate(ctx.client("ec2"), "describe_instances", "Reservations") for i in res["Instances"]},
+        default={})
 
 
 @collector("software_inventory", "Software Inventory", "core", "ssm",
@@ -75,10 +75,15 @@ def patch_compliance(ctx):
         return []
     names = _instance_names(ctx)
     managed = list(info)
-    states = {}
+    states, unread = {}, set()
     for n in range(0, len(managed), 50):
-        for s in paginate(ssm, "describe_instance_patch_states", "InstancePatchStates",
-                          InstanceIds=managed[n:n + 50]):
+        batch = managed[n:n + 50]
+        got = ctx.try_call(f"ssm:DescribeInstancePatchStates (instances {n + 1}-{n + len(batch)})", lambda: list(
+            paginate(ssm, "describe_instance_patch_states", "InstancePatchStates", InstanceIds=batch)), default=None)
+        if got is None:
+            unread.update(batch)
+            continue
+        for s in got:
             states[s["InstanceId"]] = s
     rows = []
     for iid in managed:
@@ -93,7 +98,7 @@ def patch_compliance(ctx):
             "LastPing": i.get("LastPingDateTime", ""),
         }
         if not s:
-            row["PatchStatus"] = "Never scanned"
+            row["PatchStatus"] = "Unknown (patch data unreadable)" if iid in unread else "Never scanned"
             rows.append(row)
             continue
         missing = s.get("MissingCount", 0) or 0
@@ -175,12 +180,45 @@ def patch_baselines(ctx):
     return rows
 
 
-_PATCH_DOCS = ("AWS-RunPatchBaseline", "AWS-RunPatchBaselineAssociation", "AWS-RunPatchBaselineWithHooks",
-               "AWS-InstallWindowsUpdates", "AWS-ApplyPatchBaseline", "AWS-PatchInstanceWithRollback")
+# AWS-owned patch documents (Systems Manager User Guide, "SSM Command documents for patching managed nodes",
+# plus the AWS-PatchInstanceWithRollback runbook); only these and Quick Setup patch policies are patch jobs.
+_PATCH_DOCS = {"AWS-RunPatchBaseline", "AWS-RunPatchBaselineAssociation", "AWS-RunPatchBaselineWithHooks",
+               "AWS-InstallWindowsUpdates", "AWS-ConfigureWindowsUpdate", "AWS-ApplyPatchBaseline",
+               "AWS-FindWindowsUpdates", "AWS-InstallMissingWindowsUpdates", "AWS-InstallSpecificWindowsUpdates",
+               "AWS-PatchInstanceWithRollback"}
+# documents whose operation isn't the Operation parameter
+_FIXED_OPERATION = {"AWS-FindWindowsUpdates": "Scan", "AWS-InstallMissingWindowsUpdates": "Install",
+                    "AWS-InstallSpecificWindowsUpdates": "Install", "AWS-ConfigureWindowsUpdate": "Other"}
+
+
+def _doc_name(name: str) -> str:
+    return str(name).split("/")[-1]
 
 
 def _is_patch_doc(name: str) -> bool:
-    return any(name.split("/")[-1].startswith(d) for d in _PATCH_DOCS) or "PatchPolicy" in name
+    return _doc_name(name) in _PATCH_DOCS or _doc_name(name).startswith("AWSQuickSetup-PatchPolicy")
+
+
+def _allowed(values, known: tuple, default: str) -> str:
+    """A document parameter's value if it is one of the documented ones; free text is never kept."""
+    if not values:
+        return default
+    return values[0] if values[0] in known else "Other"
+
+
+def _operation(doc: str, params: dict, default: str = "Scan") -> str:
+    doc = _doc_name(doc)
+    if doc in _FIXED_OPERATION:
+        return _FIXED_OPERATION[doc]
+    key = "Action" if doc == "AWS-InstallWindowsUpdates" else "Operation"
+    return _allowed(params.get(key), ("Scan", "Install"), default)
+
+
+def _reboot(doc: str, params: dict, default: str = "RebootIfNeeded") -> str:
+    if _doc_name(doc) == "AWS-InstallWindowsUpdates":       # AllowReboot True/False instead of RebootOption
+        value = _allowed(params.get("AllowReboot"), ("True", "False"), "")
+        return {"True": "RebootIfNeeded", "False": "NoReboot"}.get(value, value)
+    return _allowed(params.get("RebootOption"), ("RebootIfNeeded", "NoReboot"), default)
 
 
 # Quick Setup's placeholder target: an association aimed only at it runs an Automation runbook (for example
@@ -215,9 +253,14 @@ def patch_schedules(ctx):
         """Instance IDs in a resource group (None when it can't be read)."""
         if name not in groups:
             rg = ctx.client("resource-groups")
-            got = ctx.try_call(f"resource-groups:ListGroupResources {name}", lambda: [
-                r.get("Identifier", {}).get("ResourceArn", "") for r in
-                paginate(rg, "list_group_resources", "Resources", Group=name)], default=None)
+            pages = ctx.try_call(f"resource-groups:ListGroupResources {name}", lambda: list(
+                rg.get_paginator("list_group_resources").paginate(Group=name)), default=None)
+            errors = [e for p in pages or [] for e in p.get("QueryErrors") or []]
+            if errors:
+                ctx.note(errors[0].get("ErrorCode") or "QueryError",
+                         f"resource-groups:ListGroupResources {name}: {errors[0].get('Message', '')}")
+            got = None if pages is None or errors else [
+                r.get("Identifier", {}).get("ResourceArn", "") for p in pages for r in p.get("Resources", [])]
             groups[name] = None if got is None else [a.split("/")[-1] for a in got if ":instance/" in a]
         return groups[name]
 
@@ -245,7 +288,10 @@ def patch_schedules(ctx):
                                 WindowId=wid, WindowTaskId=t["WindowTaskId"], default={})
             params = (((full.get("TaskInvocationParameters") or {}).get("RunCommand") or {}).get("Parameters")
                       or {})
-            ops += params.get("Operation", [])
+            doc = str(t.get("TaskArn", ""))
+            operation = _operation(doc, params, "Scan" if full else "Unknown")
+            if full and (params.get("Operation") or params.get("Action") or _doc_name(doc) in _FIXED_OPERATION):
+                ops.append(operation)
             # a task targets window-target IDs (each its own OR'd target set) or instances directly
             sets = []
             for tt in t.get("Targets") or []:
@@ -257,8 +303,8 @@ def patch_schedules(ctx):
                                                          if targets is not None else [None])
             runs.append({"targets": sets,
                          # task parameters unreadable -> the operation is unknown, not the Scan default
-                         "operation": (params.get("Operation") or ["Scan" if full else "Unknown"])[0],
-                         "reboot": (params.get("RebootOption") or ["RebootIfNeeded" if full else ""])[0],
+                         "operation": operation,
+                         "reboot": _reboot(doc, params, "RebootIfNeeded" if full else ""),
                          "readable": bool(full) and targets is not None})
         rows.append({
             "Type": "Maintenance window",
@@ -291,8 +337,8 @@ def patch_schedules(ctx):
         params = detail.get("Parameters") or {}
         noop = _noop_only(a.get("Targets"))
         runs = [{"targets": [[] if noop else machine(a.get("Targets"))],
-                 "operation": (params.get("Operation") or ["Scan"])[0],
-                 "reboot": (params.get("RebootOption") or ["RebootIfNeeded"])[0],
+                 "operation": _operation(doc, params),
+                 "reboot": _reboot(doc, params),
                  "readable": bool(detail), "last": a.get("LastExecutionDate")}]
         rows.append({
             "Type": "State Manager association",
@@ -304,7 +350,7 @@ def patch_schedules(ctx):
             "NextRun": "",
             "Patching": True,
             "Operation": ("Automation (targets no instances)" if noop
-                          else ", ".join((detail.get("Parameters") or {}).get("Operation", []))),
+                          else _operation(doc, params, "")),
             "Document": doc,
             "Targets": _targets(a.get("Targets")),
             "LastStatus": f"{overview.get('Status', '')} {a.get('LastExecutionDate', '')}".strip(),

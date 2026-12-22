@@ -81,6 +81,17 @@ def _age(v) -> int | None:
     return days_since(str(v)) if v else None
 
 
+def _admin_open(proto: str, ports: str) -> bool:
+    """SSH or RDP open: "all", the single port, or (TCP or all protocols) a range that includes it."""
+    if proto.startswith("icmp"):
+        return False
+    if ports in ("22", "3389", "all"):
+        return True
+    lo, _, hi = ports.partition("-")
+    return proto in ("tcp", "6", "all") and lo.isdigit() and hi.isdigit() and any(
+        int(lo) <= p <= int(hi) for p in (22, 3389))
+
+
 def run_ops_checks(res: ScanResult) -> tuple[list[OpsFinding], list[CheckResult]]:
     R = res.rows
     findings: list[OpsFinding] = []
@@ -104,8 +115,13 @@ def run_ops_checks(res: ScanResult) -> tuple[list[OpsFinding], list[CheckResult]
     instances = R.get("ec2_instances", [])
     running = [i for i in instances if i.get("State") == "running"]
 
+    from .lifecycle import check_tables
+    broken = check_tables(res)
+
     # ---- Lifecycle & patching ------------------------------------------------------------------
     cr = check("Operating system past or near end of support", "Lifecycle", ("ec2_instances",))
+    if "os_support" in broken:
+        cr.not_checked = cr.not_checked or "OS support table unreadable"
     for i in instances:
         cr.checked += 1
         sup = str(i.get("OSSupport") or "")
@@ -117,9 +133,10 @@ def run_ops_checks(res: ScanResult) -> tuple[list[OpsFinding], list[CheckResult]
                 "Upgrade or replace; buy extended support only as a stopgap.", acct=i.get("Account"))
 
     # ---- Patching (Patch Manager) ---------------------------------------------------------------
-    from .patching import SCAN_STALE_DAYS, enrich, status_rows
+    from .patching import SCAN_STALE_DAYS, enrich, gone_instances, instance_key, status_rows, urgent
     enrich(res)
-    pstat = [r for r in status_rows(res) if r["State"] in ("running", "managed (non-EC2)")] \
+    gone = gone_instances(res)
+    pstat = [r for r in status_rows(res) if r["State"] in ("running", "managed (non-EC2)", "EC2 state unknown")] \
         if "patch_compliance" in R else []
     src = ("ec2_instances", "patch_compliance")
 
@@ -158,13 +175,16 @@ def run_ops_checks(res: ScanResult) -> tuple[list[OpsFinding], list[CheckResult]
     for r in pstat:
         cr.checked += 1
         crit, sec = r["CriticalMissing"] or 0, r["SecurityMissing"] or 0
-        if isinstance(crit, int) and isinstance(sec, int) and (crit or sec):
+        miss, failed = r["MissingCount"] or 0, r["FailedCount"] or 0
+        # the critical/security counts also cover rejected and reboot-pending patches: "missing" needs one
+        if isinstance(crit, int) and isinstance(sec, int) and (crit or sec) and (miss or failed):
             add(cr, "High", "EC2 Instance", r["InstanceId"], r["Name"], r["Region"],
-                f"{crit} critical, {sec} security missing ({r['MissingCount']} missing in total)",
+                f"{crit} critical, {sec} security non-compliant ({miss} missing, {failed} failed)",
                 "Install now (Patch Manager Install, or Patch now in the console); see Patch Details.", acct=r.get("Account"))
 
     from .patching import PATCH_SLA_DAYS
-    details = [d for d in R.get("patch_details", []) if d.get("State") in ("Missing", "Failed")]
+    details = [d for d in R.get("patch_details", []) if d.get("State") in ("Missing", "Failed")
+               and instance_key(res, d) not in gone]
     by_inst: dict = {}
     for d in details:
         by_inst.setdefault((d.get("Account") or res.account, d["InstanceId"]), []).append(d)
@@ -190,9 +210,8 @@ def run_ops_checks(res: ScanResult) -> tuple[list[OpsFinding], list[CheckResult]
     cr = check(f"Critical or security patch missing over {PATCH_SLA_DAYS} days", "Patching", ("patch_details",))
     for (acct, iid), items in sorted(by_inst.items(), key=str):
         cr.checked += 1
-        late = [d for d in items if isinstance(d.get("DaysMissing"), int) and d["DaysMissing"] > PATCH_SLA_DAYS
-                and (d.get("KnownExploited") or str(d.get("Severity", "")).lower() in ("critical", "important", "high")
-                     or "secur" in str(d.get("Classification", "")).lower())]
+        late = [d for d in items
+                if isinstance(d.get("DaysMissing"), int) and d["DaysMissing"] > PATCH_SLA_DAYS and urgent(d)]
         if late:
             r = names.get((acct, iid), {})
             worst = max(d["DaysMissing"] for d in late)
@@ -237,8 +256,8 @@ def run_ops_checks(res: ScanResult) -> tuple[list[OpsFinding], list[CheckResult]
         cr.checked += 1
         other = sum(r[k] for k in ("SecurityMissing", "CriticalMissing", "OtherNonCompliant")
                     if isinstance(r.get(k), int))
-        if other and not (isinstance(r["MissingCount"], int) and r["MissingCount"]):
-            add(cr, "Medium", "EC2 Instance", r["InstanceId"], r["Name"], r["Region"],
+        if other and not (r["MissingCount"] or r["FailedCount"]) and r["PatchStatus"] != "Reboot pending":
+            add(cr, "High" if r["CriticalMissing"] or r["SecurityMissing"] else "Medium", "EC2 Instance", r["InstanceId"], r["Name"], r["Region"],
                 f"{other} patches reported non-compliant ({r.get('Why') or 'see Patch Compliance'})",
                 "Patch Manager reports these as non-compliant (for example available security updates). "
                 "Run AWS-RunPatchBaseline Install, or adjust the baseline.", acct=r.get("Account"))
@@ -295,16 +314,19 @@ def run_ops_checks(res: ScanResult) -> tuple[list[OpsFinding], list[CheckResult]
 
     cr = check("SSM agent out of date", "Patching", ("patch_compliance",))
     for p in R.get("patch_compliance", []):
+        if instance_key(res, p) in gone:
+            continue
         cr.checked += 1
         if p.get("AgentLatest") is False:
             add(cr, "Low", "EC2 Instance", p.get("InstanceId"), p.get("InstanceName"), p.get("Region"),
                 f"Agent {p.get('AgentVersion')} is not the latest", "Turn on SSM agent auto-update (Quick Setup).", acct=p.get("Account"))
 
     cr = check("Region with managed instances but no patch schedule", "Patching", ("patch_compliance", "patch_schedules"))
+    from .schedule import is_schedule
     sched = {(s.get("Account") or res.account, s.get("Region")) for s in R.get("patch_schedules", [])
-             if s.get("Patching") and s.get("Enabled")}
+             if s.get("Patching") and s.get("Enabled") and is_schedule(s, res.started)}
     bad_sched = _failed(res, "patch_schedules")
-    managed = R.get("patch_compliance", [])
+    managed = [p for p in R.get("patch_compliance", []) if instance_key(res, p) not in gone]
     for acct, region in sorted({(p.get("Account") or res.account, p.get("Region")) for p in managed}, key=str):
         if (acct, region) in bad_sched:
             continue
@@ -578,13 +600,10 @@ def run_ops_checks(res: ScanResult) -> tuple[list[OpsFinding], list[CheckResult]
                 "Images are not scanned when pushed", "Turn on scan on push, or registry-level enhanced scanning.", acct=r.get("Account"))
 
     cr = check("SQS queue without a dead-letter queue", "Housekeeping", ("sqs_queues",))
-    dlq_names = set()
+    # dead-letter queues are the ones some queue's redrive policy points at, whatever they are called
+    targets = {q.get("_redrive_target") for q in R.get("sqs_queues", [])} - {None, ""}
     for q in R.get("sqs_queues", []):
-        n = str(q.get("QueueName", "")).lower()
-        if "dlq" in n or "dead" in n:
-            dlq_names.add(q.get("QueueName"))
-    for q in R.get("sqs_queues", []):
-        if q.get("QueueName") in dlq_names:
+        if q.get("DeadLetterQueue") is None or q.get("_arn") in targets:     # None: policy not read
             continue
         cr.checked += 1
         if q.get("DeadLetterQueue") is False:
@@ -598,7 +617,7 @@ def run_ops_checks(res: ScanResult) -> tuple[list[OpsFinding], list[CheckResult]
         cr.checked += 1
         ports = str(r.get("Ports"))
         if r.get("OpenToWorld") in (True, "True", "true") and ports not in ("80", "443"):
-            add(cr, "High" if ports in ("22", "3389", "all") else "Medium", "Security Group", r.get("GroupId"),
+            add(cr, "High" if _admin_open(str(r.get("Protocol")).lower(), ports) else "Medium", "Security Group", r.get("GroupId"),
                 r.get("GroupName"), r.get("Region"), f"Inbound {r.get('Protocol')}/{ports} from {r.get('Source')}",
                 "Limit the source to known ranges; use Session Manager instead of open SSH/RDP.", acct=r.get("Account"))
 
@@ -644,7 +663,9 @@ def run_ops_checks(res: ScanResult) -> tuple[list[OpsFinding], list[CheckResult]
                 "IMDSv2 not required", "Set HttpTokens=required (check the app supports IMDSv2 first).", acct=i.get("Account"))
 
     cr = check("IAM user with console access and no MFA", "Security", ("iam_users",))
-    for u in R.get("iam_users", []):
+    # "<...>": the user's credential data wasn't read (see Scan Errors), so it isn't counted as checked
+    read_users = [u for u in R.get("iam_users", []) if not str(u.get("ConsoleAccess", "")).startswith("<")]
+    for u in read_users:
         cr.checked += 1
         if u.get("ConsoleAccess") in (True, "true") and u.get("MFAEnabled") is False:
             priv = u.get("Privileged") is True
@@ -652,7 +673,7 @@ def run_ops_checks(res: ScanResult) -> tuple[list[OpsFinding], list[CheckResult]
                 "Administrator without MFA" if priv else "Console password without MFA", "Require MFA.", acct=u.get("Account"))
 
     cr = check("Old or unused IAM credentials", "Security", ("iam_users",))
-    for u in R.get("iam_users", []):
+    for u in read_users:
         cr.checked += 1
         age = u.get("OldestActiveKeyAgeDays")
         if isinstance(age, int) and age > KEY_AGE_DAYS:
