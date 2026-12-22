@@ -325,6 +325,35 @@ def test_run_cmd_probes_are_isolated_and_crlf():
     assert len(probes) == 3 and all(b" -I -c " in p for p in probes)
 
 
+@pytest.mark.skipif(os.name != "nt", reason="cmd.exe")
+@pytest.mark.parametrize("running", ["this", "0.36.0"])
+def test_run_cmd_survives_being_replaced_by_an_update(tmp_path, running):
+    """cmd.exe reads a script by byte position, so a run.cmd swapped by `update` must not run on into the new one."""
+    data = (ROOT / "run.cmd").read_bytes()
+    launch = b'launch.py" %*'
+    leave = b" & call exit /b %%ERRORLEVEL%%"
+    assert data.count(launch + leave + b"\r\n") == data.count(launch) == 4
+    if running == "this":                                    # whatever a later version looks like
+        first, second = data, b"not-a-command\r\n" * 400
+    else:                                                    # 0.36.0: no exit on the launch line, no run of spaces
+        first = re.sub(rb" {100,}exit /b %ERRORLEVEL%\r\n\r\n", b"", data.replace(leave, b""))
+        second = data
+        spaces = re.search(rb" {100,}", data)
+        lands = [m.end() + 2 for m in re.finditer(re.escape(launch), first)]
+        assert all(spaces.start() <= n < spaces.end() for n in lands)
+    (tmp_path / "run.cmd").write_bytes(first)
+    (tmp_path / "next.cmd").write_bytes(second)
+    (tmp_path / "launch.py").write_text(
+        "import pathlib, sys\nd = pathlib.Path(__file__).parent\n"
+        "(d / 'run.cmd').write_bytes((d / 'next.cmd').read_bytes())\nprint(sys.argv[1:])\nsys.exit(7)\n")
+    env = {k: v for k, v in os.environ.items() if k != "PYTHON"}
+    for extra in ({}, {"PYTHON": sys.executable}):
+        (tmp_path / "run.cmd").write_bytes(first)
+        r = subprocess.run(["cmd", "/c", str(tmp_path / "run.cmd"), "update", "a b"], capture_output=True, text=True,
+                           cwd=tmp_path, env={**env, **extra}, timeout=60)
+        assert (r.returncode, r.stdout.strip(), r.stderr) == (7, "['update', 'a b']", "")
+
+
 # ---- F-66: junctions ---------------------------------------------------------------------------------
 
 def test_verify_fails_on_a_junction_without_isjunction(tmp_path):

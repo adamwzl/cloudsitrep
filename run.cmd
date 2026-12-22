@@ -32,15 +32,21 @@ echo CloudSitrep needs Python 3.10 or newer. Install it from python.org or your 
 echo software center, or set PYTHON to the full path of python.exe. 1>&2
 exit /b 1
 
+                                                                                                                                                                                                                                                                                                                                                            exit /b %ERRORLEVEL%
+
 :use_env
-"%PYTHON%" -I -B -X utf8 "%HERE%launch.py" %*
+"%PYTHON%" -I -B -X utf8 "%HERE%launch.py" %* & call exit /b %%ERRORLEVEL%%
 exit /b %ERRORLEVEL%
 :use_py
-py -3 -I -B -X utf8 "%HERE%launch.py" %*
+py -3 -I -B -X utf8 "%HERE%launch.py" %* & call exit /b %%ERRORLEVEL%%
 exit /b %ERRORLEVEL%
 :use_python
-python -I -B -X utf8 "%HERE%launch.py" %*
+python -I -B -X utf8 "%HERE%launch.py" %* & call exit /b %%ERRORLEVEL%%
 exit /b %ERRORLEVEL%
 :use_python3
-python3 -I -B -X utf8 "%HERE%launch.py" %*
+python3 -I -B -X utf8 "%HERE%launch.py" %* & call exit /b %%ERRORLEVEL%%
 exit /b %ERRORLEVEL%
+rem An update replaces this file while cmd.exe is running it, and cmd.exe then reads on at the same byte
+rem position in the new one. So each launch line above also exits, with launch.py's exit code (a plain
+rem "exit /b" there loses it when another program starts run.cmd). 0.36.0 still reads on: the long run of
+rem spaces covers every position it can land on, so that it finds an exit. Keep those spaces.

@@ -282,6 +282,32 @@ def test_release_update_declined_changes_nothing(tmp_path, monkeypatch, home):
     assert (root / "keep.txt").exists()
 
 
+def test_windows_update_from_inside_the_folder_stops_before_downloading(tmp_path, monkeypatch, home):
+    root, _ = home
+    rel = Release(tmp_path, monkeypatch)
+    (root / "docs").mkdir(exist_ok=True)
+    for cwd in (root, root / "docs"):
+        monkeypatch.setattr(up, "_started_inside", lambda r, c=cwd: _inside_as_windows(monkeypatch, c, r))
+        lines = []
+        out, asked = _run(root, lines.append)
+        assert out.code == 4 and not out.stop and not asked and rel.urls == [] and not _staged(root)
+        assert f'    cd "{root.parent}"' in lines and "    .\\cloudsitrep\\run.cmd update" in lines
+    assert not _inside_as_windows(monkeypatch, root.parent, root)
+    (root.parent / "cloudsitrep2").mkdir()
+    assert not _inside_as_windows(monkeypatch, root.parent / "cloudsitrep2", root)      # a name that only starts the same
+
+
+_REAL_INSIDE = up._started_inside
+
+
+def _inside_as_windows(monkeypatch, cwd, root):
+    """The real check with Windows' name and this current directory, on any platform."""
+    with monkeypatch.context() as m:
+        m.chdir(cwd)
+        m.setattr(up, "os", type("os", (), {"name": "nt", "path": up.os.path, "getcwd": staticmethod(up.os.getcwd)}))
+        return _REAL_INSIDE(root)
+
+
 def test_check_only_never_downloads(tmp_path, monkeypatch, home):
     root, _ = home
     rel = Release(tmp_path, monkeypatch)

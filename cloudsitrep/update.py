@@ -450,8 +450,30 @@ def _verify_bundle(folder: Path) -> tuple:
 # ---- flows -------------------------------------------------------------------------------------
 
 def _start_hint(root: Path) -> str:
-    launcher = "run.cmd" if os.name == "nt" else "./run.sh"
-    return f"cd {root} && {launcher} menu"
+    if os.name == "nt":                          # PowerShell 5.1 has no &&, and needs the .\\
+        return f'cd "{root}" and then .\\run.cmd menu'
+    return f"cd {root} && ./run.sh menu"
+
+
+def _started_inside(root: Path) -> bool:
+    """Windows can't rename a folder that is a console's current directory. We inherit the console's, so
+    this finds it before anything is downloaded (another window in the folder still fails at the swap)."""
+    if os.name != "nt":
+        return False
+    try:
+        here, top = (os.path.normcase(os.path.realpath(p)) for p in (os.getcwd(), root))
+        return os.path.commonpath([here, top]) == top
+    except (OSError, ValueError):                # ValueError: another drive
+        return False
+
+
+def _outside_steps(root: Path, say: Say) -> None:
+    say(f"Nothing was downloaded or changed. Windows can't replace a folder that is open, and this window is "
+        f"inside {root.name}. Quit CloudSitrep if the menu is open, then update from the folder above it "
+        "(PowerShell or cmd):")
+    say(f'    cd "{root.parent}"')
+    say(f"    .\\{root.name}\\run.cmd update")
+    say("Close other windows that are open in that folder first.")
 
 
 def _manual_steps(say: Say, reason: str) -> None:
@@ -781,6 +803,10 @@ def run_update(check_only: bool = False, confirm: Optional[Confirm] = None, say:
         require_immutable(latest)
     except UpdateError as e:
         say(f"Update stopped: {e}")
+        return Outcome(EXIT_FAILED)
+    if _started_inside(inst.root):
+        say(f"An update is available: {__version__} -> {latest.version}.")
+        _outside_steps(inst.root, say)
         return Outcome(EXIT_FAILED)
     say(f"Update available: {__version__} -> {latest.version}. It is downloaded from github.com/{REPO}, "
         "checked against the published SHA-256 and the bundle's SHA256SUMS, then swapped in. The old copy is kept "

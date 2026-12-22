@@ -4,6 +4,13 @@ All notable changes to CloudSitrep (named CloudCensus before 0.6.0). Dates are U
 
 Builds delivered between 0.1.0 and 0.2.0 still reported version 0.1.0; they are grouped here as 0.1.1.
 
+## [Unreleased]
+
+### Fixed
+
+- **Updating on Windows from inside the CloudSitrep folder** now stops before downloading and prints the commands to run from the folder above. Windows can't replace a folder that is open, so it used to download everything and then fail at the last step. The "Start again" line now works in PowerShell too.
+- **`run.cmd update`** no longer ends with a stray "is not recognized" line and a wrong exit code after a successful update. This takes effect when updating from 0.36.0 or later.
+
 ## [0.36.0] - 2026-12-22
 
 ### Added
