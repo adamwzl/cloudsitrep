@@ -51,6 +51,13 @@ def test_sheets_and_marking(sample):
     assert {"Critical", "Warning", "OK", "No agent data"} <= status
 
 
+def test_the_forecast_covers_next_month(sample):
+    """One forecast entry per month, like AWS: a single entry left "next month" as n/a in the published sample."""
+    ws = load_workbook(sample / "sample-report.xlsx")["Cost Forecast"]
+    rows = {row[2]: row[5] for row in ws.iter_rows(min_row=3, values_only=True)}
+    assert rows["Next month"] > 0
+
+
 def test_nothing_branded_and_only_documentation_addresses(sample):
     wb = load_workbook(sample / "sample-report.xlsx")
     props = wb.properties

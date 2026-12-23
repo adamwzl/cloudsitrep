@@ -51,7 +51,7 @@ pip install .            # or: pip install -e ".[dev]" for tests
 cloudsitrep              # menu
 ```
 
-**Note:** This path installs the current `main` branch and takes boto3, openpyxl and urllib3 from PyPI unpinned, so it has none of the release zip's checks (immutable signed release, SHA-256 manifest, pinned and hashed packages, launcher isolation). Fine for trying it out or a lab; use the [release zip](#2-portable-release-zip-no-install-signed) in production. To pin to a release, clone it with `git clone --branch v0.36.0 https://github.com/adamwzl/cloudsitrep.git`.
+**Note:** This path installs the current `main` branch and takes boto3, openpyxl and urllib3 from PyPI unpinned, so it has none of the release zip's checks (immutable signed release, SHA-256 manifest, pinned and hashed packages, launcher isolation). Fine for trying it out or a lab; use the [release zip](#2-portable-release-zip-no-install-signed) in production. To pin to a release, clone it with `git clone --branch v0.36.1 https://github.com/adamwzl/cloudsitrep.git`.
 
 Next time: `cd cloudsitrep && git pull && pip install .` (menu **7** does the pull and then reminds you to reinstall). If `cloudsitrep` isn't found, use `python3 -m cloudsitrep` instead. If `pip` isn't found or refuses, use `python3 -m pip install --user .`. The report zip lands in `~/cloudsitrep-output`; download it with **Actions > Download file**.
 

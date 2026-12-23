@@ -342,13 +342,19 @@ def _cost_and_usage(world, params):
 
 
 def _cost_forecast(world, params):
+    """One entry per calendar month of the period, like Cost Explorer's MONTHLY forecast."""
     start = datetime.fromisoformat(params["TimePeriod"]["Start"])
     end = datetime.fromisoformat(params["TimePeriod"]["End"])
-    total = sum(a for _s, a in COSTS) * max((end - start).days, 1) / 30.0
-    return {"Total": {"Amount": f"{total:.2f}", "Unit": "USD"},
-            "ForecastResultsByTime": [{"TimePeriod": params["TimePeriod"], "MeanValue": f"{total:.2f}",
-                                       "PredictionIntervalLowerBound": f"{total * 0.93:.2f}",
-                                       "PredictionIntervalUpperBound": f"{total * 1.08:.2f}"}]}
+    months, total = [], 0.0
+    while start < end:
+        stop = min((start.replace(day=1) + timedelta(days=32)).replace(day=1), end)
+        mean = sum(a for _s, a in COSTS) * (stop - start).days / 30.0
+        months.append({"TimePeriod": {"Start": start.date().isoformat(), "End": stop.date().isoformat()},
+                       "MeanValue": f"{mean:.2f}", "PredictionIntervalLowerBound": f"{mean * 0.93:.2f}",
+                       "PredictionIntervalUpperBound": f"{mean * 1.08:.2f}"})
+        total += mean
+        start = stop
+    return {"Total": {"Amount": f"{total:.2f}", "Unit": "USD"}, "ForecastResultsByTime": months}
 
 
 def _compute_optimizer(world, region, params):
