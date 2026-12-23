@@ -138,7 +138,7 @@ CloudSitrep uses whatever credentials the AWS SDK finds: CloudShell, `aws config
 The identity that runs the scan needs read access. There are two ways to give it:
 
 - AWS's managed `ReadOnlyAccess` policy, or
-- the least-privilege policy in `policies/` (188 actions, all reads apart from `iam:GenerateCredentialReport`). It never grants secret values: no `GetSecretValue`, `GetParameter` or `Decrypt`.
+- the least-privilege policy in `policies/` (189 actions, all reads apart from `iam:GenerateCredentialReport`). It never grants secret values: no `GetSecretValue`, `GetParameter` or `Decrypt`.
 
 You can regenerate the policy from the installed version at any time:
 

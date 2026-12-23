@@ -268,6 +268,7 @@ def changes(res: ScanResult, findings, status_rows: list[dict], summary: dict, c
 
     A previous finding that is gone is "resolved" only when its check's source data was read this
     run for that account and region; otherwise it is "not re-checked" and carried forward."""
+    from .opschecks import PUBLIC_CHECK, PUBLIC_SOURCES
     h = res.extras.get("history")
     if not h:
         return None
@@ -291,6 +292,8 @@ def changes(res: ScanResult, findings, status_rows: list[dict], summary: dict, c
             continue
         src = sources.get(f.get("check"))
         own = f.get("inputs")               # what this finding in particular was built from
+        if f.get("check") == PUBLIC_CHECK and t in PUBLIC_SOURCES:
+            own = [PUBLIC_SOURCES[t]]       # up to 0.36.0 the saved inputs left out three of the collectors
         if src is not None and isinstance(own, list) and own and all(isinstance(s, str) for s in own):
             src = own
         if src is None or unread(res, src, f.get("account", ""), f.get("region", "")):

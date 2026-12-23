@@ -53,5 +53,6 @@ def rds_clusters(ctx):
             "Endpoint": c.get("Endpoint"),
             "ReaderEndpoint": c.get("ReaderEndpoint"),
             "Tags": tags_str(c.get("TagList")),
+            "_arn": c.get("DBClusterArn", ""),
         })
     return rows

@@ -94,7 +94,7 @@ def run_more(res, check, add, R, instances, readable) -> None:
     acct_of = lambda r: r.get("Account") or res.account  # noqa: E731
 
     # ---- Lifecycle: the End of Support register ----------------------------------------------------
-    from .lifecycle import DEPRECATED, EXTENDED, PAST, SOON, check_tables, support_rows
+    from .lifecycle import DEPRECATED, EXTENDED, PAST, SOON, UNKNOWN, check_tables, support_rows
     sup = support_rows(res, today)
     plans = (
         ("WorkSpace operating system past or near end of support", "WorkSpace", ("workspaces",),
@@ -133,6 +133,9 @@ def run_more(res, check, add, R, instances, readable) -> None:
                 cr.not_checked = f"{table}.csv unreadable"
         for r in sup:
             if not r["ResourceType"].startswith(prefix):
+                continue
+            if r["Status"] == UNKNOWN and "eks_versions" in sources:     # no dates to judge it by
+                cr.not_checked = cr.not_checked or "EKS returned no version support dates"
                 continue
             cr.checked += 1
             if r["Status"] in (PAST, EXTENDED, SOON, DEPRECATED):

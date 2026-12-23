@@ -167,7 +167,7 @@ def write_errors_xlsx(res: ScanResult, path: Path, account_name: str = "") -> Pa
         ws.cell(row=ws.max_row, column=1).font = font(bold=True)
         ws.cell(row=ws.max_row, column=2).alignment = Alignment(horizontal="left")
     ws.append(())
-    cols = ["Resource type", "Region", "Severity", "Code", "Message"]
+    cols = ["Resource type", "Account", "Region", "Severity", "Code", "Message"]
     ws.append(cols)
     hdr = ws.max_row
     for c in range(1, len(cols) + 1):
@@ -175,9 +175,9 @@ def write_errors_xlsx(res: ScanResult, path: Path, account_name: str = "") -> Pa
         cell.font, cell.fill = font(bold=True, color="FFFFFF"), PatternFill("solid", fgColor="1F3B57")
     for e in sorted(res.errors, key=lambda e: (e["Severity"] != "error", titles.get(e["Collector"], ""),
                                                 e["Region"])):
-        ws.append((titles.get(e["Collector"], e["Collector"]), e["Region"], e["Severity"], e["Code"],
+        ws.append((titles.get(e["Collector"], e["Collector"]), str(e.get("Account") or ""), e["Region"], e["Severity"], e["Code"],
                    e["Message"]))
-    ws.auto_filter.ref = f"A{hdr}:E{ws.max_row}"
+    ws.auto_filter.ref = f"A{hdr}:F{ws.max_row}"
     ws.freeze_panes = f"A{hdr + 1}"
     from .permissions import missing_permissions, unconfirmed_denials
     miss = missing_permissions(res)
@@ -185,24 +185,24 @@ def write_errors_xlsx(res: ScanResult, path: Path, account_name: str = "") -> Pa
         ws.append(())
         ws.append(("Missing permissions (add these read-only actions to the scan role)",))
         ws.cell(row=ws.max_row, column=1).font = font(bold=True)
-        ws.append(("Action", "", "", "Accounts", "Sheets"))      # long lists go in the wide columns
-        for c in (1, 4, 5):
+        ws.append(("Action", "", "", "", "Accounts", "Sheets"))      # long lists go in the wide columns
+        for c in (1, 5, 6):
             cell = ws.cell(row=ws.max_row, column=c)
             cell.font, cell.fill = font(bold=True, color="FFFFFF"), PatternFill("solid", fgColor="1F3B57")
         for m in miss:
-            ws.append((m["Action"], "", "", ", ".join(m["Accounts"]), ", ".join(m["Sheets"])))
+            ws.append((m["Action"], "", "", "", ", ".join(m["Accounts"]), ", ".join(m["Sheets"])))
     unsure = unconfirmed_denials(res)
     if unsure:
         ws.append(())
         ws.append(("Access denied, action not named (one of these, or another policy)",))
         ws.cell(row=ws.max_row, column=1).font = font(bold=True)
-        ws.append(("Sheet", "", "", "Accounts", "Actions the sheet uses"))
-        for c in (1, 4, 5):
+        ws.append(("Sheet", "", "", "", "Accounts", "Actions the sheet uses"))
+        for c in (1, 5, 6):
             cell = ws.cell(row=ws.max_row, column=c)
             cell.font, cell.fill = font(bold=True, color="FFFFFF"), PatternFill("solid", fgColor="1F3B57")
         for u in unsure:
-            ws.append((u["Sheet"], "", "", ", ".join(u["Accounts"]), ", ".join(u["Candidates"])))
-    for i, w in enumerate((32, 16, 10, 28, 100), 1):
+            ws.append((u["Sheet"], "", "", "", ", ".join(u["Accounts"]), ", ".join(u["Candidates"])))
+    for i, w in enumerate((32, 16, 16, 10, 28, 100), 1):
         ws.column_dimensions[get_column_letter(i)].width = w
     ws.sheet_view.showGridLines = False
     return _save_workbook(wb, res, path, errors_title(res, account_name))

@@ -144,6 +144,7 @@
         "route53resolver:ListResolverEndpoints",
         "route53resolver:ListResolverRuleAssociations",
         "route53resolver:ListResolverRules",
+        "s3:GetAccountPublicAccessBlock",
         "s3:GetBucketAcl",
         "s3:GetBucketLocation",
         "s3:GetBucketLogging",

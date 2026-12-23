@@ -264,7 +264,9 @@ def account_monitoring(ctx):
         status = info.get("Status", "")
         stats = ctx.try_call("guardduty:GetFindingsStatistics", lambda: gd.get_findings_statistics(
             DetectorId=d, FindingStatisticTypes=["COUNT_BY_SEVERITY"],
-            FindingCriteria={"Criterion": {"service.archived": {"Eq": ["false"]}}}), default=None)
+            # an administrator account also sees its members' findings: count this account's only
+            FindingCriteria={"Criterion": {"service.archived": {"Eq": ["false"]},
+                                           "accountId": {"Eq": [ctx.account]}}}), default=None)
         if stats is not None:
             by = (stats.get("FindingStatistics") or {}).get("CountBySeverity") or {}
             high = sum(n for s, n in by.items() if float(s) >= 7)

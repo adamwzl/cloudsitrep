@@ -144,9 +144,12 @@ def test_briefing_line_and_scan_errors_table(tmp_path):
     err = load_workbook(write_errors_xlsx(res, tmp_path / "e.xlsx"))
     rows = [r for r in err["Scan Errors"].iter_rows(values_only=True)]
     i = next(i for i, r in enumerate(rows) if r[0] == "Action")
-    assert rows[i][3:5] == ("Accounts", "Sheets")
-    assert rows[i + 1][0] == "ec2:DescribeSnapshots" and rows[i + 1][4] == "EBS Snapshots (owned)"
-    assert rows[i + 1][3] == f"{ACCT}, 210987654321"
+    assert rows[i][4:6] == ("Accounts", "Sheets")
+    assert rows[i + 1][0] == "ec2:DescribeSnapshots" and rows[i + 1][5] == "EBS Snapshots (owned)"
+    assert rows[i + 1][4] == f"{ACCT}, 210987654321"
+    h = next(i for i, r in enumerate(rows) if r[0] == "Resource type")
+    assert rows[h][:3] == ("Resource type", "Account", "Region")
+    assert {r[1] for r in rows[h + 1:h + 4]} == {ACCT, "210987654321"}      # which account each error belongs to
 
 
 def test_long_list_is_truncated_and_none_means_no_line(tmp_path):

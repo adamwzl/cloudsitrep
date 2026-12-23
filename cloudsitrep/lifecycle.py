@@ -235,7 +235,10 @@ def support_rows(res: ScanResult, today: date | None = None) -> list[dict]:
     for c in R.get("eks_clusters", []):
         v = eks.get(str(c.get("Version")))
         if not eks:
-            break
+            add("EKS Cluster", c.get("ClusterName"), c.get("ClusterName"), c.get("Region"), c.get("Account"),
+                c.get("Version"), UNKNOWN, None, None, "no version support dates were read from EKS",
+                "eks:DescribeClusterVersions")
+            continue
         if not v:
             add("EKS Cluster", c.get("ClusterName"), c.get("ClusterName"), c.get("Region"), c.get("Account"),
                 c.get("Version"), PAST, None, None, "Kubernetes version no longer listed by EKS",

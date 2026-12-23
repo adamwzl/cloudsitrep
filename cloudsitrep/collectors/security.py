@@ -161,7 +161,8 @@ def macie(ctx):
     if s.get("status") != "ENABLED":      # PAUSED: Macie stops all activity, the old findings are not current
         return [row]
     stats = ctx.try_call("macie2:GetFindingStatistics", lambda: mc.get_finding_statistics(
-        groupBy="severity.description", findingCriteria={"criterion": {"archived": {"eq": ["false"]}}}), default=None)
+        groupBy="severity.description", findingCriteria={"criterion": {     # not a member account's findings
+            "archived": {"eq": ["false"]}, "accountId": {"eq": [ctx.account]}}}), default=None)
     if stats is not None:     # not archived (not suppressed) findings, by severity
         by = {g.get("groupKey"): g.get("count", 0) for g in stats.get("countsByGroup", [])}
         row.update({"HighFindings": by.get("High", 0), "MediumFindings": by.get("Medium", 0),

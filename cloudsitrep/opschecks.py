@@ -65,6 +65,13 @@ class CheckResult:
     sources: tuple = ()     # collectors the check reads (history uses them to tell "fixed" from "unread")
 
 
+# "Publicly reachable data or endpoint": resource type -> the collector it comes from
+PUBLIC_CHECK = "Publicly reachable data or endpoint"
+PUBLIC_SOURCES = {"RDS Instance": "rds_instances", "S3 Bucket": "s3_buckets", "Lambda Function": "lambda_functions",
+                  "OpenSearch Domain": "opensearch_domains", "EKS Cluster": "eks_clusters",
+                  "Load Balancer": "load_balancers"}
+
+
 def _failed(res: ScanResult, key: str) -> set[tuple[str, str]]:
     """(account, region) pairs where a collector's data couldn't be fully read."""
     return {(e.get("Account", res.account), e.get("Region", "")) for e in res.errors
@@ -126,13 +133,19 @@ def run_ops_checks(res: ScanResult) -> tuple[list[OpsFinding], list[CheckResult]
     findings: list[OpsFinding] = []
     summary: dict[str, CheckResult] = {}
 
+    def left_out(key: str) -> bool:
+        return any(key in a["read"] for a in of(res).values()) and extent(res, (key,)) == "none"
+
     def check(name: str, category: str, sources: tuple[str, ...]) -> CheckResult:
         cr = summary.setdefault(name, CheckResult(name, category, sources=tuple(sources)))
         missing = sources if not any(_ran(res, s) for s in sources) else ()
         failed = sorted({r for s in sources for r in _failed_regions(res, s)})
         no_cost = cost_mode.not_checked(res, sources)
         # a collector that was left out on purpose has no errors, only no read in the coverage record
-        skipped = [s for s in sources if any(s in a["read"] for a in of(res).values()) and extent(res, (s,)) == "none"]
+        skipped = [s for s in sources if left_out(s)]
+        # read, but cut off at a cap: a note, not an error
+        cut = sorted({r for s in sources for a in of(res).values() for r, how in (a["read"].get(s) or {}).items()
+                      if how == "partial"})
         if no_cost:
             cr.not_checked = no_cost
         elif missing:
@@ -141,6 +154,8 @@ def run_ops_checks(res: ScanResult) -> tuple[list[OpsFinding], list[CheckResult]
             cr.not_checked = f"source data incomplete in {', '.join(failed)}"
         elif skipped:
             cr.not_checked = f"source data incomplete: {', '.join(skipped)} not read"
+        elif cut:
+            cr.not_checked = f"source data incomplete in {', '.join(cut)}: only part of the list was read"
         return cr
 
     gaps: dict[str, tuple[set, set]] = {}       # check -> (collectors, Regions) where it could not be judged
@@ -496,9 +511,13 @@ def run_ops_checks(res: ScanResult) -> tuple[list[OpsFinding], list[CheckResult]
                 "PITR disabled", "Enable point-in-time recovery.", acct=t.get("Account"))
 
     # Not protected by AWS Backup: compared by ARN, only in regions where the Backup list was read.
-    cr = check("Resource not protected by AWS Backup", "Reliability & backup", ("backup_protected_resources",))
-    if (not cr.not_checked or cr.not_checked.startswith("source data incomplete")) \
-            and not cr.not_checked.endswith("not read"):        # left out: an empty list protects nothing
+    backup = "backup_protected_resources"
+    listed = _ran(res, backup) and not left_out(backup) and not cost_mode.not_checked(res, (backup,))
+    own_of = {"EC2 Instance": "ec2_instances", "RDS Instance": "rds_instances", "RDS Cluster": "rds_clusters",
+              "EFS File System": "efs_filesystems", "DynamoDB Table": "dynamodb_tables"}
+    cr = check("Resource not protected by AWS Backup", "Reliability & backup",
+               (backup, *(k for k in own_of.values() if listed and _ran(res, k))))
+    if listed:                                  # left out: an empty list protects nothing
         bad = _failed(res, "backup_protected_resources")
         protected = {r.get("ResourceArn") for r in R.get("backup_protected_resources", [])}
         p = res.partition
@@ -520,9 +539,13 @@ def run_ops_checks(res: ScanResult) -> tuple[list[OpsFinding], list[CheckResult]
             cands.append(("DynamoDB Table", t.get("TableName"), "", t.get("Region"), t.get("Account"), t.get("_arn")))
         for rtype, rid, name, region, acct, arn in cands:
             acct = acct or res.account
-            own = {"EC2 Instance": "ec2_instances", "RDS Instance": "rds_instances", "RDS Cluster": "rds_clusters",
-                   "EFS File System": "efs_filesystems", "DynamoDB Table": "dynamodb_tables"}[rtype]
-            if (acct, region) in bad or not arn:
+            own = own_of[rtype]
+            if (acct, region) in bad:
+                continue
+            if not arn:                         # saved by an older version: can't be compared
+                unread, regions = gaps.setdefault(cr.check, (set(), set()))
+                unread.add(own)
+                regions.add(str(region))
                 continue
             cr.checked += 1
             if arn not in protected:
@@ -676,42 +699,48 @@ def run_ops_checks(res: ScanResult) -> tuple[list[OpsFinding], list[CheckResult]
                 r.get("GroupName"), r.get("Region"), f"Inbound {r.get('Protocol')}/{ports} from {r.get('Source')}",
                 "Limit the source to known ranges; use Session Manager instead of open SSH/RDP.", acct=r.get("Account"))
 
-    cr = check("Publicly reachable data or endpoint", "Security",
-               ("rds_instances", "s3_buckets", "lambda_functions"))
+    cr = check(PUBLIC_CHECK, "Security", tuple(PUBLIC_SOURCES.values()))
+
+    def add_public(severity, rtype, rid, region, detail, action, acct):
+        add(cr, severity, rtype, rid, "", region, detail, action, acct=acct, inputs=(PUBLIC_SOURCES[rtype],))
     for d in R.get("rds_instances", []):
         cr.checked += 1
         if d.get("PubliclyAccessible") is True:
-            add(cr, "High", "RDS Instance", d.get("DBInstanceIdentifier"), "", d.get("Region"),
-                "Database is publicly accessible", "Set PubliclyAccessible to false.", acct=d.get("Account"))
+            add_public("High", "RDS Instance", d.get("DBInstanceIdentifier"), d.get("Region"),
+                       "Database is publicly accessible", "Set PubliclyAccessible to false.", d.get("Account"))
     for b in R.get("s3_buckets", []):
-        public = b.get("PolicyIsPublic") is True or b.get("AclPublic") is True
+        # Block Public Access on the bucket or the account can cancel a public policy or ACL
+        by_policy = b.get("PolicyIsPublic") is True and not b.get("_policy_restricted")
+        public = by_policy or (b.get("AclPublic") is True and not b.get("_acl_ignored"))
         if not public and (_unread_value(b.get("PolicyIsPublic")) or _unread_value(b.get("AclPublic"))):
             continue                                    # not checked (the scan errors say why)
         cr.checked += 1
         if public:
-            add(cr, "High", "S3 Bucket", b.get("Bucket"), "", b.get("BucketRegion"),
-                f"Public by {'policy' if b.get('PolicyIsPublic') is True else 'ACL'}",
-                "Remove public access unless the bucket is meant to be public; turn on Block Public Access.", acct=b.get("Account"))
+            add_public("High", "S3 Bucket", b.get("Bucket"), b.get("BucketRegion"),
+                       f"Public by {'policy' if by_policy else 'ACL'}",
+                       "Remove public access unless the bucket is meant to be public; turn on Block Public Access.",
+                       b.get("Account"))
     for fn in R.get("lambda_functions", []):
         cr.checked += 1
         if "NONE" in str(fn.get("FunctionUrlAuth", "")).split(", "):
-            add(cr, "Medium", "Lambda Function", fn.get("FunctionName"), "", fn.get("Region"),
-                "Function URL with AuthType NONE", "Use AuthType AWS_IAM or put authentication in front.", acct=fn.get("Account"))
+            add_public("Medium", "Lambda Function", fn.get("FunctionName"), fn.get("Region"),
+                       "Function URL with AuthType NONE", "Use AuthType AWS_IAM or put authentication in front.",
+                       fn.get("Account"))
     for o in R.get("opensearch_domains", []):
         cr.checked += 1
         if o.get("VpcId") == "(public)":
-            add(cr, "Medium", "OpenSearch Domain", o.get("DomainName"), "", o.get("Region"),
-                "Public endpoint (not in a VPC)", "Move the domain into a VPC.", acct=o.get("Account"))
+            add_public("Medium", "OpenSearch Domain", o.get("DomainName"), o.get("Region"),
+                       "Public endpoint (not in a VPC)", "Move the domain into a VPC.", o.get("Account"))
     for e in R.get("eks_clusters", []):
         cr.checked += 1
         if e.get("PublicEndpoint") in (True, "True") and "0.0.0.0/0" in str(e.get("PublicAccessCidrs")):
-            add(cr, "Medium", "EKS Cluster", e.get("ClusterName"), "", e.get("Region"),
-                "API endpoint open to 0.0.0.0/0", "Use a private endpoint or restrict the CIDRs.", acct=e.get("Account"))
+            add_public("Medium", "EKS Cluster", e.get("ClusterName"), e.get("Region"),
+                       "API endpoint open to 0.0.0.0/0", "Use a private endpoint or restrict the CIDRs.", e.get("Account"))
     for lb in R.get("load_balancers", []):
         plain = str(lb.get("HTTPWithoutRedirect") or "")
         if lb.get("Scheme") == "internet-facing" and plain and not plain.startswith("<"):
-            add(cr, "Medium", "Load Balancer", lb.get("Name"), "", lb.get("Region"),
-                f"Plain HTTP on port {plain} with no redirect to HTTPS", "Redirect HTTP to HTTPS.", acct=lb.get("Account"))
+            add_public("Medium", "Load Balancer", lb.get("Name"), lb.get("Region"),
+                       f"Plain HTTP on port {plain} with no redirect to HTTPS", "Redirect HTTP to HTTPS.", lb.get("Account"))
 
     cr = check("Instance allows IMDSv1", "Security", ("ec2_instances",))
     for i in instances:

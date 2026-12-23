@@ -10,6 +10,20 @@ Builds delivered between 0.1.0 and 0.2.0 still reported version 0.1.0; they are 
 
 - **Updating on Windows from inside the CloudSitrep folder** now stops before downloading and prints the commands to run from the folder above. Windows can't replace a folder that is open, so it used to download everything and then fail at the last step. The "Start again" line now works in PowerShell too.
 - **`run.cmd update`** no longer ends with a stray "is not recognized" line and a wrong exit code after a successful update. This takes effect when updating from 0.36.0 or later.
+- **Findings no longer count as fixed because OpenSearch, EKS or load balancers couldn't be read.** *Publicly reachable data or endpoint* didn't list those three as data it needs, so a denied read marked their old findings resolved and closed their tickets. It and *Resource not protected by AWS Backup* now say when they are only partly checked.
+- **Aurora and RDS clusters are now checked for AWS Backup.** They were skipped without a word, so expect new Medium findings for clusters with no recovery point.
+- **Regions blocked by your organization, or with no network route, are recognized in a full scan** and listed separately instead of making it Partial. One collector (Service Quotas) reports its failures differently and hid them.
+- **A refused sign-in token is an error.** When AWS answers "The security token included in the request is invalid" for some services, the scan is now Partial, not Complete.
+- **Public S3 buckets:** a public ACL or bucket policy that Block Public Access cancels, on the bucket or for the whole account, is no longer reported as public.
+- **GuardDuty and Macie counts** in an administrator account cover that account only, not its members.
+- **Cost Optimization Hub** is always read from us-east-1, its only endpoint, whatever your default region.
+- **Inspector and patch run lists cut off at their cap** now mark the checks that use them as partly checked.
+- **EKS clusters stay on End of Support**, as Unknown, when AWS returns no version support dates.
+- **Scan Errors** has an Account column.
+
+### Changed
+
+- **One new read-only permission, `s3:GetAccountPublicAccessBlock`** (189 actions). It is used only when a bucket has a public ACL or policy that its own settings don't cancel. AWS's `SecurityAudit` policy already includes it; if you use the policy files in `policies/`, update your role. Without it the bucket is still reported as public and the scan lists the missing permission. A no-cost scan doesn't make this request.
 
 ## [0.36.0] - 2026-12-22
 

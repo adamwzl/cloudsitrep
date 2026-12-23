@@ -14,6 +14,7 @@ from botocore.exceptions import BotoCoreError, ClientError, NoCredentialsError
 
 from . import cost_mode
 from .coverage import SUSPECT, read_anything
+from .coverage import of as coverage_of
 from .registry import Collector
 from .session import AwsContext, RegionContext
 from .util import error_code, own_only
@@ -26,6 +27,13 @@ NOT_AVAILABLE = {
 # AuthFailure is NOT "not available": regions come from describe_regions(AllRegions=False), so an
 # AuthFailure in an enabled region is a real credentials problem and makes the scan Partial.
 
+
+def _is_unavailable(code: str, exc) -> bool:
+    """Not enabled or not offered here. A refused token ("The security token included in the request is invalid")
+    has the same code as some services that aren't enabled, but it is a failure to sign in."""
+    return code in NOT_AVAILABLE and not (code == "UnrecognizedClientException" and "security token" in str(exc).lower())
+
+
 HEARTBEAT_SECONDS = 60   # report what is still running after this long without progress
 
 _DENY_CODES = {"AccessDenied", "AccessDeniedException", "UnauthorizedOperation", "UnauthorizedAccess"}
@@ -35,25 +43,37 @@ def _scp_denied(e: dict) -> bool:
     return e.get("Code") in _DENY_CODES and "service control polic" in str(e.get("Message", "")).lower()
 
 
+def _closed_regions(result: "ScanResult", why, severity: str) -> list[str]:
+    """Regions where nothing was read and `why` explains every failure: each regional collector failed there, in
+    full or call by call, or isn't offered. Their errors get `severity` instead of "error" or "partial"."""
+    by_region: dict[tuple, list[dict]] = {}
+    for e in result.errors:
+        if e.get("Region") not in ("global", "") and (e.get("Severity") in ("error", "partial") or e.get("Code") in SUSPECT):
+            by_region.setdefault((str(e.get("Account")), e["Region"]), []).append(e)
+    read = coverage_of(result)
+    regional = [c.key for c in result.collectors if not c.is_global]
+    closed = set()
+    for (acct, region), errs in by_region.items():
+        states = {(read.get(acct, {}).get("read", {}).get(k) or {}).get(region) for k in regional}
+        got_rows = any(r.get("Region") == region and str(r.get("Account")) == acct
+                       for rows in result.rows.values() for r in rows)
+        if not got_rows and "failed" in states and states <= {"failed", "partial", "na"} and all(map(why, errs)):
+            for e in errs:
+                e["Severity"] = severity
+            for k in regional:          # "partial" with no rows and only refusals: nothing was read
+                m = read[acct]["read"].get(k) or {}
+                if m.get(region) == "partial":
+                    m[region] = "failed"
+            closed.add(region)
+    return sorted(closed)
+
+
 def mark_policy_blocked(result: "ScanResult") -> list[str]:
     """Regions where EVERY regional task was denied by a service control policy (and nothing was
     read) are blocked by the organization on purpose. Their errors become Severity "policy": still
     unread (checks and history treat them as not checked), but they don't make the scan Partial, so
     the status stays meaningful in organizations whose SCPs deny most regions."""
-    by_region: dict[tuple, list[dict]] = {}
-    for e in result.errors:
-        if e.get("Region") not in ("global", "") and e.get("Severity") == "error":
-            by_region.setdefault((e.get("Account"), e["Region"]), []).append(e)
-    regional = [c for c in result.collectors if not c.is_global]
-    blocked = []
-    for (acct, region), errs in by_region.items():
-        got_rows = any(r.get("Region") == region and str(r.get("Account")) == str(acct)
-                       for rows in result.rows.values() for r in rows)
-        if not got_rows and len({e["Collector"] for e in errs}) >= len(regional) and all(map(_scp_denied, errs)):
-            for e in errs:
-                e["Severity"] = "policy"
-            blocked.append(region)
-    return sorted(set(blocked))
+    return _closed_regions(result, _scp_denied, "policy")
 
 
 def policy_blocked_regions(result: "ScanResult") -> list[str]:
@@ -66,22 +86,7 @@ def mark_no_route(result: "ScanResult") -> list[str]:
     that only has endpoints for its own region). Like SCP-blocked regions, their errors become
     Severity "noroute": still unread, listed separately, but they don't make the scan Partial.
     A single service without a route in a region that is otherwise reachable stays an error."""
-    by_region: dict[tuple, list[dict]] = {}
-    for e in result.errors:
-        if e.get("Region") not in ("global", "") and e.get("Severity") == "error":
-            by_region.setdefault((e.get("Account"), e["Region"]), []).append(e)
-    tasks_in = result.extras.get("_tasks_per_region", {})
-    regions = []
-    for (acct, region), errs in by_region.items():
-        got_rows = any(r.get("Region") == region and str(r.get("Account")) == str(acct)
-                       for rows in result.rows.values() for r in rows)
-        expected = tasks_in.get(region, 0)
-        if not got_rows and expected and len({e["Collector"] for e in errs}) >= expected \
-                and all(e.get("Code") == "NoNetworkRoute" for e in errs):
-            for e in errs:
-                e["Severity"] = "noroute"
-            regions.append(region)
-    return sorted(set(regions))
+    return _closed_regions(result, lambda e: e.get("Code") == "NoNetworkRoute", "noroute")
 
 
 def no_route_regions(result: "ScanResult") -> list[str]:
@@ -224,11 +229,6 @@ def run_scan(aws: AwsContext, collectors: list[Collector], regions: list[str],
         log(f"Resuming an interrupted scan: {len(resumed)} task(s) already done (oldest collected "
             f"{oldest.strftime('%Y-%m-%d %H:%M:%S')} UTC), {len(tasks)} to go (--no-resume starts over)")
 
-    per_region: dict[str, int] = {}
-    for c, r in tasks:
-        if not c.is_global:
-            per_region[r] = per_region.get(r, 0) + 1
-    result.extras["_tasks_per_region"] = per_region
     log(f"Scanning account {aws.account} ({aws.partition}{', FIPS' if aws.fips else ''}{'' if skipped is None else ', NO COST'}) "
         f"- {len(collectors)} collectors x {len(regions)} regions = {len(tasks)} tasks")
     t0 = time.monotonic()
@@ -288,7 +288,7 @@ def run_scan(aws: AwsContext, collectors: list[Collector], regions: list[str],
                 raise
             except (ClientError, BotoCoreError) as exc:
                 code = error_code(exc)
-                severity = "info" if code in NOT_AVAILABLE else "error"
+                severity = "info" if _is_unavailable(code, exc) else "error"
                 if isinstance(exc, cost_mode.NoCostRefused):
                     code, severity = "NoCostSkipped", "info"
                 if code in NOT_AVAILABLE - SUSPECT:
@@ -332,7 +332,6 @@ def run_scan(aws: AwsContext, collectors: list[Collector], regions: list[str],
     if missing_summary(result):
         log("  " + missing_summary(result, show=8))
     no_route = mark_no_route(result)
-    result.extras.pop("_tasks_per_region", None)
     if no_route:
         log(f"  {len(no_route)} region(s) with no network route (no internet, no VPC endpoints), "
             f"listed separately: {', '.join(no_route)}")
@@ -349,7 +348,6 @@ def run_scan(aws: AwsContext, collectors: list[Collector], regions: list[str],
 def merge_results(results: list[ScanResult], extra_errors: list[dict] | None = None, arn: str = "") -> ScanResult:
     """One report from several accounts' scans (rows keep their own Account column). `arn` is the operator's
     own identity; without it the first scan's (possibly an assumed member-account role) is used."""
-    from .coverage import of
     first = results[0]
     merged = ScanResult(account=first.account if len(results) == 1 else f"{len(results)} accounts",
                         partition=first.partition, arn=arn or first.arn,
@@ -367,7 +365,7 @@ def merge_results(results: list[ScanResult], extra_errors: list[dict] | None = N
     merged.errors.extend(extra_errors or [])
     cov: dict = {}
     for x in results:                                 # each input keeps its own record
-        for account, entry in of(x).items():
+        for account, entry in coverage_of(x).items():
             if not cov.get(account, {}).get("read"):
                 cov[account] = entry
     for e in extra_errors or []:

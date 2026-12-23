@@ -161,7 +161,7 @@ def cost_optimization_hub(ctx):
     Graviton, upgrade, Savings Plans and Reserved Instances), one per resource, with monthly savings."""
     if _not_commercial(ctx, "Cost Optimization Hub"):
         return []
-    hub = ctx.client("cost-optimization-hub")
+    hub = ctx.client("cost-optimization-hub", "us-east-1")      # its only endpoint, whatever the default Region
     rows = []
     try:
         pages = hub.get_paginator("list_recommendations").paginate(filter={"accountIds": [ctx.account]})

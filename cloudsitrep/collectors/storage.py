@@ -78,7 +78,8 @@ _SETTINGS = ("DefaultEncryption", "Versioning", "PublicAccessBlock", "PolicyIsPu
 @collector("s3_buckets", "S3 Buckets", "core", "s3", is_global=True,
            actions=["s3:ListAllMyBuckets", "s3:GetBucketLocation", "s3:GetEncryptionConfiguration",
                     "s3:GetBucketVersioning", "s3:GetBucketPublicAccessBlock",
-                    "s3:GetBucketPolicyStatus", "s3:GetBucketLogging", "s3:GetBucketAcl"])
+                    "s3:GetBucketPolicyStatus", "s3:GetBucketLogging", "s3:GetBucketAcl",
+                    "s3:GetAccountPublicAccessBlock"])
 def s3_buckets(ctx):
     s3 = ctx.client("s3")
     rows = []
@@ -107,6 +108,7 @@ def s3_buckets(ctx):
             failed.setdefault(("s3 bucket", code, False), ([], str(exc)))[0].append(b["Name"])
             rows.append({"Bucket": b["Name"], "BucketRegion": f"<{code}: {exc}>"[:200],
                          **dict.fromkeys(_SETTINGS, f"<{code}>")})
+    _mark_blocked(ctx, rows)
     for (action, code, _), (names, message) in failed.items():
         shown = ", ".join(names[:3]) + (f" and {len(names) - 3} more" if len(names) > 3 else "")
         ctx.note(code, f"{action}: not readable for {len(names)} bucket(s) ({shown}): {message}")
@@ -115,6 +117,50 @@ def s3_buckets(ctx):
                  + (f" ({unknown} of them because their Region couldn't be read)" if unknown else ""),
                  severity="info", truncated=bool(unknown))
     return rows
+
+
+def _account_block(ctx) -> dict | None:
+    """The account's Block Public Access settings (an organization's policy included), {} when there are none,
+    None when they were not read."""
+    if getattr(getattr(ctx, "aws", None), "no_cost", False):
+        ctx.note("NoCostSkipped", "s3:GetAccountPublicAccessBlock: not read in a no-cost scan, so a bucket listed as "
+                 "public may be blocked for the whole account", severity="info")
+        return None
+
+    def call():
+        try:
+            return ctx.client("s3control").get_public_access_block(AccountId=ctx.account)[
+                "PublicAccessBlockConfiguration"]
+        except ClientError as exc:
+            if error_code(exc) == "NoSuchPublicAccessBlockConfiguration":
+                return {}
+            raise
+    return ctx.try_call("s3:GetAccountPublicAccessBlock", call)
+
+
+# (column that says public, setting that cancels it, mark for the checks, words for the cell)
+_CANCELS = (("AclPublic", "IgnorePublicAcls", "_acl_ignored", "public ACLs ignored"),
+            ("PolicyIsPublic", "RestrictPublicBuckets", "_policy_restricted", "public policies restricted"))
+
+
+def _mark_blocked(ctx, rows) -> None:
+    """Mark each public ACL or policy that Block Public Access cancels. The account's own settings are read only
+    when some bucket's settings leave a public one in force."""
+    def on(cell, setting):          # the cell is "all blocked" or lists the settings that are OFF
+        return cell == "all blocked" or (cell.endswith(" OFF") and setting not in cell)
+
+    left = []
+    for r in rows:
+        for public, setting, mark, words in _CANCELS:
+            if r.get(public) is True:
+                r[mark] = on(str(r.get("PublicAccessBlock")), setting)
+                if not r[mark]:
+                    left.append((r, setting, mark, words))
+    account = _account_block(ctx) if left else None
+    for r, setting, mark, words in left:
+        if account and account.get(setting):
+            r[mark] = True
+            r["PublicAccessBlock"] = f"{r['PublicAccessBlock']}; account-wide: {words}"
 
 
 def _bucket_row(ctx, s3, b, failed, region=None):
