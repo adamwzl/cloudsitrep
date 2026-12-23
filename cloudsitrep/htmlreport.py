@@ -249,19 +249,22 @@ def dashboard_html(res: ScanResult, ops, sheet_names: set[str]) -> str:
     if "disks_critical" in now:
         tiles.insert(-2, tile("EC2 disks 90%+ full", "disks_critical", link="Disk Space"))
     if any(k in now for k in ("cost_last_month", "cost_savings")):
+        from .cost import cost_summary
         from .output import money
+        cs = cost_summary(res)
 
         def mtile(label, key, link, good_low=True):
+            cur = cs.get("savings_currency", cs["currency"]) if key == "cost_savings" else cs["currency"]
             v, p = now.get(key), prev.get(key)
             delta = ""
             if isinstance(v, (int, float)) and isinstance(p, (int, float)) and round(v - p, 2):
                 better = (v < p) if good_low else (v > p)
                 delta = (f'<span class="delta {"up" if better else "down"}">{"+" if v > p else "-"}'
-                         f'{_e(money(abs(round(v - p, 2))))} since last</span>')
+                         f'{_e(money(abs(round(v - p, 2)), cur))} since last</span>')
             tag = "a" if link in sheet_names else "div"
             href = f' href="#sheet={_e(link)}"' if tag == "a" else ""
             return (f'<{tag} class="tile money"{href}><span class="tl">{_e(label)}</span>'
-                    f'<span class="tv">{_e(money(v))}</span>{delta}</{tag}>')
+                    f'<span class="tv">{_e(money(v, cur))}</span>{delta}</{tag}>')
         tiles += [mtile("AWS cost last month", "cost_last_month", "Cost Dashboard"),
                   mtile("Forecast next month", "cost_forecast_next", "Cost Dashboard"),
                   mtile("Savings found / month", "cost_savings", "Savings Recommendations", good_low=False),
@@ -315,28 +318,42 @@ def dashboard_html(res: ScanResult, ops, sheet_names: set[str]) -> str:
                      f'<a class="more" href="#sheet=Fix%20First">All {len(ff)} ranked &rsaquo;</a></section>')
     # cost
     if any(k in res.rows for k in ("cost_by_service", "cost_optimization_hub", "compute_optimizer")):
-        from .cost import COMMITMENT, UNBLENDED_NOTE, by_service_rows, cost_summary, savings_rows
+        from .cost import COMMITMENT, UNBLENDED_NOTE, by_service_rows, cost_summary, rec_currency, savings_rows
         from .output import money
         c = cost_summary(res)
         recs = savings_rows(res)
+        code_of = rec_currency(res)
+        mixed = c.get("mixed", {})
+        cur, scur = c["currency"], c.get("savings_currency", c["currency"])
+
+        def in_cur(code):          # how _bars writes amounts of this currency
+            return {"prefix": "$"} if code == "USD" else {"unit": f" {code}"}
         from .cost import govcloud_estimate, govcloud_estimate_text
         gest = govcloud_estimate(res)
         if gest:
             cards.append(_card("Estimated monthly run rate (GovCloud)", f'<p class="small">'
                                f'{_e(govcloud_estimate_text(gest))} (Scan the cost section in the '
                                f'associated commercial account for actual costs.)</p>', link="Cost Dashboard"))
-        if c["baseline"] is not None or recs:
+        if c["baseline"] is not None or recs or mixed:
             steps = [("Baseline: " + (c["baseline_basis"] or "n/a"), "Baseline", c["baseline"], STATUS["none"]),
-                     ("Savings found", "Savings found", -c["savings"], STATUS["good"]),
+                     ("Savings found", "Savings found", None if c["savings"] is None else -c["savings"],
+                      STATUS["good"]),
                      ("Next month if every recommendation is done", "If all are done", c["next_if_done"], SERIES_1)]
             if c["savings_commitments"]:
                 steps.append(("... plus Savings Plans / RIs (commitment)", "+ Savings Plans / RIs",
                               c["next_if_done_with_commitments"], SERIES_1))
-            rows_html = "".join(f'<tr><td>{_e(lab)}</td><td class="num">{_e(money(abs(v)) if v is not None else "n/a")}'
+            rows_html = "".join(f'<tr><td>{_e(lab)}</td><td class="num">{_e(money(abs(v), scur if short == "Savings found" else cur) if v is not None else "n/a")}'
                                 f'{" saved" if isinstance(v, (int, float)) and v < 0 else ""}</td></tr>'
-                                for lab, _, v, _ in steps)
+                                for lab, short, v, _ in steps)
             ok = [(short, abs(v), col) for _, short, v, col in steps if isinstance(v, (int, float))]
-            chart = _bars([(short, round(v, 2), col) for short, v, col in ok], "Next month", prefix="$") if ok else ""
+            chart = _bars([(short, round(v, 2), col) for short, v, col in ok], "Next month", **in_cur(cur)) \
+                if ok and not mixed else ""
+            if mixed:                  # no combined totals: say why and show each account's own
+                chart = "".join(f'<p class="small">Not added up: {_e(why)}.</p>' for why in dict.fromkeys(mixed.values())) \
+                    + _table(["Account", "Month", "Last month", "This month so far", "Next month, forecast"],
+                             [[p["Account"], p["LastMonthPeriod"], money(p["last_month"], p["Currency"]),
+                               money(p["month_to_date"], p["Currency"]), money(p["forecast_next_month"], p["Currency"])]
+                              for p in c["per_account"]])
             gov = ('<p class="muted small">GovCloud: actual costs are billed to the associated commercial account '
                    '(scan the cost section there); savings here come from Compute Optimizer and '
                    'this report\'s own estimates.</p>' if res.partition != "aws" else "")
@@ -347,30 +364,37 @@ def dashboard_html(res: ScanResult, ops, sheet_names: set[str]) -> str:
                          f'<a class="more" href="#sheet=Cost%20Dashboard">Open Cost Dashboard &rsaquo;</a></section>')
         if recs:
             from collections import defaultdict
+            split = "savings" in mixed        # recommendations in more than one currency: kept apart
             g = defaultdict(float)
             for r in recs:
-                g[r["Action"]] += r["MonthlySavings"]
-            items = [(a, round(v, 2), STATUS["warning"] if a in COMMITMENT else SERIES_1)
-                     for a, v in sorted(g.items(), key=lambda kv: -kv[1]) if v]
+                g[(r["Action"], code_of(r) if split else scur)] += r["MonthlySavings"]
+            by_action = [(a, code, round(v, 2)) for (a, code), v in sorted(g.items(), key=lambda kv: -kv[1]) if v]
+            items = [(a, v, STATUS["warning"] if a in COMMITMENT else SERIES_1) for a, _, v in by_action]
             dels = [r for r in recs if r["DeleteCandidate"]][:6]
             dl = "".join(f'<tr><td>{_e(r["ResourceType"])}</td><td>{_e(r["ResourceId"])}</td>'
-                         f'<td class="num">{_e(money(r["MonthlySavings"]))}</td><td>{_e(r["Why"][:80])}</td></tr>'
+                         f'<td class="num">{_e(money(r["MonthlySavings"], code_of(r) if split else scur))}</td>'
+                         f'<td>{_e(r["Why"][:80])}</td></tr>'
                          for r in dels)
-            cards.append(_card("Savings by action (per month)", _bars(items, "Savings by action", prefix="$") +
+            cards.append(_card("Savings by action (per month)",
+                               ("" if split else _bars(items, "Savings by action", **in_cur(scur))) +
                                (f'<h3 style="margin-top:14px">Biggest things to delete</h3><table class="mini"><thead>'
                                 f'<tr><th>Type</th><th>Resource</th><th>Per month</th><th>Why</th></tr></thead>'
                                 f'<tbody>{dl}</tbody></table>' if dels else ""),
                                link="Savings Recommendations", note="Savings Plans / Reserved Instances (amber) "
                                "need a commitment.",
-                               data_table=_table(["Action", "Per month"], [[a, money(v)] for a, v, _ in items])))
+                               data_table=_table(["Action", "Per month"], [[a, money(v, code)] for a, code, v in by_action])))
         svc = by_service_rows(res)[:8]
         if svc:
-            cards.append(_card("Top services, last month", _bars([(r["Service"][:30] + (f" ({str(r['Account'])[-4:]})" if r.get("Account") else ""), r["LastMonth"], SERIES_1)
-                                                                  for r in svc], "Cost by service", prefix="$"),
-                               link="Cost by Service", data_table=_table(
+            codes = {r["Currency"] for r in svc}
+            bars = _bars([(r["Service"][:30] + (f" ({str(r['Account'])[-4:]})" if r.get("Account") else ""), r["LastMonth"], SERIES_1)
+                          for r in svc], "Cost by service", **in_cur(next(iter(codes)))) if len(codes) == 1 else \
+                '<p class="muted">Different currencies: see the table.</p>'
+            cards.append(_card("Top services, last month", bars,
+                               link="Cost by Service", note=mixed.get("last_month", ""), data_table=_table(
                                    ["Service", "Last month", "Share", "This month so far"],
-                                   [[r["Service"] + (f" ({r['Account']})" if r.get("Account") else ""), money(r["LastMonth"]), r["ShareOfLastMonth"], money(r["MonthToDate"])]
-                                    for r in svc])))
+                                   [[r["Service"] + (f" ({r['Account']})" if r.get("Account") else ""),
+                                     money(r["LastMonth"], r["Currency"]), r["ShareOfLastMonth"],
+                                     money(r["MonthToDate"], r["Currency"])] for r in svc])))
     # patch status
     if "patch_compliance" in res.rows:
         from .patching import dashboard
@@ -541,9 +565,11 @@ def write_html(res: ScanResult, path: Path, account_name: str, ops, xlsx: Path |
         members = [n for n, s in enumerate(sheets) if s["section"] == name]
         if members:
             sections.append({"name": name, "tab": "#" + tab, "note": SECTION_NOTES.get(name, ""), "sheets": members})
+    from .summarysheets import fips_word
+    fips = fips_word(res)
     meta = {"title": title, "marking": marking, "designation": res.designation, "version": __version__,
             "generated": res.started.strftime("%d %b %Y %H:%M UTC"), "partition": res.partition,
-            "regions": len(res.regions), "fips": bool(res.fips), "kev": kev_as_of(),
+            "regions": len(res.regions), "fips": "mixed" if fips == "mixed" else fips == "on", "kev": kev_as_of(),
             "handling": handling_note(marking)}
     dash = dashboard_html(res, ops, names)
     net, net_count = network_html(res, account_name)
@@ -556,7 +582,7 @@ def write_html(res: ScanResult, path: Path, account_name: str, ops, xlsx: Path |
               + (f'<span class="desig">{_e(res.designation)}</span>' if res.designation else "") + "</div>"
               + f'<div class="marking bottom" role="note">{_e(marking)}</div>') if marking else ""
     meta_text = _e(f"Generated {meta['generated']} - partition {res.partition}, "
-                                     f"{len(res.regions)} region(s), FIPS {'on' if res.fips else 'off'} - "
+                                     f"{len(res.regions)} region(s), FIPS {fips} - "
                                      f"Version {__version__} - CISA KEV {meta['kev']}"
                                      + (" - No-cost scan" if by_account(res) else "")
                                      + (f" - Resumed data: {resumed_text(res)}" if resumed_text(res) else ""))

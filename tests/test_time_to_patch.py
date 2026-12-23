@@ -48,7 +48,7 @@ def test_fixed_when_instance_read_and_patch_gone_with_days_and_severity(tmp_path
     res = _run(tmp_path, 12, [_p("i-1", "B", sev="Low", kb="KB2"), _p("i-1", "A", state="Installed", sev="Important")])
     (e,) = _fixed(res)
     assert e["days"] == 12 and e["severity"] == "Important" and e["first_seen"] == "2026-06-01"
-    assert e["fixed"] == "2026-06-13" and e["key"].endswith("|A|KB1")
+    assert e["fixed"] == "2026-06-13" and e["key"].endswith("|A|KB1|us-east-1")
     t = time_to_patch(res)
     assert t["count"] == 1 and t["median"] == 12 and t["by_severity"]["Important/High"]["count"] == 1
     # a still-missing patch is not fixed; a fix is recorded once
@@ -75,7 +75,7 @@ def test_unread_region_is_carried_not_fixed(tmp_path):
             "Message": ""}]
     res = _run(tmp_path, 3, [], errors=err)
     assert _fixed(res) == []
-    assert any(k.endswith("|A|KB1") for k in res.extras["history"]["first_seen"])
+    assert any(k.endswith("|A|KB1|us-east-1") for k in res.extras["history"]["first_seen"])
 
 
 def test_window_filter_and_stats_buckets():
@@ -125,7 +125,7 @@ def test_pruning_after_365_days_and_old_snapshot_without_keys(tmp_path):
     assert _fixed(res) == []
     res = _run(tmp_path, FIXED_KEEP_DAYS + 5, [_p("i-1", "Z", state="Installed")])
     (e,) = _fixed(res)
-    assert e["key"].endswith("|Z|KB1") and e["days"] == 1
+    assert e["key"].endswith("|Z|KB1|us-east-1") and e["days"] == 1
 
 
 def test_severity_falls_back_to_classification(tmp_path):

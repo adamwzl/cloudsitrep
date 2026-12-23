@@ -66,6 +66,9 @@ QUOTA_METRICS_PER_REGION = 18
 # Regions enabled without opting in, used when the menu only knows "all" or "us"
 REGION_COUNT = {"aws": {"all": 17, "us": 4}, "aws-us-gov": {"all": 2, "us": 2}}
 
+S3_BLOCK_LOST = "whether the account-wide Block Public Access setting covers an S3 bucket that looks public"
+S3_BLOCK_NOTE = ("S3 buckets listed as public are not confirmed: the account-wide Block Public Access setting costs "
+                 "money to read, so it was left out.")
 S3_NOTE = "S3 bucket checks cost a fraction of a cent (about $0.0003 for 100 buckets)."
 EVENT_NOTE = ("Services that bill by event (a second CloudTrail trail, GuardDuty) count a scan's calls like any "
               "other API calls.")
@@ -138,7 +141,9 @@ def note_lines(res) -> list[str]:
         "Left out, so not checked (not OK and not zero): " + "; ".join(lost) + "." if lost
         else "Nothing in the chosen selection had to be left out.")
     s3 = any(c.key == "s3_buckets" for c in res.collectors)
-    return [first] + [S3_NOTE] * s3 + [EVENT_NOTE]
+    unconfirmed = any(r.get("_block_unread") and str(r.get("Account") or res.account) in got
+                      for r in res.rows.get("s3_buckets", []))
+    return [first] + [S3_BLOCK_NOTE] * unconfirmed + [S3_NOTE] * s3 + [EVENT_NOTE]
 
 
 # ---- estimate -------------------------------------------------------------------------------------

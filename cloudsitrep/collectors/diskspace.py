@@ -295,13 +295,15 @@ def join_ec2(res) -> None:
     ec2 = res.rows.get("ec2_instances")
     if not ec2 or "disk_space" not in res.rows:
         return
+    def where(row):                  # the same ID can exist in two accounts or two Regions
+        return str(row.get("Account", "")), row.get("Region") or "", row.get("InstanceId")
     by_inst: dict = {}
     for d in res.rows["disk_space"]:
-        by_inst.setdefault((str(d.get("Account", "")), d.get("InstanceId")), []).append(d)
+        by_inst.setdefault(where(d), []).append(d)
     from ..cost_mode import keys_left_out
     no_cost = set(keys_left_out(res, "disk_space"))     # combined with a no-cost scan of another account
     for r in ec2:
-        cols = _ec2_disk_cols(by_inst.get((str(r.get("Account", "")), r.get("InstanceId")), []),
+        cols = _ec2_disk_cols(by_inst.get(where(r), []),
                               r.get("State") == "running")
         if str(r.get("Account", res.account)) in no_cost and r.get("State") == "running":
             cols["DiskStatus"] = "Not checked"

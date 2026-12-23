@@ -129,7 +129,7 @@ sitrep scan                                   # short alias for cloudsitrep
 cloudsitrep policy > cloudsitrep-readonly.json   # least-privilege IAM policy for the scan role
 ```
 
-**What a scan costs.** AWS charges a little for some of the requests a full scan makes: one account costs roughly $0.03 to $0.12 in commercial AWS (10 to 1,000 servers) and up to $0.12 in GovCloud. The menu shows the estimate and asks **NO COST** or **FULL (COST)** before it scans; on the command line add `--no-cost`. The no-cost scan leaves out cost and forecast, disk space, zombie servers, CloudWatch alarms and CloudWatch-based quota usage, Secrets Manager, KMS, SQS and SNS, and the report lists them as not checked, never as OK. It keeps the S3 bucket checks, which cost a fraction of a cent (about $0.0003 for 100 buckets). Services that bill by event (a second CloudTrail trail, GuardDuty) count a scan's calls like any other API calls.
+**What a scan costs.** AWS charges a little for some of the requests a full scan makes: one account costs roughly $0.03 to $0.12 in commercial AWS (10 to 1,000 servers) and up to $0.12 in GovCloud. The menu shows the estimate and asks **NO COST** or **FULL (COST)** before it scans; on the command line add `--no-cost`. The no-cost scan leaves out cost and forecast, disk space, zombie servers, CloudWatch alarms and CloudWatch-based quota usage, Secrets Manager, KMS, SQS and SNS, and the report lists them as not checked, never as OK. It keeps the S3 bucket checks, which cost a fraction of a cent (about $0.0003 for 100 buckets), but not the account-wide Block Public Access setting, so a bucket it lists as public is marked not confirmed. Services that bill by event (a second CloudTrail trail, GuardDuty) count a scan's calls like any other API calls.
 
 `python -m cloudsitrep ...` works without installing.
 
@@ -138,7 +138,7 @@ Each scan ends with a banner showing the **full path** of the download and, in C
 | Option | Meaning |
 |---|---|
 | `-p/--profile` | AWS profile (defaults to `AWS_PROFILE` / the default credential chain, so SSO, env vars and instance roles all work) |
-| `-r/--regions` | Comma-separated regions, `all` (default: every enabled region) or `us` (enabled US regions). Mixable, e.g. `us,eu-west-1` |
+| `-r/--regions` | Comma-separated regions, `all` (default: every enabled region) or `us` (enabled US regions). Mixable, e.g. `us,eu-west-1`. S3 bucket details and Cost Optimization Hub recommendations keep to these regions too; bucket names, IAM, Route 53, CloudFront and the bill are account-wide and always read |
 | `--boundary FILE` | A file listing the regions to scan (and optionally account IDs, one per line). The scan is limited to them and refuses unlisted accounts; S3 buckets in other regions are skipped and counted in Scan Errors. Also `CLOUDSITREP_BOUNDARY` |
 | `--no-cost` | Send no request AWS charges for, except the S3 bucket checks (about $0.0003 for 100 buckets). The report lists what was left out. Also on `export --scan` and `preflight` |
 | `-s/--services` | Groups (`core`, `ssm`, `patching`, `ops`, `iam`, `stack`, `cost`) and/or collector keys |
@@ -202,7 +202,7 @@ Sheets, in order. A resource type with nothing to report gets no sheet: the Summ
 | **Inspector Findings** | Amazon Inspector per instance, function and repository: scan status, critical/high CVEs |
 | **Open Ports (Inspector)** | Ports Amazon Inspector finds reachable on EC2 instances (needs Inspector EC2 scanning): protocol, port range, where from (Internet, VPN, VPC peering), the network path. This is reachability through AWS networking (security groups, network ACLs, routes, gateways, load balancers), **not the host firewall** (iptables, Windows Firewall); evaluated by Inspector every 12 hours. No setup on the servers |
 | **End of Support** | Everything past, in paid extended support, or within 180 days of end of support, worst first: operating systems, Lambda runtimes, RDS/Aurora engines, EKS versions, Beanstalk platforms, ElastiCache and OpenSearch versions |
-| **Changes** | New findings, resolved findings, findings **not re-checked** (their data couldn't be read this run, so they're carried forward, never shown as resolved) and patch status changes since the last sitrep |
+| **Changes** | New findings, resolved findings, findings **not re-checked** (their data couldn't be read this run, wasn't part of this scan, or is older than the saved history, so they're carried forward, never shown as resolved) and patch status changes since the last sitrep |
 | OS Summary, Software Summary | Instances per OS (with end-of-support flags); installed software across the fleet |
 | **SSM Managed / SSM Not Managed** | Every server registered with Systems Manager (problem nodes first), and every EC2 instance that isn't, with the likely cause and the fix |
 | One sheet per resource type | Grouped by section with a tab colour each: Systems Manager, Patching (patch status, schedules, runs, pending database maintenance, image age), Lifecycle, Security & compliance (Amazon Inspector CVEs and open ports, Security Hub, Access Analyzer, Macie, CloudTrail / Config / GuardDuty status), Cost, Compute, Network, Storage & backup, Databases & messaging, Identity & secrets, Monitoring (alarms, log groups, quotas) |
@@ -456,7 +456,7 @@ Each run saves a small snapshot per account set in `<output>/.cloudsitrep-histor
 
 `--org` (from the management or a delegated administrator account) or `--accounts` scans each account by assuming a read-only role and writes one combined sitrep. Set it up once:
 
-1. Deploy `policies/cloudsitrep-member-role.cfn.json` to every member account, for example as a CloudFormation StackSet, with `HubAccountId` = the account you run CloudSitrep from and `HubRoleName` = the role you run it as (default `CloudSitrepHub`; it needs at least three letters or digits in a row, so `*` alone is refused). It creates `CloudSitrepReadOnly` with the same read-only policy, and only that hub role can assume it.
+1. Deploy `policies/cloudsitrep-member-role.cfn.json` to every member account, for example as a CloudFormation StackSet, with `HubAccountId` = the account you run CloudSitrep from and `HubRoleName` = the role you run it as (default `CloudSitrepHub`; it needs at least three letters or digits in a row, so `*` alone is refused). It creates `CloudSitrepReadOnly` with the same read-only policy, and only hub-account roles that match `HubRoleName` can assume it: one role when you give the full name.
 2. Add `policies/cloudsitrep-hub.json` to the hub role as an **inline** policy (the read-only actions plus `sts:AssumeRole` on that role name and `organizations:ListAccounts`). It is over the size of a managed policy; an inline role policy holds more.
 
 An account whose role can't be assumed is listed in Scan Errors and the rest are still scanned. Regions are resolved per account, and a `--boundary` file with account IDs refuses any account not listed.

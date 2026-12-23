@@ -60,17 +60,37 @@ def ec2_scanned(res: ScanResult, account: str, region: str) -> bool:
     return was_read(res, ("ec2_instances",), account, region, partial=True)
 
 
-def instance_key(res: ScanResult, row: dict) -> tuple[str, str]:
-    return str(row.get("Account") or res.account), str(row.get("InstanceId"))
+def instance_key(res: ScanResult, row: dict) -> tuple[str, str, str]:
+    """(account, Region, instance ID): the same ID can appear in two accounts or two Regions."""
+    return str(row.get("Account") or res.account), str(row.get("Region") or ""), str(row.get("InstanceId"))
 
 
-def gone_instances(res: ScanResult) -> set[tuple[str, str]]:
-    """(account, ID) of i- instances Patch Manager still lists although EC2, which was read, no longer has them."""
+def urgent_absent(res: ScanResult, rows: list[dict]) -> dict[tuple, int | None]:
+    """instance_key of each status row -> how many critical/security patches are Missing or Failed, or None when
+    that can't be told. AWS's Critical/SecurityNonCompliantCount also count installed patches that wait for a reboot
+    or are rejected (API_InstancePatchState), so those totals alone don't mean "missing"."""
+    details = defaultdict(list)
+    for d in res.rows.get("patch_details", []):
+        details[instance_key(res, d)].append(d)
+    out = {}
+    for r in rows:
+        key = instance_key(res, r)
+        if r["MissingCount"] == 0 and r["FailedCount"] == 0:
+            out[key] = 0
+        elif key in details and was_read(res, ("patch_details",), key[0], key[1]):
+            out[key] = sum(1 for d in details[key] if d.get("State") in ("Missing", "Failed") and urgent(d))
+        else:
+            out[key] = None
+    return out
+
+
+def gone_instances(res: ScanResult) -> set[tuple[str, str, str]]:
+    """(account, Region, ID) of i- instances Patch Manager still lists although EC2, which was read, no longer has them."""
     have = {instance_key(res, i) for i in res.rows.get("ec2_instances", []) if i.get("State") != "terminated"}
     out = set()
     for row in res.rows.get("patch_compliance", []) + res.rows.get("patch_details", []):
         key = instance_key(res, row)
-        if key[1].startswith("i-") and key not in have and ec2_scanned(res, key[0], row.get("Region", "")):
+        if key[2].startswith("i-") and key not in have and ec2_scanned(res, key[0], key[1]):
             out.add(key)
     return out
 
@@ -129,7 +149,7 @@ def status_rows(res: ScanResult) -> list[dict]:
     gone = gone_instances(res)
     rows = []
     for key in list(ec2) + [k for k in pc if k not in ec2 and k not in gone]:
-        iid = key[1]
+        iid = key[2]
         i, p = ec2.get(key, {}), pc.get(key)
         region = i.get("Region") or (p or {}).get("Region", "")
         reasons: list[str] = []
@@ -235,8 +255,13 @@ def dashboard(res: ScanResult) -> dict:
     scanned = sum(counts[s] for s in ("Non-compliant", "Reboot pending", "Compliant"))
     num = lambda v: v if isinstance(v, int) else 0  # noqa: E731
 
+    absent = urgent_absent(res, in_scope)
+
     def missing(r, field):      # a non-compliant count is "missing" only when something is missing or failed
-        return num(r[field]) if num(r["MissingCount"]) or num(r["FailedCount"]) else 0
+        if not (num(r["MissingCount"]) or num(r["FailedCount"])):
+            return 0
+        known = absent[instance_key(res, r)]        # and no more than the patches that really are, when known
+        return num(r[field]) if known is None else min(num(r[field]), known)
 
     def breakdown(field):
         table = defaultdict(Counter)

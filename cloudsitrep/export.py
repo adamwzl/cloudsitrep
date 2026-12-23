@@ -52,6 +52,24 @@ DERIVED: dict[str, tuple[str, list[str]]] = {
     "poam": ("POA&M", ["all"]),                       # every open finding as a plan-of-action item
     "fix_commands": ("Fix Commands", ["all"]),       # one command per check, from the operations findings
 }
+# Collectors a report sheet can't be empty without: when one wasn't read, "no rows" must not read as none.
+_SAVINGS_NEEDS = ("cost_optimization_hub", "compute_optimizer", "ebs_volumes", "ec2_instances")
+NEEDS: dict[str, tuple[str, ...]] = {
+    "fix_first": ("patch_compliance", "patch_details", "ec2_instances"),
+    "patch_compliance": ("patch_compliance", "ec2_instances"),
+    "missing_patches": ("patch_details",),
+    "patch_coverage": ("patch_schedules", "patch_compliance", "ec2_instances"),
+    "ssm_managed_nodes": ("ssm_managed_nodes",),
+    "ssm_not_managed": ("ec2_instances", "ssm_managed_nodes"),
+    "end_of_support": tuple(LIFECYCLE),
+    "savings_recommendations": _SAVINGS_NEEDS,
+    "delete_candidates": _SAVINGS_NEEDS,
+    "ip_history": ("ec2_instances",),
+    "os_summary": ("ec2_instances",),
+    "software_summary": ("software_inventory",),
+}
+# built from whatever the checks looked at: empty is only "none" when everything was read
+FROM_CHECKS = ("operations_checks", "poam", "fix_commands")
 # Columns worth offering as filters first, in this order (others follow if they have few values).
 PREFERRED = ("State", "Status", "Severity", "PatchStatus", "Compliance", "ComplianceStatus", "Health",
              "Region", "Account", "Platform", "OS", "OSName", "Engine", "EngineVersion", "InstanceType",
@@ -243,7 +261,7 @@ def save_snapshot(res, output: Path, views: dict[str, list[dict]], account_name:
     doc = {"version": 1, "tool_version": version_label(), "account": res.account, "accounts": accounts, "partition": res.partition,
            "arn": res.arn, "regions": res.regions, "started": res.started, "finished": res.finished,
            "marking": res.marking, "designation": res.designation, "status": scan_status(res),
-           "account_name": account_name, "errors": res.errors, "unread": _unread(res),
+           "account_name": account_name, "errors": res.errors, "unread": _unread(res), "read": _read(res),
            **({"no_cost": by_account(res)} if by_account(res) else {}),
            "views": {k: {"title": view_title(k), "rows": v} for k, v in views.items()}}
     old = os.umask(0o077)
@@ -271,6 +289,13 @@ def _unread(res) -> list[str]:
     """Collectors that were not read in full for some account or Region."""
     from .coverage import gaps
     return sorted({key for _, key, _ in gaps(res, [c.key for c in res.collectors])} | set(keys_left_out(res)))
+
+
+def _read(res) -> list[str]:
+    """Collectors that were read in full (or that AWS doesn't offer where the scan looked)."""
+    from .coverage import extent
+    load_all()
+    return sorted(k for k in COLLECTORS if extent(res, (k,)) == "all")
 
 
 def list_snapshots(output: Path) -> list[Path]:
@@ -362,7 +387,8 @@ def load_snapshot(path: Path) -> Snapshot:
     errors, unread = doc.get("errors") or [], doc.get("unread") or []
     if not all(isinstance(v, list) and all(isinstance(r, dict) for r in v) for v in views.values()) \
             or not (isinstance(errors, list) and all(isinstance(e, dict) for e in errors)) \
-            or not (isinstance(unread, list) and all(isinstance(k, str) for k in unread)):
+            or not (isinstance(unread, list) and all(isinstance(k, str) for k in unread)) \
+            or not (isinstance(doc.get("read", []), list) and all(isinstance(k, str) for k in doc.get("read", []))):
         raise ExportError(f"{path} is not valid saved scan data: bad rows or errors; run the scan again")
     return Snapshot(Path(path), doc, views)
 
@@ -372,7 +398,7 @@ def from_result(res, views: dict[str, list[dict]], account_name: str = "") -> Sn
     meta = {"account": res.account, "accounts": res.accounts or [res.account], "partition": res.partition,
             "arn": res.arn, "regions": res.regions, "started": res.started, "marking": res.marking,
             "designation": res.designation, "status": scan_status(res), "account_name": account_name,
-            "errors": res.errors, "unread": _unread(res)}
+            "errors": res.errors, "unread": _unread(res), "read": _read(res)}
     if by_account(res):
         meta["no_cost"] = by_account(res)
     return Snapshot(None, meta, views)
@@ -692,10 +718,11 @@ class Part:
     filters: list[Filter]
     columns: list[str]
     unread: bool = False     # a source of this sheet could not be read: empty is not "none"
+    absent: list[str] = field(default_factory=list)     # sources that weren't part of the scan
 
 
-UNREAD_NOTE = ("Some of this sheet's data could not be read in the scan, or was left out of a no-cost scan, so it "
-               "may be incomplete (see Scan Errors).")
+UNREAD_NOTE = ("Some of this sheet's data could not be read in the scan, was not part of it, or was left out of a "
+               "no-cost scan, so it may be incomplete (see Scan Errors).")
 
 
 def _sheet_unread(snap: Snapshot, view: str) -> bool:
@@ -706,6 +733,16 @@ def _sheet_unread(snap: Snapshot, view: str) -> bool:
     bad = {e.get("Collector") for e in snap.meta.get("errors") or [] if e.get("Severity") != "info"
            or e.get("Code") in SUSPECT}
     return bool(keys & (bad | set(snap.meta.get("unread") or []))) or bool(bad & {"account-access", "regions"})
+
+
+def _not_in_scan(snap: Snapshot, view: str, empty: bool) -> list[str]:
+    """Collectors this sheet needs that the saved scan doesn't show as read."""
+    load_all()
+    needs = NEEDS.get(view) or (tuple(COLLECTORS) if view in FROM_CHECKS and empty else ())
+    read = snap.meta.get("read")
+    if read is None:       # saved before "read" was recorded: only a collector with its own sheet is known
+        read = set(snap.views) - set(snap.meta.get("unread") or [])
+    return [k for k in needs if k not in read]
 
 
 def prepare(snap: Snapshot, views: list[str], filters: list[Filter],
@@ -720,8 +757,11 @@ def prepare(snap: Snapshot, views: list[str], filters: list[Filter],
         rows = snap.views.get(v, [])
         fs = filters_for(v, rows, filters)
         kept = apply_filters(rows, fs)
+        missing = _not_in_scan(snap, v, not rows)
+        failed = set(snap.meta.get("unread") or []) | {e.get("Collector") for e in snap.meta.get("errors") or []}
         parts.append(Part(v, kept, len(rows), fs, select_columns(kept or rows, columns or []),
-                          _sheet_unread(snap, v)))
+                          _sheet_unread(snap, v) or bool(missing),
+                          [COLLECTORS[k].title for k in missing if k not in snap.views and k not in failed]))
     return parts
 
 
@@ -782,6 +822,8 @@ def write_xlsx(snap: Snapshot, parts: list[Part], path: Path) -> Path:
         if not part.rows:
             ws.append([f"No rows match this filter ({'; '.join(f.text() for f in part.filters)})."
                        if part.filters and part.total else
+                       f"Not in this scan: {', '.join(part.absent[:6])}{' and more' if len(part.absent) > 6 else ''}"
+                       " - this does not mean there is nothing of this type." if part.absent else
                        "Could not be read - this does not mean there is nothing of this type." if part.unread
                        else "Nothing of this type was found."])
             continue
@@ -940,6 +982,8 @@ def list_text(output: Path) -> str:
         count = ""
         if snap is not None and k in snap.views:
             count = f"{len(snap.views[k]):>7} rows"
+            if k in DERIVED and not snap.views[k] and (_sheet_unread(snap, k) or _not_in_scan(snap, k, True)):
+                count = "   not read"
         lines.append(f"  {k:<28}{view_title(k):<38}{count}")
     lines.append("")
     if snap is not None:

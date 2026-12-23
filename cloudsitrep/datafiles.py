@@ -6,6 +6,7 @@ import json
 from datetime import date, datetime
 from pathlib import Path
 
+from .patching import instance_key
 from .runner import ScanResult
 from .sections import _KEY_ORDER, _has_lifecycle
 from .summarysheets import os_summary, software_summary
@@ -139,17 +140,20 @@ def split_inventory(res: ScanResult) -> ScanResult:
         rows["software_inventory"] = sorted(
             rows["software_inventory"],
             key=lambda r: ((r.get("InstanceName") or "~").lower(), r.get("InstanceId", ""),
+                           str(r.get("Account", "")), str(r.get("Region", "")),
                            str(r.get("Software", "")).lower(), str(r.get("Version", ""))))
     if "patch_details" in rows:
         # one contiguous block per instance (stable sort keeps Missing/Failed first within it)
         rows["patch_details"] = sorted(rows["patch_details"],
-                                       key=lambda r: ((r.get("InstanceName") or "~").lower(), r.get("InstanceId", "")))
+                                       key=lambda r: ((r.get("InstanceName") or "~").lower(), r.get("InstanceId", ""),
+                                                      str(r.get("Account", "")), str(r.get("Region", ""))))
     if "software_inventory" in rows and "ec2_instances" in rows:
-        per: dict[str, int] = {}
+        per: dict[tuple, int] = {}
         for r in rows["software_inventory"]:
-            per[r["InstanceId"]] = per.get(r["InstanceId"], 0) + 1
+            key = instance_key(res, r)
+            per[key] = per.get(key, 0) + 1
         rows["ec2_instances"] = [
-            {**r, "InstalledSoftware": f"{per[r['InstanceId']]} packages" if per.get(r["InstanceId"])
+            {**r, "InstalledSoftware": f"{per[instance_key(res, r)]} packages" if per.get(instance_key(res, r))
              else ("Not collected (SSM Inventory)" if r.get("State") == "running" else "")}
             for r in rows["ec2_instances"]]
     return replace(res, collectors=cols, rows=rows)

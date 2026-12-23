@@ -123,7 +123,7 @@ def fix_first_rows(res: ScanResult) -> list[dict]:
 
 
 def _patch_rows(res: ScanResult) -> list[dict]:
-    from .patching import PATCH_SLA_DAYS, instance_key, status_rows, urgent
+    from .patching import PATCH_SLA_DAYS, instance_key, status_rows, urgent, urgent_absent
     R = res.rows
     if "patch_compliance" not in R:
         return []
@@ -152,9 +152,11 @@ def _patch_rows(res: ScanResult) -> list[dict]:
     for lb in R.get("load_balancers", []):
         if lb.get("Scheme") == "internet-facing":
             for iid in lb.get("_instances") or []:
-                behind_lb.setdefault((acct(lb), iid), []).append(lb.get("Name", ""))
+                behind_lb.setdefault((acct(lb), str(lb.get("Region") or ""), iid), []).append(lb.get("Name", ""))
     rows = []
-    for st in status_rows(res):
+    patch_status = status_rows(res)
+    not_there = urgent_absent(res, patch_status)
+    for st in patch_status:
         if st["State"] not in ("running", "EC2 state unknown"):
             continue
         iid = st["InstanceId"]
@@ -172,23 +174,30 @@ def _patch_rows(res: ScanResult) -> list[dict]:
                 score += POINTS["ransomware"]
                 why.append("used in ransomware campaigns")
         crit = _n(st.get("CriticalMissing")) + _n(st.get("SecurityMissing"))
-        absent = _n(st.get("MissingCount")) or _n(st.get("FailedCount"))
-        if crit:
+        other = _n(st.get("MissingCount")) + _n(st.get("FailedCount"))
+        gone_urgent = not_there[key]          # None = only AWS's totals, which also count reboot-pending patches
+        urgent_listed = ""
+        if crit and st["PatchStatus"] == "Reboot pending":
+            # nothing is missing there, so it is listed for the reboot but gets no critical points
+            why.append(f"{crit} critical/security patches installed, reboot pending")
+            patch_issue = True
+        elif crit and not (other and gone_urgent == 0):
             score += POINTS["critical"]
-            if absent:
-                why.append(f"{crit} critical/security patches missing")
-            elif st["PatchStatus"] == "Reboot pending":
-                why.append(f"{crit} critical/security patches installed, reboot pending")
-            else:
+            if not other:
                 why.append(f"{crit} critical/security patches reported non-compliant")
+            elif gone_urgent is None:
+                why.append(f"{crit} critical/security patches non-compliant; {other} missing or failed")
+                urgent_listed = "not known"
+            else:
+                why.append(f"{gone_urgent} critical/security patches missing")
+                urgent_listed = gone_urgent
             patch_issue = True
         oldest = _n(st.get("OldestMissingDays"))
         if late.get(key, 0) > PATCH_SLA_DAYS:
             score += POINTS["overdue"]
             why.append(f"oldest critical/security patch missing {late[key]} days (SLA {PATCH_SLA_DAYS})")
             patch_issue = True
-        other = _n(st.get("MissingCount")) + _n(st.get("FailedCount"))
-        if other and not crit and not kev:
+        if other and (not crit or gone_urgent == 0) and not kev:
             score += POINTS["missing"]
             why.append(f"{other} patches missing/failed")
             patch_issue = True
@@ -221,7 +230,7 @@ def _patch_rows(res: ScanResult) -> list[dict]:
             "Rank": 0, "Score": score, "InstanceId": iid, "ResourceType": "EC2 Instance", "Name": st.get("Name", ""),
             "Account": st.get("Account", ""), "Region": st.get("Region", ""), "OS": st.get("OS", ""),
             "PatchStatus": st["PatchStatus"], "KnownExploitedCVEs": ", ".join(kev),
-            "CriticalSecurityMissing": (crit if absent else "") or "", "OldestMissingDays": oldest or "",
+            "CriticalSecurityMissing": urgent_listed, "OldestMissingDays": oldest or "",
             "Exposure": "; ".join(exposure + ([unread] if unread else [])) or "none found",
             "Why": "; ".join(why + exposure + ([f"score is a minimum: exposure {unread}"] if unread else [])),
         })

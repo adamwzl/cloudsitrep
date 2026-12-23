@@ -13,25 +13,20 @@ from datetime import datetime, timezone
 from botocore.exceptions import BotoCoreError, ClientError, NoCredentialsError
 
 from . import cost_mode
-from .coverage import SUSPECT, read_anything
+from .coverage import ON_PURPOSE, SUSPECT, read_anything
 from .coverage import of as coverage_of
 from .registry import Collector
 from .session import AwsContext, RegionContext
 from .util import error_code, own_only
 
-# Error codes meaning "not enabled / not available here" rather than a real failure.
+# Error codes meaning "not enabled / not available here" rather than a real failure. Those that are also in
+# coverage.SUSPECT can mean bad credentials or a wrong call, so they stay errors.
 NOT_AVAILABLE = {
     "UnrecognizedClientException", "InvalidAction", "OptInRequired", "SubscriptionRequiredException",
     "UnsupportedOperation", "UnknownOperationException",
 }
 # AuthFailure is NOT "not available": regions come from describe_regions(AllRegions=False), so an
 # AuthFailure in an enabled region is a real credentials problem and makes the scan Partial.
-
-
-def _is_unavailable(code: str, exc) -> bool:
-    """Not enabled or not offered here. A refused token ("The security token included in the request is invalid")
-    has the same code as some services that aren't enabled, but it is a failure to sign in."""
-    return code in NOT_AVAILABLE and not (code == "UnrecognizedClientException" and "security token" in str(exc).lower())
 
 
 HEARTBEAT_SECONDS = 60   # report what is still running after this long without progress
@@ -57,7 +52,7 @@ def _closed_regions(result: "ScanResult", why, severity: str) -> list[str]:
         states = {(read.get(acct, {}).get("read", {}).get(k) or {}).get(region) for k in regional}
         got_rows = any(r.get("Region") == region and str(r.get("Account")) == acct
                        for rows in result.rows.values() for r in rows)
-        if not got_rows and "failed" in states and states <= {"failed", "partial", "na"} and all(map(why, errs)):
+        if not got_rows and "failed" in states and states <= {"failed", "partial", "na", "skipped"} and all(map(why, errs)):
             for e in errs:
                 e["Severity"] = severity
             for k in regional:          # "partial" with no rows and only refusals: nothing was read
@@ -128,8 +123,9 @@ def scan_status(result: "ScanResult") -> str:
     """Complete | Partial | Failed - the single answer to 'can I trust this inventory?'."""
     if result.extras.get("saved_status"):     # an export of saved data: the scan's own answer
         return result.extras["saved_status"]
-    bad = [e for e in result.errors if e["Severity"] in ("error", "partial")]
-    failed = bad or any(e["Severity"] in ("policy", "noroute") or e.get("Code") in SUSPECT for e in result.errors)
+    # a SUSPECT code is unread data, even in saved scans that filed it as "info"
+    bad = [e for e in result.errors if e["Severity"] in ("error", "partial") or e.get("Code") in SUSPECT]
+    failed = bad or any(e["Severity"] in ("policy", "noroute") for e in result.errors)
     if not failed:
         return "Complete"
     if not any(result.rows.values()) and not read_anything(result):
@@ -177,12 +173,20 @@ def run_scan(aws: AwsContext, collectors: list[Collector], regions: list[str],
     read: dict[str, dict] = {}
     result.coverage = {aws.account: {"started": result.started, "fips": result.fips, "read": read,
                                      **({} if skipped is None else {"no_cost": skipped})}}
-    scope = getattr(aws, "scope", None)      # the boundary file's Regions, when one is in force
+    scope = getattr(aws, "scope", None)      # the selected Regions; None = every Region
+
+    def mark(col, where, state):
+        if col.key == "s3_buckets" and scope:            # only buckets in the selected Regions are read
+            read[col.key] = dict.fromkeys(sorted(scope), state)
+        else:
+            read[col.key][where] = state
+
     for col in collectors:
         result.rows[col.key] = []
         if col.is_global:
             tasks.append((col, aws.home_region))
-            read[col.key] = {"global": "failed"}     # until the task says otherwise
+            read[col.key] = {}
+            mark(col, "global", "failed")            # until the task says otherwise
             continue
         offered = aws.service_regions(col.service)
         read[col.key] = {}
@@ -205,14 +209,9 @@ def run_scan(aws: AwsContext, collectors: list[Collector], regions: list[str],
         result.rows[col.key].extend(rows)
         if any(p.get("Severity", "partial") != "info" or p.get("truncated") for p in problems):
             got = "partial"
-        elif not rows and any(p["Code"] in ("NoFipsEndpoint", "NotOffered", "NotInPartition") for p in problems):
-            got = "na"                                   # skipped on purpose: nothing was looked at
-        else:
-            got = "ok"
-        if col.key == "s3_buckets" and scope:            # buckets outside the boundary are not read
-            read[col.key] = {r: got for r in scope}
-        else:
-            read[col.key][where] = got
+        else:       # no rows and a note that nothing was looked at: "na" or "skipped"
+            got = next((ON_PURPOSE[p["Code"]] for p in problems if not rows and p["Code"] in ON_PURPOSE), "ok")
+        mark(col, where, got)
         for p in problems:
             result.errors.append({"Account": aws.account, "Collector": col.key, "Region": where,
                                   "Severity": p.get("Severity", "partial"), "Code": p["Code"], "Message": p["Message"]})
@@ -226,6 +225,7 @@ def run_scan(aws: AwsContext, collectors: list[Collector], regions: list[str],
         tasks = [(c, r) for c, r in tasks if (c.key, r) not in done_before]
         oldest = min(done_before[(c.key, r)][2] for c, r in resumed)
         result.extras["resumed"] = {"tasks": len(resumed), "oldest": oldest}   # the report must say so
+        result.coverage[aws.account]["oldest"] = oldest                        # and ages count from it
         log(f"Resuming an interrupted scan: {len(resumed)} task(s) already done (oldest collected "
             f"{oldest.strftime('%Y-%m-%d %H:%M:%S')} UTC), {len(tasks)} to go (--no-resume starts over)")
 
@@ -288,11 +288,11 @@ def run_scan(aws: AwsContext, collectors: list[Collector], regions: list[str],
                 raise
             except (ClientError, BotoCoreError) as exc:
                 code = error_code(exc)
-                severity = "info" if _is_unavailable(code, exc) else "error"
+                severity = "info" if code in NOT_AVAILABLE - SUSPECT else "error"
                 if isinstance(exc, cost_mode.NoCostRefused):
                     code, severity = "NoCostSkipped", "info"
                 if code in NOT_AVAILABLE - SUSPECT:
-                    read[col.key][where] = "na"
+                    mark(col, where, "na")
                 result.errors.append({"Account": aws.account, "Collector": col.key, "Region": where, "Severity": severity,
                                       "Code": code, "Message": str(exc)[:500]})
                 log(f"  [{done}/{len(tasks)}] {col.key:<24} {where:<16} {severity.upper()}: {code}")
@@ -353,7 +353,7 @@ def merge_results(results: list[ScanResult], extra_errors: list[dict] | None = N
                         partition=first.partition, arn=arn or first.arn,
                         regions=sorted({r for x in results for r in x.regions}),
                         started=min(x.started for x in results), finished=max(x.finished or x.started for x in results),
-                        collectors=first.collectors, fips=first.fips,
+                        collectors=first.collectors, fips=any(x.fips for x in results),
                         accounts=[x.account for x in results])
     for x in results:
         for key, rows in x.rows.items():

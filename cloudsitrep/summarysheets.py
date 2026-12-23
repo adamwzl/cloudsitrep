@@ -37,14 +37,26 @@ def report_title(res: ScanResult, account_name: str = "") -> str:
     return f"{name} - AWS Situation Report - {month}" if name else f"AWS Situation Report - {month}"
 
 
+def _fips_used(res: ScanResult) -> dict:
+    from .coverage import of
+    return {a: e["fips"] for a, e in of(res).items() if e["read"]}
+
+
+def fips_word(res: ScanResult) -> str:
+    """"on", "off" or "mixed": the short form of _endpoint_words, for the Briefing and the HTML."""
+    used = _fips_used(res)
+    if len(set(used.values())) > 1:
+        return "mixed"
+    return "on" if next(iter(used.values()), res.fips) else "off"
+
+
 def _endpoint_words(res: ScanResult) -> str:
     """FIPS, standard, or both: a combined report says which account used which."""
-    from .coverage import of
-    used = {a: e["fips"] for a, e in of(res).items() if e["read"]}
-    if len(set(used.values())) > 1:
+    used = _fips_used(res)
+    if fips_word(res) == "mixed":
         return (f"Mixed: FIPS for {', '.join(sorted(a for a, f in used.items() if f))}; standard (non-FIPS) for "
                 f"{', '.join(sorted(a for a, f in used.items() if not f))}")
-    return "FIPS" if next(iter(used.values()), res.fips) else "Standard (non-FIPS)"
+    return "FIPS" if fips_word(res) == "on" else "Standard (non-FIPS)"
 
 
 def _status_text(res: ScanResult) -> str:
@@ -175,8 +187,8 @@ def write_errors_xlsx(res: ScanResult, path: Path, account_name: str = "") -> Pa
         cell.font, cell.fill = font(bold=True, color="FFFFFF"), PatternFill("solid", fgColor="1F3B57")
     for e in sorted(res.errors, key=lambda e: (e["Severity"] != "error", titles.get(e["Collector"], ""),
                                                 e["Region"])):
-        ws.append((titles.get(e["Collector"], e["Collector"]), str(e.get("Account") or ""), e["Region"], e["Severity"], e["Code"],
-                   e["Message"]))
+        ws.append((titles.get(e["Collector"], e["Collector"]), str(e.get("Account") or ""), e["Region"], e["Severity"], e.get("Code", ""),
+                   e.get("Message", "")))
     ws.auto_filter.ref = f"A{hdr}:F{ws.max_row}"
     ws.freeze_panes = f"A{hdr + 1}"
     from .permissions import missing_permissions, unconfirmed_denials
@@ -208,15 +220,20 @@ def write_errors_xlsx(res: ScanResult, path: Path, account_name: str = "") -> Pa
     return _save_workbook(wb, res, path, errors_title(res, account_name))
 
 
+def _instance(res: ScanResult, row: dict) -> tuple:
+    """One instance: the same ID can exist in two accounts or Regions."""
+    return str(row.get("Account") or res.account), str(row.get("Region") or ""), row.get("InstanceId", "")
+
+
 def software_summary(res: ScanResult) -> list[dict]:
     """Distinct software name/version/publisher with the number of instances it is installed on."""
     groups: dict[tuple, set] = {}
     for r in res.rows.get("software_inventory", []):
         key = (r.get("Software", ""), r.get("Version", ""), r.get("Publisher", ""))
-        groups.setdefault(key, set()).add(r.get("InstanceId", ""))
+        groups.setdefault(key, set()).add(_instance(res, r))
     out = []
     for (name, ver, pub), ids in sorted(groups.items(), key=lambda kv: (kv[0][0].lower(), kv[0][1])):
-        ids_sorted = sorted(ids)
+        ids_sorted = sorted(i[2] for i in ids)
         out.append({"Software": name, "Version": ver, "Publisher": pub, "Instances": len(ids_sorted),
                     "InstanceIds": ", ".join(ids_sorted[:25]) + (" ..." if len(ids_sorted) > 25 else "")})
     return out
@@ -230,13 +247,22 @@ def disk_summary(res: ScanResult) -> dict:
     warn = [r for r in rows if r.get("Status") == "Warning"]
 
     def inst(rs):
-        return len({(str(r.get("Account", "")), r.get("InstanceId")) for r in rs})
-    measured = {(str(r.get("Account", "")), r.get("InstanceId")) for r in rows
-                if r.get("Status") in ("Critical", "Warning", "OK")}
-    unread = {(str(r.get("Account", "")), r.get("InstanceId")) for r in rows} - measured
+        return len({_instance(res, r) for r in rs})
+    measured = {_instance(res, r) for r in rows if r.get("Status") in ("Critical", "Warning", "OK")}
+    unread = {_instance(res, r) for r in rows} - measured
     return {"disks_critical": len(crit), "disks_warning": len(warn), "disk_instances_critical": inst(crit),
             "disk_instances_warning": inst(warn), "disk_instances_measured": len(measured),
             "disk_instances_unread": len(unread)}
+
+
+def unconfirmed_counts(res: ScanResult) -> set[str]:
+    """Which of CriticalMissing / SecurityMissing are only upper bounds in the Patch Dashboard: without an
+    instance's Patch Details, AWS's count also takes in patches waiting for a reboot or rejected."""
+    from .patching import instance_key, status_rows, urgent_absent
+    rows = [r for r in status_rows(res) if r["State"] in ("running", "managed (non-EC2)")]
+    absent = urgent_absent(res, rows)
+    return {f for r in rows if absent[instance_key(res, r)] is None and (r["MissingCount"] or r["FailedCount"])
+            for f in ("CriticalMissing", "SecurityMissing") if r[f]}
 
 
 _PATCH_SOURCES = ("patch_compliance", "ec2_instances")
@@ -254,12 +280,15 @@ FIGURE_SOURCES = {
 def figure_flags(res: ScanResult, checks=()) -> dict:
     """{"cov_<figure>": 1 (a lower bound: not everything was read) or 0 (not checked)}, only for figures whose
     sources weren't fully read. Numbers, so the run history keeps them beside the figures."""
-    from .coverage import asked, extent, read_anything
+    from .coverage import asked, extent, left_alone, not_offered, read_anything
     from .sections import LIFECYCLE_SOURCES
     eos = tuple(k for k in LIFECYCLE_SOURCES if asked(res, k))
     out = {}
     for key, sources in {**FIGURE_SOURCES, "eos_past": eos, "eos_soon": eos}.items():
         if not sources:
+            continue
+        if not_offered(res, sources):      # nothing was looked at: not a measured zero
+            out[f"cov_{key}"] = 0
             continue
         got = extent(res, sources)
         if key.startswith("eos") and got == "none" and any(extent(res, (k,)) != "none" for k in sources):
@@ -269,7 +298,9 @@ def figure_flags(res: ScanResult, checks=()) -> dict:
     if any(e.get("Collector") == "kev" for e in res.errors):     # no catalog: no CVE can be called exploited
         out["cov_kev_instances"] = 0
         out.setdefault("cov_overdue_instances", 1)
-    sources = {s for c in checks for s in c.sources if asked(res, s)}
+    # a service left alone on purpose is said once, on its own check: EC2 Image Builder has no FIPS endpoint in
+    # GovCloud, and would otherwise turn every count there into "at least"
+    sources = {s for c in checks for s in c.sources if asked(res, s) and not left_alone(res, (s,))}
     if any(extent(res, (s,)) != "all" for s in sources):
         out.update(dict.fromkeys(("cov_high", "cov_medium", "cov_low"), 1 if read_anything(res) else 0))
     return out
@@ -290,6 +321,8 @@ def sitrep_summary(res: ScanResult, ops) -> dict:
         out.update({"in_scope": d["in_scope"], "compliance_pct": d["compliance_pct"], "critical": d["critical"],
                     "kev_instances": d["kev_instances"], "overdue_instances": d["overdue_instances"],
                     "not_managed": dict(d["status"])["Not managed (no SSM agent)"]})
+        if "CriticalMissing" in unconfirmed_counts(res):
+            out["upper_critical"] = 1
         from .history import time_to_patch
         ttp = time_to_patch(res)
         out.update({"ttp_median": ttp["median"] if ttp["count"] else None, "ttp_count": ttp["count"] or None})
@@ -539,7 +572,8 @@ def write_summary_sheet(ws, res: ScanResult, account_name: str, ops, kit):
         patch_link_row = kv("Patching", "not checked: the patch or instance data wasn't read ->"
                             if now.get("cov_compliance_pct") == 0 else
                             f"{figure_text(now, 'compliance_pct', pct)} of scanned instances compliant; "
-                            f"{figure_text(now, 'critical', d['critical'])} critical missing; "
+                            f"{figure_text(now, 'critical', d['critical'])} "
+                            f"critical {'non-compliant' if 'CriticalMissing' in unconfirmed_counts(res) else 'missing'}; "
                             f"{figure_text(now, 'not_managed', dict(d['status'])['Not managed (no SSM agent)'])} "
                             "not managed ->")
         clause, _ = compliance_na_clause(res, now)
@@ -549,8 +583,8 @@ def write_summary_sheet(ws, res: ScanResult, account_name: str, ops, kit):
         os_link_row = kv("Operating systems", "OS Summary ->")
     if "software_inventory" in res.rows:
         running = [r for r in res.rows.get("ec2_instances", []) if r.get("State") == "running"]
-        with_sw = {r["InstanceId"] for r in res.rows["software_inventory"]}
-        covered = sum(r["InstanceId"] in with_sw for r in running)
+        with_sw = {_instance(res, r) for r in res.rows["software_inventory"]}
+        covered = sum(_instance(res, r) in with_sw for r in running)
         kv("Installed software", f"{covered} of {len(running)} running instances inventoried")
         explain("Software is read through Systems Manager, so instances it cannot reach are missing from the inventory.")
         if res.rows["software_inventory"]:
@@ -628,8 +662,17 @@ def write_summary_sheet(ws, res: ScanResult, account_name: str, ops, kit):
     if len(accounts) > 1:
         count_table("By account", per_account)
     if nothing:     # one short list instead of a tab each
+        from .coverage import asked, extent, not_offered
+        skipped = [c for c in nothing if asked(res, c.key)      # not offered, or no FIPS endpoint: not "none"
+                   and (not_offered(res, (c.key,)) or extent(res, (c.key,)) == "none")]
+        found = [c for c in nothing if c not in skipped]
         ws.append(())
-        para(f"Nothing found ({len(nothing)}): {', '.join(c.title for c in nothing)}", Font(bold=True, color="666666"))
+        if found:
+            para(f"Nothing found ({len(found)}): {', '.join(c.title for c in found)}", Font(bold=True, color="666666"))
+        if skipped:
+            para(f"Not checked ({len(skipped)}): {', '.join(c.title for c in skipped)}. AWS doesn't offer these here, "
+                 "or they were skipped on purpose; the Scan Errors workbook says why.",
+                 Font(bold=True, color="9C5700"))
         para("No sheet is written for these (or for services not enabled in the scanned regions). A scan setting "
              "keeps a sheet for every type; see the README.", Font(italic=True, color="999999"))
 

@@ -19,6 +19,10 @@ run) for an account and region, the previous findings and patch first-seen dates
 forward unchanged and reported as "not re-checked", not "resolved", so a throttled or denied region
 neither closes findings nor resets patch aging.
 
+Older input: a combine can include an account scanned before the scan its saved history came from
+("taken_by_account"). The saved history is then the newer truth for that account: the older scan closes
+nothing, changes no status and is not saved over it.
+
 IP history: every IP address seen on an EC2 instance is kept for one year (IP_HISTORY_DAYS) with the
 instance and the first and last date seen, so an address a vulnerability scanner reported can be traced to
 the instance that held it, even after the address moved or the instance was terminated. AWS lists no past
@@ -34,7 +38,7 @@ import os
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
-from .coverage import requested_accounts, scan_day, was_read
+from .coverage import of as coverage_of, observed_at, requested_accounts, scan_day, was_read
 from .runner import ScanResult
 from .util import file_part, inside, join, own_only
 
@@ -52,7 +56,13 @@ def _key(res: ScanResult, accounts=None) -> str:
 
 
 def patch_key(row: dict) -> str:
-    return f"{row.get('Account', '')}|{row.get('InstanceId', '')}|{row.get('Title', '')}|{row.get('KBId', '')}"
+    # the Region goes at the end: keys saved before it was part of them are the same without it
+    key = f"{row.get('Account', '')}|{row.get('InstanceId', '')}|{row.get('Title', '')}|{row.get('KBId', '')}"
+    return f"{key}|{row['Region']}" if row.get("Region") else key
+
+
+def status_key(row: dict) -> str:
+    return f"{row.get('Account', '')}|{row.get('InstanceId', '')}|{row.get('Region', '')}"
 
 
 def finding_key(f) -> str:
@@ -74,7 +84,7 @@ def ip_key(account, region, instance_id, ip) -> str:
     return f"{account}|{region}|{instance_id}|{ip}"
 
 
-def merge_ip_history(res: ScanResult, previous: list, today: date) -> list:
+def merge_ip_history(res: ScanResult, previous: list, today: date, stale=()) -> list:
     """The previous IP entries plus this run's: [{ip, type, instance_id, name, account, region, vpc_id,
     first_seen, last_seen, state, status}]. Entries not seen for IP_HISTORY_DAYS are dropped."""
     merged: dict = {}
@@ -82,7 +92,7 @@ def merge_ip_history(res: ScanResult, previous: list, today: date) -> list:
         if isinstance(e, dict) and all(e.get(k) for k in ("ip", "instance_id", "last_seen")):
             merged[ip_key(e.get("account", ""), e.get("region", ""), e["instance_id"], e["ip"])] = dict(e)
     rows = res.rows.get("ec2_instances", [])
-    present = {f"{r.get('Account', '')}|{r.get('InstanceId', '')}" for r in rows}
+    present = {(str(r.get("Account", "")), r.get("Region", ""), r.get("InstanceId", "")) for r in rows}
     scanned = set(res.regions or [])
     seen = set()
     for r in rows:
@@ -90,11 +100,14 @@ def merge_ip_history(res: ScanResult, previous: list, today: date) -> list:
             k = ip_key(r.get("Account", ""), r.get("Region", ""), r.get("InstanceId", ""), x["ip"])
             old = merged.get(k, {})
             now = scan_day(res, r.get("Account")).isoformat()
+            seen.add(k)
+            if old and str(r.get("Account", "")) in stale:     # the saved entry is newer than this scan
+                merged[k] = {**old, "status": CURRENT}
+                continue
             merged[k] = {"ip": x["ip"], "type": x["type"], "instance_id": r.get("InstanceId", ""),
                          "name": r.get("Name") or "", "account": r.get("Account", ""), "region": r.get("Region", ""),
                          "vpc_id": r.get("VpcId") or "", "first_seen": old.get("first_seen") or now,
                          "last_seen": now, "state": r.get("State") or "", "status": CURRENT}
-            seen.add(k)
     cutoff = (today - timedelta(days=IP_HISTORY_DAYS)).isoformat()
     for k in list(merged):
         e = merged[k]
@@ -102,10 +115,11 @@ def merge_ip_history(res: ScanResult, previous: list, today: date) -> list:
             continue
         if str(e.get("last_seen", "")) < cutoff:
             del merged[k]
-        elif (unread(res, ("ec2_instances",), e.get("account", ""), e.get("region", ""))
+        elif (str(e.get("account", "")) in stale
+              or unread(res, ("ec2_instances",), e.get("account", ""), e.get("region", ""))
               or e.get("region") not in scanned):
-            e["status"] = NOT_RECHECKED          # not read or not scanned: no evidence the address moved
-        elif f"{e.get('account', '')}|{e['instance_id']}" not in present:
+            e["status"] = NOT_RECHECKED          # not read, not scanned or older data: no evidence it moved
+        elif (str(e.get("account", "")), e.get("region", ""), e["instance_id"]) not in present:
             e["status"] = GONE
         else:
             e["status"] = NOT_CURRENT
@@ -113,12 +127,12 @@ def merge_ip_history(res: ScanResult, previous: list, today: date) -> list:
 
 
 def last_known_ips(entries: list) -> dict:
-    """(account, instance id) -> "ADDRESS (TYPE, last seen DATE)" for the addresses it no longer holds,
+    """(account, Region, instance id) -> "ADDRESS (TYPE, last seen DATE)" for the addresses it no longer holds,
     most recently seen first."""
     by: dict = {}
     for e in entries:
         if e.get("status") != CURRENT:
-            by.setdefault((str(e.get("account", "")), e["instance_id"]), []).append(e)
+            by.setdefault((str(e.get("account", "")), e.get("region", ""), e["instance_id"]), []).append(e)
     return {k: join(f"{e['ip']} ({e.get('type', '')}, last seen {e['last_seen']})"
                     for e in sorted(v, key=lambda e: e["last_seen"], reverse=True)) for k, v in by.items()}
 
@@ -132,21 +146,24 @@ def _day(v, size=10) -> bool:
 
 
 def _well_formed(prev) -> bool:
-    """Is this the shape save() writes? A missing part or an empty value is fine (older releases wrote fewer, and
-    one odd finding must not cost the whole history); a wrong type isn't."""
+    """Is this the shape save() writes? Every release wrote "taken" and "findings", so a file without them is not a
+    snapshot. Any other missing part or an empty value is fine (older releases wrote fewer, and one odd finding
+    must not cost the whole history); a wrong type isn't."""
     def mapping(v):
         return isinstance(v, dict) and all(isinstance(x, (str, type(None))) for x in v.values())
 
     def texts(e, *need):
         return isinstance(e, dict) and all(isinstance(e.get(k), str) for k in need)
-    if not isinstance(prev, dict):
+    if not isinstance(prev, dict) or not isinstance(prev.get("taken"), str) or "findings" not in prev:
         return False
     part = lambda key, kind: prev.get(key, kind())    # noqa: E731
     seen, findings, ips = part("patch_first_seen", dict), part("findings", list), part("ip_history", list)
     summary = part("summary", dict)
     return (mapping(seen) and all("|" in k and _day(v, None) for k, v in seen.items())
             and all(mapping(part(k, dict)) for k in ("patch_region", "patch_meta", "status"))
-            and isinstance(part("taken", str), str)
+            and isinstance(part("accounts", list), list) and all(isinstance(a, str) for a in part("accounts", list))
+            and mapping(part("taken_by_account", dict))
+            and all(v is None or _day(v) for v in part("taken_by_account", dict).values())
             and isinstance(summary, dict)        # every figure but the status is compared as a number
             and all(k == "status" or v is None or isinstance(v, (int, float)) for k, v in summary.items())
             and isinstance(part("patch_fixed", list), list)
@@ -185,6 +202,74 @@ def _load(res: ScanResult, path: Path) -> tuple[dict | None, bool]:
     return None, safe
 
 
+def _stamp(value) -> datetime | None:
+    try:
+        t = datetime.fromisoformat(str(value))
+    except ValueError:
+        return None
+    return (t if t.tzinfo else t.replace(tzinfo=timezone.utc)).replace(microsecond=0)
+
+
+def _times(res: ScanResult, prev: dict | None) -> tuple[dict, list]:
+    """(account -> when the history's data for it was taken, accounts this run scanned before that)."""
+    saved = (prev or {}).get("taken_by_account")
+    if saved is None:          # snapshots from before the per-account times
+        saved = {a: prev.get("taken") for a in prev.get("accounts") or []} if prev else {}
+    times = {str(a): t for a, t in saved.items() if _stamp(t)}
+    stale = []
+    cov = coverage_of(res)
+    for account in requested_accounts(res):
+        if not cov.get(account, {}).get("read"):
+            continue                                  # not reached: the saved time stays
+        now, then = observed_at(res, account).replace(microsecond=0), _stamp(times.get(account))
+        if then and now < then:
+            stale.append(account)
+        else:
+            times[account] = now.isoformat(timespec="seconds")
+    return times, stale
+
+
+def _with_regions(res: ScanResult, seen: dict, regions: dict, meta: dict) -> tuple[dict, dict, dict]:
+    """The saved patch dates, Regions and severities under today's keys (see patch_key). A key saved before the
+    Region was part of it gets its saved Region; with none saved, the Region of the one current instance it can be."""
+    here: dict = {}
+    for r in res.rows.get("patch_details", []) + res.rows.get("ec2_instances", []):
+        here.setdefault((str(r.get("Account", "")), r.get("InstanceId")), set()).add(r.get("Region", ""))
+    out_seen, out_regions, out_meta = {}, {}, {}
+    for k, first in seen.items():
+        region, new = regions.get(k), k
+        if not (region and k.count("|") >= 4 and k.endswith(f"|{region}")):
+            if region is None:
+                found = here.get(tuple(k.split("|")[:2]), set())
+                region = next(iter(found)) if len(found) == 1 else None
+            if region:
+                new = f"{k}|{region}"
+        out_seen[new] = min(str(first), str(out_seen.get(new, first)))
+        if region is not None:
+            out_regions[new] = region
+        if k in meta:
+            out_meta[new] = meta[k]
+    return out_seen, out_regions, out_meta
+
+
+def _regions_on_record(res: ScanResult, prev: dict) -> dict:
+    """(account, instance ID) -> the Regions anything saved or current places the instance in."""
+    out: dict = {}
+
+    def note(account, instance_id, region):
+        if region:
+            out.setdefault((str(account), str(instance_id)), set()).add(str(region))
+    for k, region in (prev.get("patch_region") or {}).items():
+        note(*k.split("|")[:2], region)
+    for e in prev.get("ip_history") or []:
+        note(e.get("account", ""), e.get("instance_id", ""), e.get("region"))
+    for f in prev.get("findings") or []:
+        note(f["key"].split("|")[0], f.get("resource"), f.get("region"))
+    for r in res.rows.get("ec2_instances", []):
+        note(r.get("Account", ""), r.get("InstanceId"), r.get("Region"))
+    return out
+
+
 def apply_history(res: ScanResult, folder: Path) -> None:
     """Load the previous snapshot and stamp first-seen dates on missing patches."""
     path = inside(folder, folder / f"{_key(res)}.json")
@@ -196,8 +281,11 @@ def apply_history(res: ScanResult, folder: Path) -> None:
         prev, safe = _load(res, old_path)[0], True
         old_trend = str(old_path.with_name(old_path.stem + "-trend.jsonl"))
     today = res.started.astimezone(timezone.utc).date()
-    seen = (prev or {}).get("patch_first_seen", {})
-    prev_region = (prev or {}).get("patch_region", {})
+    times, stale = _times(res, prev)
+    raw_seen = (prev or {}).get("patch_first_seen", {})
+    raw_region = (prev or {}).get("patch_region", {})
+    raw_meta = (prev or {}).get("patch_meta") or {}
+    seen, prev_region, prev_meta = _with_regions(res, raw_seen, raw_region, raw_meta)
     first_seen, region_of = {}, {}
     for r in res.rows.get("patch_details", []):
         if r.get("State") in ("Missing", "Failed"):
@@ -210,7 +298,10 @@ def apply_history(res: ScanResult, folder: Path) -> None:
             r["FirstSeenMissing"] = first
             r["DaysMissing"] = max(0, (day - date.fromisoformat(first)).days)
     # patches we couldn't re-read this run keep their first-seen date (aging must not restart)
-    observed = {(str(r.get("Account", "")), r.get("InstanceId")) for r in res.rows.get("patch_details", [])}
+    observed = {(str(r.get("Account", "")), r.get("Region", ""), r.get("InstanceId"))
+                for r in res.rows.get("patch_details", [])}
+    observed_ids = {(account, iid) for account, _, iid in observed}
+    on_record = _regions_on_record(res, prev or {})
     carried = {}
     for k, first in seen.items():
         if k in first_seen:
@@ -219,14 +310,15 @@ def apply_history(res: ScanResult, folder: Path) -> None:
         region = prev_region.get(k)
         if region is not None:
             keep = unread(res, ("patch_details",), acct, region)
-        else:   # snapshot from before regions were recorded: keep it if the instance wasn't read at all
-            keep = (acct, iid) not in observed and unread(res, ("patch_details",), acct, "global")
+        else:   # snapshot from before regions were recorded: drop it only when this instance's patches were read,
+            found = on_record.get((acct, iid))        # or every Region it is known in was
+            keep = (acct, iid) not in observed_ids and (
+                not found or any(unread(res, ("patch_details",), acct, x) for x in found))
         if keep:
             carried[k] = first
             if region is not None:
                 region_of[k] = region
     # severity of each patch still missing (for the time-to-patch buckets); carried patches keep theirs
-    prev_meta = (prev or {}).get("patch_meta") or {}
     meta = {k: prev_meta[k] for k in carried if k in prev_meta}
     for r in res.rows.get("patch_details", []):
         if r.get("State") in ("Missing", "Failed"):
@@ -242,7 +334,8 @@ def apply_history(res: ScanResult, folder: Path) -> None:
         if k in first_seen or k in carried:
             continue
         acct, iid = k.split("|")[:2]
-        if (acct, iid) not in read_now:
+        region = prev_region.get(k)
+        if acct in stale or not ((acct, region, iid) in read_now if region is not None else (acct, iid) in observed_ids):
             continue
         day = scan_day(res, acct)
         try:
@@ -251,13 +344,25 @@ def apply_history(res: ScanResult, folder: Path) -> None:
             continue
         fixed_list.append({"key": k, "severity": str(prev_meta.get(k) or "Unspecified"), "first_seen": first,
                            "fixed": day.isoformat(), "days": max(0, days)})
-    ips = merge_ip_history(res, (prev or {}).get("ip_history", []), today)
+    first_seen = {**carried, **first_seen}
+    if stale:       # the saved patch dates of these accounts are newer than this scan: keep them exactly
+        for new, old in ((first_seen, raw_seen), (region_of, raw_region), (meta, raw_meta)):
+            for k in [k for k in new if k.split("|")[0] in stale]:
+                del new[k]
+            new.update({k: v for k, v in old.items() if k.split("|")[0] in stale})
+    ips = merge_ip_history(res, (prev or {}).get("ip_history", []), today, stale)
     known = last_known_ips(ips)
     for r in res.rows.get("ec2_instances", []):
-        r["LastKnownIps"] = known.get((str(r.get("Account", "")), r.get("InstanceId", "")), "")
-    res.extras["history"] = {"path": str(path), "previous": prev, "save": safe, "old_trend": old_trend, "first_seen": {**carried, **first_seen},
+        r["LastKnownIps"] = known.get((str(r.get("Account", "")), r.get("Region", ""), r.get("InstanceId", "")), "")
+    res.extras["history"] = {"path": str(path), "previous": prev, "save": safe, "old_trend": old_trend, "first_seen": first_seen,
+                             "taken_by_account": times, "stale": stale,
                              "patch_region": region_of, "carried_patches": len(carried), "ip_history": ips,
                              "patch_meta": meta, "patch_fixed": fixed_list}
+    for account in stale:
+        res.errors.append({"Account": account, "Collector": "history", "Region": "global", "Severity": "info",
+                           "Code": "OlderThanHistory",
+                           "Message": "This scan is older than the saved history for the account, so it closed nothing "
+                                      "and changed no saved status or patch date."})
 
 
 UNKNOWN_STATUS = "Unknown (patch data unreadable)"
@@ -267,7 +372,8 @@ def changes(res: ScanResult, findings, status_rows: list[dict], summary: dict, c
     """Differences from the previous sitrep (None when there is no history).
 
     A previous finding that is gone is "resolved" only when its check's source data was read this
-    run for that account and region; otherwise it is "not re-checked" and carried forward."""
+    run for that account and region; otherwise it is "not re-checked" and carried forward. An account
+    scanned before its saved history (apply_history's "stale") has nothing new, resolved or changed."""
     from .opschecks import PUBLIC_CHECK, PUBLIC_SOURCES
     h = res.extras.get("history")
     if not h:
@@ -286,7 +392,9 @@ def changes(res: ScanResult, findings, status_rows: list[dict], summary: dict, c
     sources = {c.check: c.sources for c in checks
                if not c.not_checked or c.not_checked.startswith(("source data incomplete", "not read: left out"))}
     before = _by_identity(prev.get("findings", []))
-    out["new"] = [f for (k, t), f in current.items() if (k, t) not in before and (k, "") not in before]
+    stale = set(h.get("stale") or ())
+    out["new"] = [f for (k, t), f in current.items()
+                  if (k, t) not in before and (k, "") not in before and f.account not in stale]
     for (k, t), f in before.items():
         if (k, t) in current or (not t and k in keys):
             continue
@@ -296,25 +404,65 @@ def changes(res: ScanResult, findings, status_rows: list[dict], summary: dict, c
             own = [PUBLIC_SOURCES[t]]       # up to 0.36.0 the saved inputs left out three of the collectors
         if src is not None and isinstance(own, list) and own and all(isinstance(s, str) for s in own):
             src = own
-        if src is None or unread(res, src, f.get("account", ""), f.get("region", "")):
+        if f.get("account") in stale or src is None or unread(res, src, f.get("account", ""), f.get("region", "")):
             out["not_rechecked"].append(f)      # unknown check or unread data: not evidence of a fix
         else:
             out["resolved"].append(f)
     h["carried_findings"] = out["not_rechecked"]
-    old_status = prev.get("status", {})
-    h["carried_status"] = {}
-    denied = {str(e.get("Account")) for e in res.errors if e.get("Collector") == "account-access"}
-    h["carried_status"].update({k: v for k, v in old_status.items() if k.split("|")[0] in denied})
+    old_status = _saved_status(res, prev, status_rows)
     for r in status_rows:
-        k = f"{r.get('Account', '')}|{r['InstanceId']}"
+        k = status_key(r)
         was = old_status.get(k)
-        if was and r["PatchStatus"] == UNKNOWN_STATUS:
-            h["carried_status"][k] = was        # unread now: keep the last known status
+        if str(r.get("Account", "")) in stale:
             continue
-        if was and was != r["PatchStatus"]:
+        if was and was != r["PatchStatus"] and r["PatchStatus"] != UNKNOWN_STATUS:
             out["status"].append({"InstanceId": r["InstanceId"], "Name": r.get("Name", ""),
                                   "Account": r.get("Account", ""), "Region": r.get("Region", ""),
                                   "Was": was, "Now": r["PatchStatus"]})
+    return out
+
+
+def _saved_status(res: ScanResult, prev: dict, status_rows: list[dict]) -> dict:
+    """The saved patch statuses under status_key. A key saved without a Region takes the Region of the one current
+    row with that account and instance, else any Region the history places the instance in."""
+    here: dict = {}
+    for r in status_rows:
+        here.setdefault((str(r.get("Account", "")), str(r["InstanceId"])), set()).add(str(r.get("Region", "")))
+    on_record = _regions_on_record(res, prev)
+    out, without = {}, []
+    for k, v in (prev.get("status") or {}).items():
+        parts = k.split("|")
+        if len(parts) > 2 and parts[2]:
+            out[k] = v
+        else:
+            without.append((parts[0], parts[1] if len(parts) > 1 else "", v))
+    for account, iid, v in without:
+        now = here.get((account, iid), set())
+        if len(now) > 1:
+            continue                    # can't tell which one it was: each is saved under its own key now
+        for region in now or on_record.get((account, iid)) or {""}:
+            out.setdefault(f"{account}|{iid}|{region}", v)
+    return out
+
+
+def _status_to_save(res: ScanResult, h: dict, status_rows: list[dict]) -> dict:
+    """This run's statuses, plus each saved one that nothing read here disproves."""
+    prev = h.get("previous") or {}
+    stale = set(h.get("stale") or ())
+    old = _saved_status(res, prev, status_rows)
+    out = {}
+    for r in status_rows:
+        out[status_key(r)] = r["PatchStatus"]
+        if r["PatchStatus"] == UNKNOWN_STATUS and status_key(r) in old:
+            out[status_key(r)] = old[status_key(r)]         # unread now: keep the last known status
+    for k, v in old.items():
+        account, _, region = (k.split("|") + ["", ""])[:3]
+        if k not in out and not (region and all(was_read(res, (c,), account, region)
+                                                 for c in ("patch_compliance", "ec2_instances"))):
+            out[k] = v
+    if stale:                  # an older scan: the saved statuses stand
+        out = {k: v for k, v in out.items() if k.split("|")[0] not in stale}
+        out.update({k: v for k, v in (prev.get("status") or {}).items() if k.split("|")[0] in stale})
     return out
 
 
@@ -336,19 +484,22 @@ def save(res: ScanResult, findings, status_rows: list[dict], summary: dict) -> P
     if not h or not h.get("save", True):
         return None
     path = Path(h["path"])
+    stale = set(h.get("stale") or ())          # for these accounts the saved findings are kept, not this run's
+    kept = [f for f in h.get("carried_findings", []) if f.get("account") not in stale]
+    older = [f for f in (h.get("previous") or {}).get("findings", []) if f.get("account") in stale]
     snap = {
         "version": VERSION,
         "taken": res.started.astimezone(timezone.utc).isoformat(timespec="seconds"),
         "accounts": sorted(res.accounts or [res.account]),
+        "taken_by_account": h.get("taken_by_account", {}),
         "summary": summary,
         "findings": [{"key": finding_key(f), "resource_type": f.resource_type, "severity": f.severity,
                       "category": f.category, "check": f.check,
                       "resource": str(f.resource), "name": f.name, "account": f.account, "region": f.region,
                       "detail": f.detail, "first_seen": first_seen_of(res, f), "inputs": list(f.inputs)}
-                     for f in findings]
-        + [dict(f, carried=True) for f in h.get("carried_findings", [])],
-        "status": {**{f"{r.get('Account', '')}|{r['InstanceId']}": r["PatchStatus"] for r in status_rows},
-                   **h.get("carried_status", {})},
+                     for f in findings if f.account not in stale]
+        + [dict(f, carried=True) for f in kept] + older,
+        "status": _status_to_save(res, h, status_rows),
         "patch_first_seen": h["first_seen"],
         "patch_region": h.get("patch_region", {}),
         "patch_meta": h.get("patch_meta", {}),

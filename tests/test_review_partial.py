@@ -176,13 +176,13 @@ def test_a_region_with_one_other_failure_is_not_called_closed():
     assert mark_policy_blocked(res) == [] and scan_status(res) != "Complete"
 
 
-@pytest.mark.parametrize("message, severity", [("The security token included in the request is invalid.", "error"),
-                                               ("This service is not enabled", "info")])
-def test_a_refused_token_is_an_error(message, severity):
+@pytest.mark.parametrize("message", ["The security token included in the request is invalid.",
+                                     "This service is not enabled"])
+def test_a_refused_token_is_an_error(message):
     res = run_scan(_Aws(_denied(message, "UnrecognizedClientException")), select(["vpcs"]), [REGION], quiet=True)
-    assert [e["Severity"] for e in res.errors] == [severity]
+    assert [e["Severity"] for e in res.errors] == ["error"]      # the code can mean bad keys either way
     res.rows["vpcs"] = [_row(VpcId="vpc-1")]            # something else was read
-    assert scan_status(res) == ("Partial" if severity == "error" else "Complete")
+    assert scan_status(res) == "Partial"
 
 
 # ---- the calls themselves -----------------------------------------------------------------------------
@@ -227,7 +227,8 @@ NONE_SET = _denied("none", "NoSuchPublicAccessBlockConfiguration")
     (_bucket(policy=True), {"RestrictPublicBuckets": True}, None, 1),
     (_bucket(policy=True, acl=True), {"IgnorePublicAcls": True}, "policy", 1),
     (_bucket(policy=True, acl=True), {"RestrictPublicBuckets": True}, "ACL", 1),
-    (_bucket(acl=True), _denied("no"), "ACL", 1),       # not readable: still reported
+    (_bucket(acl=True), _denied("no"),                 # not readable: still reported, as unconfirmed
+     "ACL (not confirmed: the account-wide Block Public Access setting was not read)", 1),
     (_bucket(), NONE_SET, None, 0),
 ])
 def test_block_public_access_cancels_a_public_bucket(bucket, account, public, calls):

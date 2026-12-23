@@ -7,15 +7,15 @@ be read, the instance is listed as Unknown so a permissions gap never looks like
 from __future__ import annotations
 
 from .coverage import was_read
+from .patching import instance_key
 from .runner import ScanResult
 from .util import days_since
 
 OFFLINE = ("ConnectionLost", "Inactive")
 
 
-def _ec2(res: ScanResult) -> dict[tuple[str, str], dict]:
-    return {(i.get("Account") or res.account, i["InstanceId"]): i for i in res.rows.get("ec2_instances", [])
-            if i.get("State") != "terminated"}
+def _ec2(res: ScanResult) -> dict[tuple[str, str, str], dict]:
+    return {instance_key(res, i): i for i in res.rows.get("ec2_instances", []) if i.get("State") != "terminated"}
 
 
 def managed_rows(res: ScanResult) -> list[dict]:
@@ -23,7 +23,7 @@ def managed_rows(res: ScanResult) -> list[dict]:
     rows = []
     for n in res.rows.get("ssm_managed_nodes", []):
         acct = n.get("Account") or res.account
-        i = ec2.get((acct, n["InstanceId"]), {})
+        i = ec2.get(instance_key(res, n), {})
         ping = n.get("PingStatus", "")
         health = ("Offline - agent not checking in" if ping in OFFLINE else
                   "Agent out of date" if n.get("AgentLatest") is False else "Healthy")
@@ -58,10 +58,11 @@ def unmanaged_rows(res: ScanResult) -> list[dict]:
     """EC2 instances that Systems Manager doesn't know about, with the likely cause and the fix."""
     if "ssm_managed_nodes" not in res.rows:
         return []
-    known = {(n.get("Account") or res.account, n["InstanceId"]) for n in res.rows.get("ssm_managed_nodes", [])}
+    known = {instance_key(res, n) for n in res.rows.get("ssm_managed_nodes", [])}
     rows = []
-    for (acct, iid), i in _ec2(res).items():
-        if (acct, iid) in known:
+    for key, i in _ec2(res).items():
+        acct, _, iid = key
+        if key in known:
             continue
         region = i.get("Region", "")
         if not was_read(res, ("ssm_managed_nodes",), acct, region, partial=True):

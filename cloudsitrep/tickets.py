@@ -263,38 +263,45 @@ class _Instances:
     (found on a real account: a patch install aimed at stopped, unmanaged instances)."""
 
     def __init__(self, res: ScanResult):
-        self.ec2 = {(str(r.get("Account", res.account)), r.get("InstanceId")): r
-                    for r in res.rows.get("ec2_instances", [])}
-        self.managed = {(str(r.get("Account", res.account)), r.get("InstanceId")): r.get("SSMAgent", "")
-                        for r in res.rows.get("patch_compliance", [])}
+        def at(r):          # the same ID can exist in two accounts or two Regions
+            return str(r.get("Account", res.account)), r.get("Region") or "", r.get("InstanceId")
+        self.ec2 = {at(r): r for r in res.rows.get("ec2_instances", [])}
+        self.managed = {at(r): r.get("SSMAgent", "") for r in res.rows.get("patch_compliance", [])}
         self.ssm_read = "patch_compliance" in res.rows
         self.ssm_unread = {(str(e.get("Account", res.account)), e.get("Region", "")) for e in res.errors
                            if e.get("Collector") == "patch_compliance" and e.get("Severity") != "info"}
         self.account = res.account
         # owner of each instance, from the zombie rows too (a cost-only scan has no inventory)
-        self.zombie_owner = {(str(r.get("Account", res.account)), r.get("InstanceId")): r.get("_replaced_by", "")
-                             for r in res.rows.get("zombie_instances", [])}
+        self.zombie_owner = {at(r): r.get("_replaced_by", "") for r in res.rows.get("zombie_instances", [])}
+
+    def key(self, f) -> tuple:
+        return str(f.account or self.account), f.region or "", str(f.resource)
+
+    def look(self, rows: dict, f, default=None):
+        """The finding's instance in `rows`; a row that carries no Region matches any."""
+        account, region, iid = self.key(f)
+        return rows.get((account, region, iid), rows.get((account, "", iid), default))
 
     def row(self, f) -> dict:
-        return self.ec2.get((str(f.account or self.account), str(f.resource))) or {}
+        return self.look(self.ec2, f) or {}
 
     def owner(self, f) -> str:
         from .morechecks import replaced_by
-        return replaced_by(self.row(f)) or self.zombie_owner.get((str(f.account or self.account), str(f.resource)), "")
+        return replaced_by(self.row(f)) or self.look(self.zombie_owner, f, "")
 
     def can_run_command(self, f) -> bool:
-        key = (str(f.account or self.account), str(f.resource))
-        inst = self.ec2.get(key)
+        key = self.key(f)
+        inst = self.row(f)
         if inst and inst.get("State") and inst.get("State") != "running":
             return False
         if self.ssm_read and (key[0], f.region) not in self.ssm_unread:
-            if key not in self.managed or self.managed[key] in ("ConnectionLost", "Inactive"):
+            ping = self.look(self.managed, f)
+            if ping is None or ping in ("ConnectionLost", "Inactive"):
                 return False
         return True
 
     def has_profile(self, f) -> bool:
-        inst = self.ec2.get((str(f.account or self.account), str(f.resource)))
-        return bool(inst and inst.get("IamInstanceProfile"))
+        return bool(self.row(f).get("IamInstanceProfile"))
 
 
 def _no_command(inst: _Instances, f) -> bool:

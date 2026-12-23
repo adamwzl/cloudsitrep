@@ -13,7 +13,7 @@ import calendar
 import re
 from datetime import datetime, timedelta, timezone
 
-from .coverage import was_read
+from .coverage import scan_time, was_read
 from .runner import ScanResult
 
 COVERAGE_ORDER = ("Not scheduled", "Scan only", "Schedule disabled", "Unknown (schedule data unreadable)",
@@ -189,10 +189,10 @@ def _earliest(hits: list[dict]) -> str:
 
 
 def coverage_rows(res: ScanResult, now: datetime | None = None) -> list[dict]:
-    """One row per EC2 instance (not terminated): what patches it, when, and whether it reboots."""
-    from .patching import status_rows
-    now = now or res.started
-    status = {(str(r.get("Account")), r["InstanceId"]): r for r in status_rows(res)} \
+    """One row per EC2 instance (not terminated): what patches it, when, and whether it reboots. Schedules are
+    judged at `now`, by default when the instance's own account was scanned (a combine mixes scan times)."""
+    from .patching import instance_key, status_rows
+    status = {instance_key(res, r): r for r in status_rows(res)} \
         if "patch_compliance" in res.rows else {}
     scheds = res.rows.get("patch_schedules", [])
     rows = []
@@ -201,9 +201,10 @@ def coverage_rows(res: ScanResult, now: datetime | None = None) -> list[dict]:
             continue
         acct, region = str(inst.get("Account", res.account)), inst.get("Region", "")
         hits, unknown, disabled = [], False, False
+        when = now or scan_time(res, acct)
         for s in scheds:
             if (not s.get("Patching") or str(s.get("Account", acct)) != acct or s.get("Region") != region
-                    or not is_schedule(s, now)):
+                    or not is_schedule(s, when)):
                 continue
             for run in s.get("_runs") or []:
                 got = [matches(ts, inst) for ts in run.get("targets") or [None]]
@@ -217,7 +218,7 @@ def coverage_rows(res: ScanResult, now: datetime | None = None) -> list[dict]:
                         nxt = f"{str(s['NextRun'])[:16].replace('T', ' ')} {s.get('Timezone') or 'UTC'}"
                         nxt_dt = _window_next_utc(s["NextRun"], s.get("Timezone"))
                     else:
-                        calc = next_run(str(s.get("Schedule", "")), now, run.get("last"))
+                        calc = next_run(str(s.get("Schedule", "")), when, run.get("last"))
                         nxt = calc.strftime("%Y-%m-%d %H:%M UTC") if calc else ""
                         nxt_dt = (calc if calc.tzinfo else calc.replace(tzinfo=timezone.utc)) if calc else None
                     hits.append({"name": s.get("Name") or s.get("Id"), "type": s.get("Type", ""),
@@ -240,7 +241,7 @@ def coverage_rows(res: ScanResult, now: datetime | None = None) -> list[dict]:
             cov = "Schedule disabled"
         else:
             cov = "Not scheduled"
-        st = status.get((acct, inst["InstanceId"]), {})
+        st = status.get(instance_key(res, inst), {})
         missing = st.get("MissingCount") if isinstance(st.get("MissingCount"), int) else ""
         reboot = sorted({h["reboot"] for h in installs})
         rows.append({

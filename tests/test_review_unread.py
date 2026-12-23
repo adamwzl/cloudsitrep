@@ -147,12 +147,33 @@ def test_unreadable_bucket_settings_are_not_counted_as_fine(monkeypatch):
 
 def test_every_bucket_is_listed_in_pages():
     from cloudsitrep.collectors.storage import _buckets as listed
-    from botocore.stub import Stubber
-    s3 = boto3.client("s3", region_name=REGION)
-    with Stubber(s3) as stub:
-        stub.add_response("list_buckets", {"Buckets": [{"Name": "a"}], "ContinuationToken": "t"}, {"MaxBuckets": 1000})
-        stub.add_response("list_buckets", {"Buckets": [{"Name": "b"}]}, {"MaxBuckets": 1000, "ContinuationToken": "t"})
-        assert [b["Name"] for b in listed(s3)] == ["a", "b"]
+    asked = []
+
+    class Paged:
+        def can_paginate(self, name):
+            return name == "list_buckets"
+
+        def get_paginator(self, name):
+            def paginate(**kw):
+                asked.append(kw)
+                return iter([{"Buckets": [{"Name": "a"}]}, {"Buckets": [{"Name": "b"}]}, {}])
+            return type("P", (), {"paginate": staticmethod(paginate)})()
+
+    assert [b["Name"] for b in listed(Paged())] == ["a", "b"]
+    assert asked == [{"PaginationConfig": {"PageSize": 1000}}]
+
+
+def test_an_sdk_without_the_bucket_paginator_lists_in_one_call():
+    from cloudsitrep.collectors.storage import _buckets as listed
+
+    class Legacy:
+        def can_paginate(self, name):
+            return False
+
+        def list_buckets(self):
+            return {"Buckets": [{"Name": "a"}]}
+
+    assert [b["Name"] for b in listed(Legacy())] == ["a"]
 
 
 def _err(collector, msg="Access Denied", code="AccessDenied", severity="partial"):

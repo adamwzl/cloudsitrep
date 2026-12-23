@@ -265,7 +265,7 @@ class AwsContext:
         self._max_attempts = max_attempts
         self.endpoints: set[str] = set()   # every AWS host contacted during this run (audit)
         self.unreachable: set[str] = set() # AWS hosts with no network route (no internet / no VPC endpoint)
-        self.scope: set[str] | None = None # Regions of the authorization-boundary file, when one is in force
+        self.scope: set[str] | None = None # the selected Regions (-r, boundary file); None = every Region
         self.region_problems: list[dict] = []   # what Region discovery could not tell (reported by run_scan)
         self._probe = _Probe()
 
@@ -354,8 +354,14 @@ class AwsContext:
             resp = self.client("ec2", self.home_region).describe_regions(AllRegions=False)
             regions = sorted(r["RegionName"] for r in resp["Regions"]
                              if not in_partition or r["RegionName"] in in_partition)
-            for name in sorted({r["RegionName"] for r in resp["Regions"]} - set(regions)):
-                self._region_problem("info", "UnknownRegion", f"{name} is enabled but this AWS SDK does not know "
+            if not resp["Regions"]:
+                self._region_problem("partial", "EmptyRegionList", "ec2:DescribeRegions returned no Regions, so every "
+                                     "Region the SDK knows was tried instead; enabled Regions may be missing")
+            # a name the SDK files under another partition is not new to it (a simulator lists them all)
+            known = {r for p in self.session.get_available_partitions()
+                     for r in self.session.get_available_regions("ec2", partition_name=p)}
+            for name in sorted({r["RegionName"] for r in resp["Regions"]} - known):
+                self._region_problem("partial", "UnknownRegion", f"{name} is enabled but this AWS SDK does not know "
                                      "it, so it was not scanned; update boto3")
             if regions:
                 return regions

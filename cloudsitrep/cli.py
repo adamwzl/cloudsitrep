@@ -107,7 +107,8 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--no-cost", action="store_true",
                    help="never send a request AWS charges for: no Cost Explorer, CloudWatch metrics or alarms, "
                         "Secrets Manager, KMS, SQS or SNS. The report lists what that leaves out. S3 bucket "
-                        "checks stay (about $0.0003 for 100 buckets)")
+                        "checks stay (about $0.0003 for 100 buckets), but not the account-wide Block Public "
+                        "Access setting, so a bucket listed as public is not confirmed")
 
     sub.add_parser("list", help="list collectors and groups")
     pol = sub.add_parser("policy", help="print a least-privilege read-only IAM policy")
@@ -518,9 +519,12 @@ def _do_scan(profile, regions, services, formats, output, account_name="", worke
             outside = [r for r in asked if r not in in_scope]
             if outside:
                 raise ValueError(f"region(s) {', '.join(outside)} are outside the boundary file {boundary}")
-            ctx.scope = set(in_scope)     # global collectors (S3) keep to it too
+            ctx.scope = set(asked)        # global collectors (S3, Cost Optimization Hub) keep to it too
             return asked
-        return resolve_regions(ctx, regions)
+        asked = resolve_regions(ctx, regions)
+        every = not regions or "all" in [r.strip().lower() for r in regions]      # "us" is a selection
+        ctx.scope = None if every else set(asked)
+        return asked
 
     if not quiet:
         print(f"Report marking: {mark or '(none)'}", file=sys.stderr)

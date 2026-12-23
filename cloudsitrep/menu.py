@@ -473,6 +473,8 @@ def cost_screen(partition: str | None, services: list[str], regions: list[str], 
         keys[p] = [c.key for c in scanned(chosen, p, use_fips)]
     counts = {p: cost_mode.region_count(p, regions) for p in parts}
     lost = [text for k, text in cost_mode.LEFT_OUT.items() if any(k in v for v in keys.values())]
+    if any("s3_buckets" in v for v in keys.values()):
+        lost.append(cost_mode.S3_BLOCK_LOST)
     _title("Scan cost: NO COST or FULL (COST)?",
            "AWS charges a little for some of the requests a full scan makes.")
     _say("The NO COST scan leaves these out (shown as not checked, never as OK):", indent=2)

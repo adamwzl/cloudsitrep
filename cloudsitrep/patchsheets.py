@@ -59,8 +59,9 @@ def write_patch_dashboard(sh, res: ScanResult, Font, head_font, head_fill, link_
     header("Key figures", "Value")
     from .coverage import extent
     from .statusrules import figure_text
-    from .summarysheets import figure_flags
+    from .summarysheets import figure_flags, unconfirmed_counts
     flags = figure_flags(res)
+    upper = unconfirmed_counts(res)     # no Patch Details: "non-compliant" is all that can be said
 
     def marked(label, value):
         """The value, or how much of it was read."""
@@ -74,10 +75,16 @@ def write_patch_dashboard(sh, res: ScanResult, Font, head_font, head_fill, link_
     if "cov_compliance_pct" in flags:
         sh.append(("Not all patch data was read: the fleet status counts above are not the whole fleet.",))
         sh.cell(row=sh.max_row, column=1).font = Font(italic=True, color="C00000")
+    if upper:
+        sh.append(("Patch Details weren't read for every instance: \"non-compliant\" counts also take in patches "
+                   "waiting for a reboot or rejected.",))
+        sh.cell(row=sh.max_row, column=1).font = Font(italic=True, color="C00000")
+    critical, security = (f"{word} patches {'non-compliant' if f'{word}Missing' in upper else 'missing'}"
+                          for word in ("Critical", "Security"))
     pct = "n/a (nothing scanned)" if d["compliance_pct"] is None else f"{d['compliance_pct']}% of {d['scanned']} scanned"
     for label, value in (("Compliance rate (AWS definition: reboot-pending and rejected count as non-compliant)", pct),
-                         ("Critical patches missing", d["critical"]),
-                         ("Security patches missing", d["security"]), ("All missing patches", d["missing"]),
+                         (critical, d["critical"]),
+                         (security, d["security"]), ("All missing patches", d["missing"]),
                          ("Failed patch installs", d["failed"]), ("Instances needing a reboot", d["reboot"]),
                          ("Instances with a rejected patch installed", d["rejected"]),
                          (f"Scans older than {SCAN_STALE_DAYS} days", d["stale"]),
@@ -96,7 +103,8 @@ def write_patch_dashboard(sh, res: ScanResult, Font, head_font, head_fill, link_
             return
         cols = ("Instances", "Compliant", "Non-compliant", "Never scanned", "Not managed", "Critical missing",
                 "Compliance %")
-        header(title, *cols)
+        header(title, *(("Critical non-compliant" if c == "Critical missing" and "CriticalMissing" in upper else c)
+                        for c in cols))
         for r in rows:
             sh.append([r["Group"]] + [r[c] for c in cols])
         sh.append(())

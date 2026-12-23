@@ -4,6 +4,32 @@ All notable changes to CloudSitrep (named CloudCensus before 0.6.0). Dates are U
 
 Builds delivered between 0.1.0 and 0.2.0 still reported version 0.1.0; they are grouped here as 0.1.1.
 
+## [Unreleased]
+
+Fixes from a third outside review. No new permissions.
+
+### Fixed
+
+- **Combining an older scan no longer closes newer findings.** With `combine --history`, a scan older than the saved history for its account now closes nothing, opens nothing as new and changes no saved status or patch date. Scan Errors notes it.
+- **A scan of fewer regions keeps the saved patch status** of servers in the regions it didn't read. It used to drop them, so a later change of status went unreported.
+- **Combined reports judge maintenance windows at each account's own scan time.** A window that had already ended could count as a schedule that installs patches.
+- **Combined costs are added up only for the same month and currency.** Otherwise the Cost Dashboard and the HTML report list each account and say why there is no total. The figure and its month used to depend on the order of the files.
+- **"Missing critical or security patches" counts patches that are really missing or failed**, from Patch Details. AWS's own totals also include patches waiting for a reboot. Where Patch Details weren't read, the report says "non-compliant" or "up to" instead of "missing".
+- **An idle (Red) server needs proof on every metric.** High CPU or network on any day now rules it out even when another metric is missing that day.
+- **`-r` also limits S3 bucket details and Cost Optimization Hub recommendations** to the regions you chose. Recommendations with no region (Savings Plans, Reserved Instances) stay.
+- **Public S3 buckets in a no-cost scan** are listed as Medium, "not confirmed", because the account-wide Block Public Access setting costs money to read. The same applies when the role may not read it.
+- **Exports no longer say "nothing found" for data that wasn't scanned**, for example Missing Patches from a scan without Patch Details.
+- **More scans that missed data are now Partial, not Complete:** a service that answers with a code that can also mean bad credentials, a region AWS lists but the SDK doesn't know, and an empty region list.
+- **Services AWS doesn't offer, or that FIPS mode skips, show as not checked**, not as zero.
+- **A combined report of FIPS and non-FIPS scans says "mixed"** on the Briefing and in the HTML report too.
+- **The same instance ID in two regions** is kept apart in patching, schedules, SSM, disks, software, costs and tickets.
+- **Damaged saved data is refused with its sheet, row and column** instead of failing later in the report. A damaged resume file only reruns its own task, and a history file with nothing but a version in it is set aside as damaged.
+- **The docs now say that a `HubRoleName` pattern trusts every matching role**, not one role.
+
+### Changed
+
+- A scan with `-r` that was interrupted on an earlier version starts over instead of resuming.
+
 ## [0.36.1] - 2026-12-23
 
 ### Fixed

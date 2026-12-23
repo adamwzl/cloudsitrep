@@ -83,7 +83,7 @@ _SETTINGS = ("DefaultEncryption", "Versioning", "PublicAccessBlock", "PolicyIsPu
 def s3_buckets(ctx):
     s3 = ctx.client("s3")
     rows = []
-    scope = getattr(ctx.aws, "scope", None)     # the authorization boundary's Regions, when one is in force
+    scope = getattr(ctx.aws, "scope", None)     # the selected Regions; None = every Region
     outside = unknown = 0
     failed: dict[tuple, tuple] = {}             # (action, code, explicit deny) -> (buckets, first message)
     for b in _buckets(s3):
@@ -113,7 +113,7 @@ def s3_buckets(ctx):
         shown = ", ".join(names[:3]) + (f" and {len(names) - 3} more" if len(names) > 3 else "")
         ctx.note(code, f"{action}: not readable for {len(names)} bucket(s) ({shown}): {message}")
     if outside:
-        ctx.note("BucketsOutsideBoundary", f"{outside} bucket(s) skipped: outside the boundary's Regions"
+        ctx.note("BucketsOutsideBoundary", f"{outside} bucket(s) skipped: outside the selected Regions"
                  + (f" ({unknown} of them because their Region couldn't be read)" if unknown else ""),
                  severity="info", truncated=bool(unknown))
     return rows
@@ -158,7 +158,11 @@ def _mark_blocked(ctx, rows) -> None:
                     left.append((r, setting, mark, words))
     account = _account_block(ctx) if left else None
     for r, setting, mark, words in left:
-        if account and account.get(setting):
+        if account is None:         # not read: it may or may not cancel this, so the row has to say so
+            if not r.get("_block_unread"):
+                r["_block_unread"] = True
+                r["PublicAccessBlock"] = f"{r['PublicAccessBlock']}; account-wide: not read"
+        elif account.get(setting):
             r[mark] = True
             r["PublicAccessBlock"] = f"{r['PublicAccessBlock']}; account-wide: {words}"
 

@@ -16,8 +16,9 @@ one running RED_DAYS days or more with fewer than RED_MIN_DAYS days of metrics, 
 (not a finding). LaunchTime restarts when an instance is stopped and started.
 
 An instance tagged ZombieIgnore=true (case-insensitive) is listed as "Exempt (tag)" and is not a finding.
-A day is counted only when CPU, NetworkIn and NetworkOut all have a value; a metric CloudWatch did not return in
-full is noted as a partial error.
+A day counts as idle or low only when CPU, NetworkIn and NetworkOut all have a value; a metric CloudWatch did not
+return in full is noted as a partial error. Activity that is known still rules out Red when another metric is missing:
+a peak CPU of RED_CPU_PCT or more, or RED_NET_MB_DAY MB or more of network in, out or both, on any day.
 
 Disk (EBS) operations are shown for context only: they exist for Nitro instances alone and never change the verdict.
 
@@ -154,7 +155,7 @@ def judge(inst: dict, series: dict | None, now: datetime | None = None, region: 
     if series is None:
         return None
 
-    # a day with a metric missing is unmeasured, not zero
+    # a day with a metric missing is unmeasured, not zero, so it is never an idle day
     netin, netout = series.get("i", {}), series.get("o", {})
     both = set(netin) & set(netout)
 
@@ -178,11 +179,14 @@ def judge(inst: dict, series: dict | None, now: datetime | None = None, region: 
         row["IdleDays30"] = len(idle)
         row["PeakCPUPct30d"] = round(max(peak.values()), 1)
         row["MaxNetMBPerDay30d"] = round(max(net(d) for d in peak) / MB, 2)
+    # what is known is enough to show use, whatever else is missing that day (network is never negative)
+    used = any(v >= RED_CPU_PCT for v in series.get("m", {}).values()) or any(
+        netin.get(d, 0) + netout.get(d, 0) >= RED_NET_MB_DAY * MB for d in set(netin) | set(netout))
     ops = [v for p in ("r", "w") for v in series.get(p, {}).values()]
     if ops:
         row["DiskOps30d"] = int(sum(ops))
 
-    if days_running >= RED_DAYS and len(peak) >= RED_MIN_DAYS and len(idle) == len(peak):
+    if days_running >= RED_DAYS and len(peak) >= RED_MIN_DAYS and len(idle) == len(peak) and not used:
         row.update(Level="Red", Verdict="Zombie",
                    Why=f"Idle every day for {RED_DAYS} days: peak CPU {row['PeakCPUPct30d']}% (under {RED_CPU_PCT}%) "
                        f"and at most {row['MaxNetMBPerDay30d']} MB/day of network (under {RED_NET_MB_DAY} MB), "

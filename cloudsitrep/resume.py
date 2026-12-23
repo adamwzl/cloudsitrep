@@ -72,7 +72,7 @@ class Checkpoint:
 
     def _read(self, path: Path, key: str, region: str) -> tuple[dict, datetime]:
         """One task file, checked like any other input: ValueError when it can't be trusted."""
-        from .scandata import MAX_BYTES, check_structure
+        from .scandata import _SEVERITIES, MAX_BYTES, _check_types, check_structure
         with gzip.open(path, "rb") as fh:
             raw = fh.read(MAX_BYTES + 1)
         if len(raw) > MAX_BYTES:
@@ -83,7 +83,15 @@ class Checkpoint:
         for part in (rows, problems):
             if not isinstance(part, list) or not all(isinstance(x, dict) for x in part):
                 raise ValueError("not a list of records")
+        for p in problems:           # replayed into the report's errors
+            if not (isinstance(p.get("Code"), str) and isinstance(p.get("Message"), str)
+                    and p.get("Severity", "partial") in _SEVERITIES):
+                raise ValueError("a problem record without its code, message or severity")
+
+        def bad(column, _value):
+            raise ValueError(f"bad {column}")
         for row in rows:
+            _check_types(row, bad, key)
             if row.get("Account") not in (None, "", self.account):
                 raise ValueError("a row of another account")
             if key not in self._global and row.get("Region") not in (None, "", region):

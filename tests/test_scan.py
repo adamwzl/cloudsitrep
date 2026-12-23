@@ -37,6 +37,7 @@ MOTO_GAPS = {
     "ListResourceComplianceSummaries": {"ResourceComplianceSummaryItems": []},
     "ListImagePipelines": {"imagePipelineList": []},                                    # moto has no imagebuilder
     "ListImagePipelineImages": {"imageSummaryList": []},
+    "ListServers": {"Servers": []},                                                      # Transfer Family, not in moto
     "DescribeBrokerEngineTypes": {"BrokerEngineTypes": []}, "ListKafkaVersions": {"KafkaVersions": []},   # not in moto
     "GetAutoTerminationPolicy": {},
     "GetEnabledStandards": {"StandardsSubscriptions": []}, "ListAnalyzers": {"analyzers": []},   # not in moto (nor the Macie calls below)
@@ -47,6 +48,13 @@ MOTO_GAPS = {
     "ListAccelerators": {"Accelerators": []}, "ListCustomRoutingAccelerators": {"Accelerators": []},
     "DescribeFleets": {"Fleets": []}, "DescribeImageBuilders": {"ImageBuilders": []},   # ... and no appstream (its DescribeImages shares a name with EC2's: tests fake it)
 }
+
+
+def _main_workbook(extracted):
+    """The one main workbook of an unzipped report (the Scan Errors workbook has a similar name)."""
+    found = list((extracted / "Report").glob("*Situation Report*.xlsx"))
+    assert len(found) == 1, found
+    return found[0]
 
 
 @pytest.fixture
@@ -405,7 +413,7 @@ def test_menu_us_regions(tmp_path, monkeypatch, capsys, menu_env):
     import zipfile
     with zipfile.ZipFile(zpath) as z:
         z.extractall(tmp_path / "x")
-    wb = load_workbook(next((tmp_path / "x").rglob("*Situation Report*.xlsx")))
+    wb = load_workbook(_main_workbook(tmp_path / "x"))
     assert wb["Summary"]["A1"].value == "FOR INTERNAL USE ONLY"
     assert wb["Summary"].oddFooter.center.text == "FOR INTERNAL USE ONLY"
 
@@ -617,7 +625,7 @@ def test_software_and_patch_outputs(tmp_path):
     assert vals["i-aaa"] == "2 packages" and vals["i-ddd"].startswith("Not collected")
     summary_text = " ".join(str(c.value) for r in inv["Summary"].iter_rows() for c in r if c.value)
     assert "2 of 4 running instances inventoried" in summary_text
-    assert "50% of scanned instances compliant; 2 critical missing; 1 not managed" in summary_text
+    assert "50% of scanned instances compliant; 2 critical non-compliant; 1 not managed" in summary_text
     meta = {r[0].value: r[1].value for r in inv["Summary"].iter_rows() if r[0].value}
     assert meta["Total resources"] == 4  # instances only - packages and patch rows are not resources
 
@@ -630,7 +638,7 @@ def test_software_and_patch_outputs(tmp_path):
     dash = {r[0]: r[1] for r in inv["Patch Dashboard"].iter_rows(values_only=True) if r and r[0]}
     assert dash["Compliant"] == 1 and dash["Non-compliant"] == 1 and dash["Not managed (no SSM agent)"] == 1
     rate = next(v for k, v in dash.items() if str(k).startswith("Compliance rate"))
-    assert rate == "50% of 2 scanned" and dash["Critical patches missing"] == 2
+    assert rate == "50% of 2 scanned" and dash["Critical patches non-compliant"] == 2     # no Patch Details
     assert (inv_csv / "Software Summary.csv").exists() and (inv_csv / "Patch Compliance.csv").exists()
 
     findings, _ = run_ops_checks(res)
@@ -1462,7 +1470,7 @@ def test_menu_cui_opt_in(tmp_path, monkeypatch, menu_env):
     import zipfile
     with zipfile.ZipFile(next(tmp_path.glob("*.zip"))) as z:
         z.extractall(tmp_path / "x")
-    wb = load_workbook(next((tmp_path / "x").rglob("*Situation Report*.xlsx")))
+    wb = load_workbook(_main_workbook(tmp_path / "x"))
     assert wb["Summary"]["A1"].value == "CUI"
     assert "Controlled by: ACME CORP" in " ".join(str(c.value) for r in wb["Summary"].iter_rows(max_row=3)
                                                  for c in r if c.value)
@@ -2988,7 +2996,7 @@ def test_cli_resume_clears_after_report_and_no_resume_starts_over(tmp_path, monk
     # simulate an earlier interrupted run: one finished task on disk
     aws = AwsContext()
     cols = select(["vpcs"])
-    cp = resume.Checkpoint(out, aws.account, aws.partition, aws.fips, cols, [REGION])
+    cp = resume.Checkpoint(out, aws.account, aws.partition, aws.fips, cols, [REGION], {REGION})  # -r: the scope
     cp.save("vpcs", REGION, [{"VpcId": "vpc-from-checkpoint", "Name": "", "FlowLogsEnabled": True}], [])
     assert main(["scan", "-r", REGION, "-s", "vpcs", "-o", str(out), "-q", "--no-zip", "-f", "json"]) == 0
     js = json.loads(next(out.glob("*.json")).read_text())
@@ -4136,7 +4144,8 @@ def test_workspaces_in_end_of_support_and_run_state():
 @mock_aws
 def test_new_services_missing_in_a_region_are_skipped_or_info_not_errors(monkeypatch):
     """GovCloud regions (or any region) where the SDK has no endpoint for a service never get a call, and a
-    service that answers 'not enabled' is informational: the scan stays Complete."""
+    service that answers 'not enabled' is informational: the scan stays Complete. A code that can also mean bad
+    keys or a wrong call is an error."""
     from botocore.exceptions import ClientError
     from cloudsitrep.runner import scan_status
     from cloudsitrep.session import AwsContext as Ctx
@@ -4150,14 +4159,19 @@ def test_new_services_missing_in_a_region_are_skipped_or_info_not_errors(monkeyp
     assert all(res.rows[k] == [] for k in keys) and not res.errors
     monkeypatch.setattr(Ctx, "service_regions", real)
 
-    def not_enabled(_params):
-        raise ClientError({"Error": {"Code": "UnrecognizedClientException", "Message": "not enabled"}}, "DescribeWorkspaces")
-    monkeypatch.setitem(AWS_FAKES, "DescribeWorkspaces", not_enabled)
-    res = run_scan(AwsContext(), select(["workspaces"]), [REGION], quiet=True)
+    def refuse(code):
+        def call(_params):
+            raise ClientError({"Error": {"Code": code, "Message": "not enabled"}}, "DescribeWorkspaces")
+        monkeypatch.setitem(AWS_FAKES, "DescribeWorkspaces", call)
+        return run_scan(AwsContext(), select(["workspaces"]), [REGION], quiet=True)
+    res = refuse("OptInRequired")
     assert [(e["Collector"], e["Severity"]) for e in res.errors] == [("workspaces", "info")]
+    assert scan_status(res) == "Complete"
+    res = refuse("UnrecognizedClientException")
+    assert [(e["Collector"], e["Severity"]) for e in res.errors] == [("workspaces", "error")]
     assert scan_status(res) == "Failed"      # the only task: nothing was read, and the code can mean bad keys
     res = run_scan(AwsContext(), select(["workspaces", "vpcs"]), [REGION], quiet=True)
-    assert scan_status(res) == "Complete"
+    assert scan_status(res) == "Partial"     # something else was read
 
 
 def test_new_collectors_registered_with_policy_actions_and_sheet_notes():

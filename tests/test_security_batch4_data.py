@@ -344,5 +344,5 @@ def test_good_history_is_still_used_and_bad_trend_lines_are_dropped(tmp_path):
 def test_history_with_an_empty_region_is_still_used():
     from cloudsitrep import history
     f = {"key": "k", "check": "c", "severity": "High", "resource": "r", "region": None}
-    assert history._well_formed({"version": history.VERSION, "findings": [f], "status": {"a|i-1": None}})
+    assert history._well_formed({"version": history.VERSION, "taken": "", "findings": [f], "status": {"a|i-1": None}})
     assert not history._well_formed({"version": history.VERSION, "findings": [dict(f, region=[1])]})

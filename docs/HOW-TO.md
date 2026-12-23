@@ -159,7 +159,7 @@ In IAM, create two policies (**Policies > Create policy > JSON**), one from `clo
 
 One run can scan every account in an Organization and write one combined report. You run it from a **hub** account and it assumes a read-only role in each **member** account.
 
-1. **Deploy the member role** to every member account. The template creates a role named `CloudSitrepReadOnly` that trusts one role in your hub account, not every principal there. Print it, then deploy it as a CloudFormation StackSet (or a stack per account) and set the `HubAccountId` parameter to the hub account's ID and `HubRoleName` to the name of the role that runs CloudSitrep (default `CloudSitrepHub`; it needs at least three letters or digits in a row; `*` and `?` match any characters, for example `*/AWSReservedSSO_Admin_*` for an SSO role). The trust policy is limited with `aws:PrincipalArn`, so run CloudSitrep from an IAM role, not an IAM user:
+1. **Deploy the member role** to every member account. The template creates a role named `CloudSitrepReadOnly` that trusts only the hub-account roles whose name matches `HubRoleName`, not every principal there. Print it, then deploy it as a CloudFormation StackSet (or a stack per account) and set the `HubAccountId` parameter to the hub account's ID and `HubRoleName` to the name of the role that runs CloudSitrep (default `CloudSitrepHub`; it needs at least three letters or digits in a row; `*` and `?` match any characters, for example `*/AWSReservedSSO_Admin_*` for an SSO role, and then **every** role that matches can use it, so use the full name where you can). The trust policy is limited with `aws:PrincipalArn`, so run CloudSitrep from an IAM role, not an IAM user:
 
    ```bash
    ./run.sh policy --member-role-template > cloudsitrep-member-role.cfn.json
@@ -207,7 +207,7 @@ The menu's **8. Combine scans** does the same and finds the zips for you (it lis
 
 For a master list of one kind of resource across all accounts, run the export after combining: `./run.sh export -s ec2_instances -o <same folder>`. Every row has its `Account` column.
 
-`combine` takes report `.zip` files or the `... - Scan Data.json.gz` files inside them, and can combine its own output again. It refuses: fewer than two scans, scans of different partitions (aws and aws-us-gov), the same account in two scans, and scans with different markings unless you pass `--marking`. It warns when the scans came from different CloudSitrep versions. Only zips made by 0.36.0 or later can be combined, for every 1.x release. Scan an account again if its zip is older, or was made with `CLOUDSITREP_SCANDATA=off`.
+`combine` takes report `.zip` files or the `... - Scan Data.json.gz` files inside them, and can combine its own output again. It refuses: fewer than two scans, scans of different partitions (aws and aws-us-gov), the same account in two scans, and scans with different markings unless you pass `--marking`. It warns when the scans came from different CloudSitrep versions. Costs are added up only when every account's figures are for the same month and currency; otherwise the Cost Dashboard lists each account on its own. With `--history`, a scan older than the saved history for its account closes nothing and changes no saved status or patch date. Only zips made by 0.36.0 or later can be combined, for every 1.x release. Scan an account again if its zip is older, or was made with `CLOUDSITREP_SCANDATA=off`.
 
 ### GovCloud
 
@@ -311,7 +311,7 @@ It remembers every answer (never credentials) in `~/cloudsitrep-output/.cloudsit
 
 The groups for `-s` are `core`, `ssm`, `patching`, `ops`, `iam`, `stack` and `cost`. You can also pass resource-type keys such as `ec2_instances`. Formats for `-f` are `xlsx`, `html`, `csv` and `json` (default `xlsx,html,csv` with `./run.sh` and `run.cmd`, `xlsx,html` with an installed `cloudsitrep`).
 
-**What a scan costs.** AWS charges a little for some of the requests a full scan makes: one account costs roughly $0.03 to $0.12 in commercial AWS (10 to 1,000 servers) and up to $0.12 in GovCloud. The menu shows the estimate and asks **NO COST** or **FULL (COST)** before it scans; on the command line add `--no-cost`. The no-cost scan leaves out cost and forecast, disk space, zombie servers, CloudWatch alarms and CloudWatch-based quota usage, Secrets Manager, KMS, SQS and SNS, and the report lists them as not checked, never as OK. It keeps the S3 bucket checks, which cost a fraction of a cent (about $0.0003 for 100 buckets). Services that bill by event (a second CloudTrail trail, GuardDuty) count a scan's calls like any other API calls.
+**What a scan costs.** AWS charges a little for some of the requests a full scan makes: one account costs roughly $0.03 to $0.12 in commercial AWS (10 to 1,000 servers) and up to $0.12 in GovCloud. The menu shows the estimate and asks **NO COST** or **FULL (COST)** before it scans; on the command line add `--no-cost`. The no-cost scan leaves out cost and forecast, disk space, zombie servers, CloudWatch alarms and CloudWatch-based quota usage, Secrets Manager, KMS, SQS and SNS, and the report lists them as not checked, never as OK. It keeps the S3 bucket checks, which cost a fraction of a cent (about $0.0003 for 100 buckets), but not the account-wide Block Public Access setting, so a bucket it lists as public is marked not confirmed. Services that bill by event (a second CloudTrail trail, GuardDuty) count a scan's calls like any other API calls.
 
 `./run.sh` on its own opens the menu; with options (`./run.sh -s ...`) it scans, the same as `./run.sh scan -s ...`. With no terminal, as in cron or a scheduled task, a bare `./run.sh` runs a full scan, but a schedule should call `./run.sh scan` explicitly: a bare `./run.sh` opens the menu whenever it has a terminal (for example under `ssh -t` or tmux). See `./run.sh scan --help` for every option.
 
@@ -430,7 +430,7 @@ Choose **6. Export / drill-down**, then:
 ./run.sh export -s ec2_instances --where DiskStatus=Critical,Warning   # servers with a disk 80% or more full
 ```
 
-`--where` takes `COLUMN=A,B` (any of the values), `COLUMN!=A` (leave out) or `COLUMN~text` (contains), and ignores case. Repeat it to combine filters (AND). Prefix a sheet key (`ec2_instances.State=stopped`) to limit a filter to one sheet. A column that none of the chosen sheets has is an error, so a typo never exports every row. `--from FILE` picks a particular saved scan.
+`--where` takes `COLUMN=A,B` (any of the values), `COLUMN!=A` (leave out) or `COLUMN~text` (contains), and ignores case. Repeat it to combine filters (AND). Prefix a sheet key (`ec2_instances.State=stopped`) to limit a filter to one sheet. An empty sheet whose data was not part of the scan, or couldn't be read, says so; it does not mean there is none. A column that none of the chosen sheets has is an error, so a typo never exports every row. `--from FILE` picks a particular saved scan.
 
 ## 9. After an upgrade: update the role
 

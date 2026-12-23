@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from datetime import date, datetime
 
 from . import cost_mode
-from .coverage import extent, of, was_read
+from .coverage import extent, not_offered, of, scan_time, was_read
 from .runner import ScanResult
 from .util import days_since
 
@@ -152,6 +152,8 @@ def run_ops_checks(res: ScanResult) -> tuple[list[OpsFinding], list[CheckResult]
             cr.not_checked = f"not scanned ({', '.join(missing)})"
         elif failed:
             cr.not_checked = f"source data incomplete in {', '.join(failed)}"
+        elif not_offered(res, sources):
+            cr.not_checked = "not offered by AWS in the Regions scanned"
         elif skipped:
             cr.not_checked = f"source data incomplete: {', '.join(skipped)} not read"
         elif cut:
@@ -196,11 +198,12 @@ def run_ops_checks(res: ScanResult) -> tuple[list[OpsFinding], list[CheckResult]
                 "Upgrade or replace; buy extended support only as a stopgap.", acct=i.get("Account"))
 
     # ---- Patching (Patch Manager) ---------------------------------------------------------------
-    from .patching import SCAN_STALE_DAYS, enrich, gone_instances, instance_key, status_rows, urgent
+    from .patching import SCAN_STALE_DAYS, enrich, gone_instances, instance_key, status_rows, urgent, urgent_absent
     enrich(res)
     gone = gone_instances(res)
     pstat = [r for r in status_rows(res) if r["State"] in ("running", "managed (non-EC2)", "EC2 state unknown")] \
         if "patch_compliance" in R else []
+    not_there = urgent_absent(res, pstat)    # None = only AWS's totals, which also count reboot-pending patches
     src = ("ec2_instances", "patch_compliance")
 
     cr = check("Running instance not managed by Systems Manager", "Patching", src)
@@ -240,9 +243,12 @@ def run_ops_checks(res: ScanResult) -> tuple[list[OpsFinding], list[CheckResult]
         crit, sec = r["CriticalMissing"] or 0, r["SecurityMissing"] or 0
         miss, failed = r["MissingCount"] or 0, r["FailedCount"] or 0
         # the critical/security counts also cover rejected and reboot-pending patches: "missing" needs one
-        if isinstance(crit, int) and isinstance(sec, int) and (crit or sec) and (miss or failed):
+        n = not_there[instance_key(res, r)]
+        if isinstance(crit, int) and isinstance(sec, int) and (crit or sec) and (miss or failed) and n != 0:
+            detail = f"{crit} critical, {sec} security non-compliant ({miss} missing, {failed} failed)"
             add(cr, "High", "EC2 Instance", r["InstanceId"], r["Name"], r["Region"],
-                f"{crit} critical, {sec} security non-compliant ({miss} missing, {failed} failed)",
+                f"{n} critical/security patch(es) missing or failed; {detail}" if n else
+                f"{detail}; Patch Details not read, so it can't be told whether the missing ones are critical or security",
                 "Install now (Patch Manager Install, or Patch now in the console); see Patch Details.", acct=r.get("Account"))
 
     from .kev import due_date
@@ -251,18 +257,18 @@ def run_ops_checks(res: ScanResult) -> tuple[list[OpsFinding], list[CheckResult]
                and instance_key(res, d) not in gone]
     by_inst: dict = {}
     for d in details:
-        by_inst.setdefault((d.get("Account") or res.account, d["InstanceId"]), []).append(d)
-    names = {(r.get("Account") or res.account, r["InstanceId"]): r for r in pstat}
+        by_inst.setdefault(instance_key(res, d), []).append(d)
+    names = {instance_key(res, r): r for r in pstat}
 
     cr = check("Missing patch fixes a known-exploited CVE (CISA KEV)", "Patching", ("patch_details",))
     kev_err = next((e for e in res.errors if e.get("Collector") == "kev"), None)
     if kev_err:
         cr.not_checked = "CISA KEV catalog unreadable - " + str(kev_err.get("Message", ""))[:120]
-    for (acct, iid), items in sorted(by_inst.items(), key=str):
+    for (acct, region, iid), items in sorted(by_inst.items(), key=str):
         cr.checked += 1
         kev = sorted({c for d in items for c in str(d.get("KnownExploited", "")).split(", ") if c})
         if kev:
-            r = names.get((acct, iid), {})
+            r = names.get((acct, region, iid), {})
             ransom = any(d.get("Ransomware") for d in items)
             add(cr, "High", "EC2 Instance", iid, r.get("Name") or items[0].get("InstanceName"),
                 items[0].get("Region"),
@@ -273,12 +279,12 @@ def run_ops_checks(res: ScanResult) -> tuple[list[OpsFinding], list[CheckResult]
                 kev_due=min(filter(None, map(due_date, kev)), default=""))
 
     cr = check(f"Critical or security patch missing over {PATCH_SLA_DAYS} days", "Patching", ("patch_details",))
-    for (acct, iid), items in sorted(by_inst.items(), key=str):
+    for (acct, region, iid), items in sorted(by_inst.items(), key=str):
         cr.checked += 1
         late = [d for d in items
                 if isinstance(d.get("DaysMissing"), int) and d["DaysMissing"] > PATCH_SLA_DAYS and urgent(d)]
         if late:
-            r = names.get((acct, iid), {})
+            r = names.get((acct, region, iid), {})
             worst = max(d["DaysMissing"] for d in late)
             add(cr, "High", "EC2 Instance", iid, r.get("Name") or items[0].get("InstanceName"), items[0].get("Region"),
                 f"{len(late)} patch(es) missing for up to {worst} days (first seen by these scans)",
@@ -288,7 +294,7 @@ def run_ops_checks(res: ScanResult) -> tuple[list[OpsFinding], list[CheckResult]
     for r in pstat:
         cr.checked += 1
         crit, sec, miss = r["CriticalMissing"] or 0, r["SecurityMissing"] or 0, r["MissingCount"] or 0
-        if isinstance(miss, int) and miss and not (crit or sec):
+        if isinstance(miss, int) and miss and (not (crit or sec) or not_there[instance_key(res, r)] == 0):
             add(cr, "Medium", "EC2 Instance", r["InstanceId"], r["Name"], r["Region"], f"{miss} missing",
                 "Install in the next patch window.", acct=r.get("Account"))
 
@@ -392,7 +398,8 @@ def run_ops_checks(res: ScanResult) -> tuple[list[OpsFinding], list[CheckResult]
     cr = check("Region with managed instances but no patch schedule", "Patching", ("patch_compliance", "patch_schedules"))
     from .schedule import is_schedule
     sched = {(s.get("Account") or res.account, s.get("Region")) for s in R.get("patch_schedules", [])
-             if s.get("Patching") and s.get("Enabled") and is_schedule(s, res.started)}
+             if s.get("Patching") and s.get("Enabled")
+             and is_schedule(s, scan_time(res, s.get("Account")))}       # as of that account's own scan
     managed = [p for p in R.get("patch_compliance", []) if instance_key(res, p) not in gone]
     for acct, region in sorted({(p.get("Account") or res.account, p.get("Region")) for p in managed}, key=str):
         if (acct, region) not in sched and not readable(cr, cr.sources, acct, region):
@@ -716,8 +723,12 @@ def run_ops_checks(res: ScanResult) -> tuple[list[OpsFinding], list[CheckResult]
             continue                                    # not checked (the scan errors say why)
         cr.checked += 1
         if public:
-            add_public("High", "S3 Bucket", b.get("Bucket"), b.get("BucketRegion"),
-                       f"Public by {'policy' if by_policy else 'ACL'}",
+            # the account-wide block wasn't read, so it may cancel this: still listed, so history keeps it open
+            unsure = bool(b.get("_block_unread"))
+            add_public("Medium" if unsure else "High", "S3 Bucket", b.get("Bucket"), b.get("BucketRegion"),
+                       f"Public by {'policy' if by_policy else 'ACL'}"
+                       + (" (not confirmed: the account-wide Block Public Access setting was not read)"
+                          if unsure else ""),
                        "Remove public access unless the bucket is meant to be public; turn on Block Public Access.",
                        b.get("Account"))
     for fn in R.get("lambda_functions", []):

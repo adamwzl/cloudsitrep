@@ -28,7 +28,7 @@ Some read-only actions return more than CloudSitrep reports. The tool keeps only
 - `cloudfront:ListDistributions` and `cloudfront:ListDistributionsByWebACLId` return each origin's **custom header values**, sometimes used as a shared secret with the origin.
 - `securityhub:GetFindings` returns details of the affected resources, which may include **environment variables**. CloudSitrep only counts the findings.
 
-So keep secrets in Secrets Manager or Parameter Store, not in environment variables, user data or environment properties, and treat the scan role's credentials (and the hub identity that can assume the member role) as sensitive. The member role trusts only the named hub role (`HubRoleName`), not every principal in the hub account. `HubRoleName` may use `*` and `?` but needs at least three letters or digits in a row; a pattern can still match more than one role, so give the exact name where you can.
+So keep secrets in Secrets Manager or Parameter Store, not in environment variables, user data or environment properties, and treat the scan role's credentials (and the hub identity that can assume the member role) as sensitive. The member role trusts only hub-account roles that match `HubRoleName`, not every principal in the hub account: one role when you give its full name, every matching role when you use a pattern. `HubRoleName` may use `*` and `?` but needs at least three letters or digits in a row; a pattern can still match more than one role, so give the exact name where you can.
 
 ## Release integrity
 

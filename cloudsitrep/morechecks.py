@@ -150,17 +150,19 @@ def run_more(res, check, add, R, instances, readable) -> None:
 
     # ---- Patching: did it actually run? ----------------------------------------------------------------
     from .collectors.patchops import FAILED
-    inst_by = {(acct_of(i), i.get("InstanceId")): i for i in instances}
+    def at(row, key="InstanceId"):          # the same ID can exist in two accounts or two Regions
+        return acct_of(row), row.get("Region") or "", row.get(key)
+    inst_by = {at(i): i for i in instances}
     running = {k for k, i in inst_by.items() if i.get("State") == "running"}
     # A failure counts while it is newer than the instance's last successful operation (Patch Manager's
     # compliance data is written by successful scans and installs only).
-    last_ok = {(p.get("Account") or res.account, p.get("InstanceId")): _when(p.get("LastOperationEnd"))
+    last_ok = {at(p): _when(p.get("LastOperationEnd"))
                for p in R.get("patch_compliance", [])}
     cr = check("Last patch run failed", "Patching", ("patch_runs",))
     for r in R.get("patch_runs", []):
         if not r.get("LastFailure"):
             continue
-        key = (acct_of(r), r.get("InstanceId"))
+        key = at(r)
         if inst_by and key not in running and not str(r.get("InstanceId", "")).startswith("mi-"):
             continue
         cr.checked += 1
@@ -182,7 +184,7 @@ def run_more(res, check, add, R, instances, readable) -> None:
             continue
         cr.checked += 1
         if r["AssociationStatus"] == "NON_COMPLIANT":
-            i = inst_by.get((acct_of(r), r.get("InstanceId")), {})
+            i = inst_by.get(at(r), {})
             add(cr, "Medium", "EC2 Instance", r["InstanceId"], i.get("Name") or r.get("InstanceName"), r.get("Region"),
                 f"{r.get('AssociationsFailing') or 'Some'} State Manager association(s) failing "
                 f"(last run {str(r.get('AssociationLastRun'))[:16]})",
@@ -231,7 +233,7 @@ def run_more(res, check, add, R, instances, readable) -> None:
     # ---- Patching: Amazon Inspector ------------------------------------------------------------------
     from .kev import KevUnavailable, catalog, due_date, known_exploited, ransomware
     from .patching import status_rows
-    pstatus = {(r.get("Account") or res.account, r["InstanceId"]): r for r in status_rows(res)} \
+    pstatus = {at(r): r for r in status_rows(res)} \
         if "patch_compliance" in R else {}
     insp = R.get("inspector", [])
     cr = check("Inspector finds critical/high CVEs that Patch Manager calls compliant", "Patching",
@@ -239,7 +241,7 @@ def run_more(res, check, add, R, instances, readable) -> None:
     for r in insp:
         if r.get("ResourceType") != "EC2 Instance":
             continue
-        p = pstatus.get((acct_of(r), r.get("ResourceId")))
+        p = pstatus.get(at(r, "ResourceId"))
         if not p:
             continue
         cr.checked += 1
@@ -300,8 +302,8 @@ def run_more(res, check, add, R, instances, readable) -> None:
     for (acct, region, iid), rs in sorted(by_inst.items(), key=lambda kv: str(kv[0])):
         hot = sorted({p for r in rs for p in RISKY_PORTS if _in_range(r.get("Ports"), p)})
         lst = sorted({f"{r.get('Protocol')}/{r.get('Ports')}" for r in rs})
-        how = _port_rules(R, acct_of, acct, region, inst_by.get((acct, iid), {}), hot)
-        add(cr, "High" if hot else "Medium", "EC2 Instance", iid, inst_by.get((acct, iid), {}).get("Name"), region,
+        how = _port_rules(R, acct_of, acct, region, inst_by.get((acct, region or "", iid), {}), hot)
+        add(cr, "High" if hot else "Medium", "EC2 Instance", iid, inst_by.get((acct, region or "", iid), {}).get("Name"), region,
             f"Reachable from the Internet through AWS networking (not the host firewall): {', '.join(lst[:12])}"
             + (" ..." if len(lst) > 12 else "") + (f"; sensitive ports: {', '.join(map(str, hot))}" if hot else ""),
             "Narrow the security group (and NACL) to known source ranges, or remove the rule; for SSH/RDP use Session "
@@ -314,7 +316,7 @@ def run_more(res, check, add, R, instances, readable) -> None:
     for h in R.get("ec2_health", []):
         cr.checked += 1
         cr2.checked += 1
-        i = inst_by.get((acct_of(h), h.get("InstanceId")), {})
+        i = inst_by.get(at(h), {})
         if h.get("NextEvent"):
             hard = h["NextEvent"] in ("instance-retirement", "instance-stop")
             add(cr, "High" if hard else "Medium", "EC2 Instance", h["InstanceId"], i.get("Name"), h.get("Region"),
@@ -937,11 +939,12 @@ def _network_extra_checks(check, add, R, acct_of) -> None:
 def mark_replaced(findings, instances, account) -> None:
     """Patch findings on instances that an Auto Scaling group or Beanstalk environment replaces get
     the right action: fix the image/platform, because in-place patches are lost at replacement."""
-    owner = {(i.get("Account") or account, i.get("InstanceId")): replaced_by(i) for i in instances}
+    owner = {(i.get("Account") or account, i.get("Region") or "", i.get("InstanceId")): replaced_by(i)
+             for i in instances}
     for f in findings:
         if f.category != "Patching" or f.resource_type != "EC2 Instance":
             continue
-        rb = owner.get((f.account, f.resource), "")
+        rb = owner.get((f.account, f.region, f.resource), owner.get((f.account, "", f.resource), ""))
         if not rb:
             continue
         f.replaced_by = rb

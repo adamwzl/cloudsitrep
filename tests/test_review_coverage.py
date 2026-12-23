@@ -233,7 +233,7 @@ def test_f13_every_task_unrecognized_client_is_failed(monkeypatch):
         aws = AwsContext()
         monkeypatch.setattr(aws, "client", lambda *a, **k: _Fail("UnrecognizedClientException"))
         res = run_scan(aws, select(["vpcs", "ec2_instances"]), [REGION], quiet=True)
-    assert {e["Severity"] for e in res.errors} == {"info"}
+    assert {e["Severity"] for e in res.errors} == {"error"}
     assert scan_status(res) == "Failed"
     assert not was_read(res, ("vpcs",), res.account, REGION)
 
@@ -258,10 +258,10 @@ def test_f17_boundary_values_are_validated(tmp_path):
 @mock_aws
 def test_f18_region_discovery_problems_are_reported(monkeypatch):
     aws = AwsContext()
-    monkeypatch.setattr(aws, "client", lambda *a, **k: _Fail("UnauthorizedOperation"))
-    assert aws.enabled_regions()
+    with monkeypatch.context() as m:      # not monkeypatch.undo(): that drops the fake credentials too
+        m.setattr(aws, "client", lambda *a, **k: _Fail("UnauthorizedOperation"))
+        assert aws.enabled_regions()
     assert aws.region_problems[0]["Severity"] == "partial"
-    monkeypatch.undo()
     res = run_scan(aws, select(["vpcs"]), [REGION], quiet=True)
     assert [e["Collector"] for e in res.errors] == ["regions"] and scan_status(res) == "Partial"
 

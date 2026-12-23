@@ -17,6 +17,10 @@ from .runner import ScanResult
 from .statusrules import STATUS_STYLE, VERDICT_COLOUR, figure_status, figure_text, overall_status
 from .xlsxutil import DATA_HEADER_ROW, banner, internal_link
 
+# Briefing cost key -> the cost_summary figure behind it
+COST_FIGURE = {"cost_last_month": "last_month", "cost_forecast_next": "forecast_next_month",
+               "cost_savings": "savings", "cost_next_if_done": "next_if_done"}
+
 # summary key -> the label the Briefing (and the link table in navigation.py) uses
 BRIEFING_ROWS = (
     ("status", "Scan status"), ("accounts", "Accounts"), ("in_scope", "Instances in patch scope"),
@@ -92,11 +96,15 @@ def cost_na_reason(res: ScanResult) -> str:
         return "Cost Explorer was left out of the no-cost scan"
     if res.partition != "aws":
         return "GovCloud has no Cost Explorer: spend is billed in the paired commercial account"
+    if any(e.get("Code") == "NoFipsEndpoint" and str(e.get("Collector", "")).startswith("cost_") for e in res.errors):
+        return "Cost Explorer has no FIPS endpoint, so FIPS mode skips it"
     codes = [str(e.get("Code", "")) for e in res.errors
              if str(e.get("Collector", "")).startswith(("cost_", "compute_optimizer")) and e.get("Severity") != "info"]
     if any("AccessDenied" in c or "Unauthorized" in c for c in codes):
         return "this role has no billing access (it needs ce:GetCostAndUsage)"
-    if any("OptIn" in c for c in codes) or any(e.get("Severity") == "info" and str(e.get("Collector", "")).startswith("cost_")
+    # only the Cost Explorer collectors: other cost_ notes (e.g. OutsideSelectedRegions) say nothing about it
+    if any("OptIn" in c for c in codes) or any(e.get("Severity") == "info"
+                                               and e.get("Collector") in ("cost_by_service", "cost_forecast")
                                                for e in res.errors):
         return "Cost Explorer is not enabled for this account"
     return "no cost data was returned in this run"
@@ -151,11 +159,22 @@ def _meaning(key: str, now: dict, res: ScanResult) -> str:
         "disks_warning": f"On {now.get('disk_instances_warning', 0)} instance(s). Plan to free space or grow the volume.",
     }
     text = fixed.get(key, "")
+    if key == "critical" and now.get("upper_critical"):
+        text = ("Critical patches missing, at most: where Patch Details weren't read this is AWS's non-compliant "
+                "count, which also takes in patches waiting for a reboot or rejected.")
+    why = ""
+    if key in COST_FIGURE and now.get(key) is None:
+        from .cost import cost_summary
+        why = cost_summary(res).get("mixed", {}).get(COST_FIGURE[key], "")
     how = now.get(f"cov_{key}")
     if how == 0:
         if key.startswith("disks_"):        # its counts would read as a measured zero
             text = "Disks that are filling up, from the CloudWatch agent's figures."
         clause = compliance_na_clause(res, now)[0] if key == "compliance_pct" else ""
+        from .coverage import not_offered
+        from .summarysheets import FIGURE_SOURCES
+        if key in FIGURE_SOURCES and not_offered(res, FIGURE_SOURCES[key]):
+            clause = "AWS does not offer this service in the Regions scanned"
         return text.split(" On ")[0] + f" Not checked: {clause or 'its data was not read'}."
     if how and now.get(key) is not None:
         text += " Not all of its data was read, so this is not the whole picture."
@@ -166,7 +185,7 @@ def _meaning(key: str, now: dict, res: ScanResult) -> str:
     elif key == "ttp_median" and now.get(key) is None:
         text += " n/a: no patch was seen fixed between scans yet (needs history from earlier runs)."
     elif key in COST_KEYS and now.get(key) is None:
-        text = f"n/a: {cost_na_reason(res)}."
+        text = f"Not added up: {why}." if why else f"n/a: {cost_na_reason(res)}."
     return text
 
 
@@ -249,7 +268,7 @@ def write_briefing(sh, res: ScanResult, ops, account_name, Font, head_font, head
     from .opschecks import CATEGORY_ORDER
     from .permissions import missing_summary
     from .runner import no_route_regions, policy_blocked_regions
-    from .summarysheets import report_title, sitrep_summary
+    from .summarysheets import fips_word, report_title, sitrep_summary
     findings, results = ops
     now = res.extras.get("summary") or sitrep_summary(res, ops)
     chg = res.extras.get("changes")
@@ -290,7 +309,7 @@ def write_briefing(sh, res: ScanResult, ops, account_name, Font, head_font, head
     sh.cell(row=sh.max_row, column=1).font = Font(bold=True, size=14)
     grey = Font(italic=True, color="666666")
     merged(f"Account: {account_text(res, account_name)}  |  Regions: {regions_text(res)}  |  "
-           f"{partition_words(res.partition)}, FIPS endpoints {'on' if res.fips else 'off'}", grey)
+           f"{partition_words(res.partition)}, FIPS endpoints {fips_word(res)}", grey)
     merged(f"Marking: {res.marking or 'none'}  |  Generated "
            f"{res.started.astimezone(timezone.utc).strftime('%d %b %Y %H:%M')} UTC  |  Scan status: {now['status']}  |  Version {version_label()}", grey)
     sh.append(())
@@ -341,6 +360,12 @@ def write_briefing(sh, res: ScanResult, ops, account_name, Font, head_font, head
 
     # Themed panels
     have_prev = bool(prev)
+    currency = {}
+    if any(k in now for k in COST_FIGURE):
+        from .cost import cost_summary
+        c = cost_summary(res)
+        currency = dict.fromkeys(COST_FIGURE, c["currency"])
+        currency["cost_savings"] = c.get("savings_currency", c["currency"])
     extra_scan = []
     blocked = len(policy_blocked_regions(res)) + len(no_route_regions(res))
     if blocked:
@@ -363,20 +388,27 @@ def write_briefing(sh, res: ScanResult, ops, account_name, Font, head_font, head
         for key in present:
             v, p = now.get(key), prev.get(key)
             money_row = key.startswith("cost_")
-            fmt = (lambda x: f"{x}%") if key == "compliance_pct" else (lambda x: money(x)) if money_row else (lambda x: x)
+            cur = currency.get(key, "USD")
+            fmt = (lambda x: f"{x}%") if key == "compliance_pct" else (lambda x: money(x, cur)) if money_row \
+                else (lambda x: x)
             delta = ""
-            # a change from or to a partial figure says nothing
-            if (have_prev and isinstance(v, (int, float)) and isinstance(p, (int, float)) and v != p
+            upper = f"upper_{key}"
+            # a change from or to a partial or upper-bound figure says nothing
+            if (have_prev and upper not in now and upper not in prev and isinstance(v, (int, float)) and isinstance(p, (int, float)) and v != p
                     and f"cov_{key}" not in now and f"cov_{key}" not in prev):
-                delta = f"{'+' if v - p > 0 else '-'}{money(abs(round(v - p, 2)))}" if money_row else f"{v - p:+}"
+                delta = f"{'+' if v - p > 0 else '-'}{money(abs(round(v - p, 2)), cur)}" if money_row else f"{v - p:+}"
             if key == "ttp_median":
                 fmt = lambda x: f"{x:g} day{'' if x == 1 else 's'}"   # noqa: E731
             shown = figure_text(now, key, "n/a" if v is None else fmt(v))
+            if v and upper in now:
+                shown = f"{v} non-compliant" if f"cov_{key}" in now else f"up to {v}"
             if key == "ttp_median" and v is not None and now.get("ttp_count"):
                 n = now["ttp_count"]
                 shown += f" ({n} patch{'' if n == 1 else 'es'} fixed)"
             before = "" if not have_prev or (p is None and f"cov_{key}" not in prev) else \
                 figure_text(prev, key, "n/a" if p is None else fmt(p))
+            if p and upper in prev and f"cov_{key}" not in prev:
+                before = f"up to {p}"
             status = figure_status(key, now)
             sh.append((LABELS[key], shown, before, delta, status, _meaning(key, now, res)))
             row = sh.max_row

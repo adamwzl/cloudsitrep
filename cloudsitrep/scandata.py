@@ -14,7 +14,7 @@ import os
 import re
 import sys
 import zipfile
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 FORMAT = "aws-situation-report-scan-data"
@@ -39,7 +39,7 @@ _CONTROL = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\ud800-\udfff\u061c\u
 # resource IDs and Regions end up in generated commands: check their shape (lenient, any partition)
 _REGION = re.compile(r"[a-z]{2,}(-[a-z]+)+-\d{1,2}")
 _SEVERITIES = ("error", "partial", "info", "policy", "noroute")
-_STATES = ("ok", "partial", "failed", "na")
+_STATES = ("ok", "partial", "failed", "na", "skipped")
 _ISO_DAY = re.compile(r"\d{4}-\d{2}-\d{2}")
 _ID_FIELDS = {"InstanceId": re.compile(r"(i|mi)-[0-9a-f]{1,17}"), "VolumeId": re.compile(r"vol-[0-9a-f]{1,17}"),
               "SnapshotId": re.compile(r"snap-[0-9a-f]{1,17}"), "AllocationId": re.compile(r"eipalloc-[0-9a-f]{1,17}"),
@@ -48,6 +48,22 @@ _ID_FIELDS = {"InstanceId": re.compile(r"(i|mi)-[0-9a-f]{1,17}"), "VolumeId": re
 # ImageId is left out: launch templates can hold resolve:ssm:..., and it never reaches a command.
 # VpcId can list several (internet gateways, ", "-joined) or be "(public)" (OpenSearch domains).
 _VPC = re.compile(r"vpc-[0-9a-f]{1,17}|\(public\)")
+# Columns the reports sort, add up, compare or call string methods on: a wrong type would crash them much later.
+# Text columns hold text or nothing; number columns hold a finite number, "" or nothing.
+_TEXT = frozenset("""Action AgentVersion AssociationStatus AttachedTo BaselineId BaselineName CVEs CidrBlock
+    Classification ComputerName Engine FunctionUrlAuth IPAddress IamInstanceProfile IamRole ImageId
+    InstanceName InstanceType KBId KnownExploited LastOperation Level Name NodeType OS PatchGroup PatchStatus PingStatus
+    Platform Ports PrivateIp Protocol Publisher Ransomware ResourceType Schedule Scheme SecurityGroups Service
+    Severity Source SSMAgent State Status Timezone Title Type UsageSource Verdict Version VolumeType""".split())
+_NUMBER = frozenset("""ActiveAccessKeys Critical CriticalMissing DaysMissing DaysRunning Desired EstMonthlyCost
+    FailedCount Forecast FreeGiB FreePct High InService InstalledPendingReboot InstalledRejected LastMonth MissingCount
+    MonthToDate MonthlyCost MonthlySavings OtherNonCompliant SecurityMissing SizeGiB StoredGB TotalGiB Unhealthy
+    UsedPct""".split())
+_SHEET_NUMBER = {"service_quotas": ("Usage", "UsagePct", "Value")}    # other sheets use these names for text
+# the reports call .lower() on these or sort by them, where "nothing" must be "" rather than null
+_NEVER_NULL = ("ComputerName", "InstanceName", "Name", "Publisher", "Version")
+# the reports look rows of these sheets up by instance ID: a row without one gets an empty one, not a crash
+_HAS_ID = ("ec2_instances", "patch_compliance", "patch_details", "ssm_managed_nodes")
 
 
 class ScanDataError(Exception):
@@ -205,8 +221,27 @@ def _read_bytes(path: Path) -> bytes:
         raise ScanDataError(f"could not read {path}: {exc}") from None
 
 
+def _check_types(row: dict, bad, sheet: str) -> None:
+    for field, v in row.items():
+        if v is None:
+            continue
+        if field in _TEXT or field in _ID_FIELDS or field in ("Account", "Region", "VpcId"):
+            if not isinstance(v, str):
+                bad(field, v)
+        elif ((field in _NUMBER or field in _SHEET_NUMBER.get(sheet, ()))
+              and v != "" and not (isinstance(v, (int, float)) and -1e18 < v < 1e18)):     # refuses NaN too
+            bad(field, v)
+    for field in _NEVER_NULL:
+        if field in row and row[field] is None:
+            row[field] = ""
+    if sheet in _HAS_ID and row.get("InstanceId") is None:
+        row["InstanceId"] = ""
+
+
 def _check_row(row: dict, bad, sheet: str = "") -> None:
-    """Refuse a row whose Region or resource ID is not shaped like AWS's (empty is fine)."""
+    """Refuse a row whose Region or resource ID is not shaped like AWS's (empty is fine), or whose columns have
+    a type the reports can't use."""
+    _check_types(row, bad, sheet)
     for field, pat in _ID_FIELDS.items():
         v = row.get(field)
         if v not in (None, "") and (not isinstance(v, str) or not pat.fullmatch(v)):
@@ -264,19 +299,21 @@ def _check(r: dict, name: str) -> None:
     if r.get("fips") is not None and not isinstance(r["fips"], bool):
         bad("fips", r["fips"])
 
-    def check_account(row):
+    def check_account(row, bad=bad):
         v = row.get("Account")
         if v not in (None, "") and (not isinstance(v, str) or v not in own):
             bad("Account (not one of this file's accounts)", v)
     for sheet, rows in (r.get("rows") or {}).items():
         if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
             bad("rows of", sheet)
-        for row in rows:
-            _check_row(row, bad, sheet)
-            check_account(row)
+        for number, row in enumerate(rows, 1):
+            def bad_row(column, _value, where=f"row {number} of {sheet[:40]!r}"):    # never echo the value
+                raise ScanDataError(f"{name} is not a valid scan data file: bad {column} in {where}")
+            _check_row(row, bad_row, sheet)
+            check_account(row, bad_row)
             seen = row.get("FirstSeenMissing")
             if seen not in (None, "") and not (isinstance(seen, str) and _ISO_DAY.fullmatch(seen) and _day(seen)):
-                bad("FirstSeenMissing date", seen)
+                bad_row("FirstSeenMissing date", seen)
     for e in r.get("errors") or []:
         if not isinstance(e, dict):
             bad("errors entry", e)
@@ -284,6 +321,8 @@ def _check(r: dict, name: str) -> None:
         for k, missing in (("Collector", ""), ("Region", ""), ("Severity", "error")):    # the report reads these
             if not isinstance(e.setdefault(k, missing), str):
                 bad("errors entry", e)
+        if not all(isinstance(e.get(k, ""), str) for k in ("Code", "Message")):
+            bad("errors entry", e)
         if e["Severity"] not in _SEVERITIES:
             bad("errors severity", e["Severity"])
         if e["Collector"] != "account-access":    # names an account that could not be scanned
@@ -317,6 +356,10 @@ def _check_coverage(cov, own: set, denied: set, bad) -> None:
                 and isinstance(entry.get("no_cost", []), list)
                 and all(isinstance(k, str) for k in entry.get("no_cost", []))):
             bad("coverage entry", entry)
+        # when a resumed scan's oldest data was collected: never after the scan it belongs to
+        if "oldest" in entry and not (_aware(entry["oldest"])
+                                      and entry["oldest"] - timedelta(minutes=5) <= entry["started"]):
+            bad("coverage entry (oldest)", "")
         for regions in entry["read"].values():
             if not (isinstance(regions, dict)
                     and all((k == "global" or _REGION.fullmatch(k)) and v in _STATES for k, v in regions.items())):

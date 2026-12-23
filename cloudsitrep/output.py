@@ -63,6 +63,9 @@ def _nothing_note(res: ScanResult, key: str) -> str:
     from .cost_mode import keys_left_out
     if keys_left_out(res, key):
         return f"(not read for account(s) {', '.join(keys_left_out(res, key))}: left out of the no-cost scan)"
+    from .coverage import asked, extent, none_text, not_offered
+    if asked(res, key) and (not_offered(res, (key,)) or extent(res, (key,)) != "all"):
+        return f"({none_text(res, (key,), 'no resources found')})"
     if key == "zombie_instances":
         from datetime import timezone
         from .collectors.zombie import RED_DAYS, ZOMBIE_DAYS, ZOMBIE_LOW_DAYS, aged_running

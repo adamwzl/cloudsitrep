@@ -162,11 +162,16 @@ def cost_optimization_hub(ctx):
     if _not_commercial(ctx, "Cost Optimization Hub"):
         return []
     hub = ctx.client("cost-optimization-hub", "us-east-1")      # its only endpoint, whatever the default Region
-    rows = []
+    scope = getattr(getattr(ctx, "aws", None), "scope", None)   # the selected Regions; None = every Region
+    rows, outside = [], 0
     try:
         pages = hub.get_paginator("list_recommendations").paginate(filter={"accountIds": [ctx.account]})
         for page in pages:
             for r in page.get("items", []):
+                # filtered here: the API's Region filter would also drop commitments, which have no Region
+                if scope and r.get("region") not in (None, "", "global", *scope):
+                    outside += 1
+                    continue
                 rows.append({
                     "Action": r.get("actionType", ""), "ResourceType": r.get("currentResourceType", ""),
                     "ResourceId": r.get("resourceId", ""), "Region": r.get("region", ""),
@@ -183,6 +188,9 @@ def cost_optimization_hub(ctx):
                      "Cost Management > Cost Optimization Hub > Enable.", severity="info")
             return []
         raise
+    if outside:
+        ctx.note("OutsideSelectedRegions", f"{outside} recommendation(s) left out: outside the selected Regions",
+                 severity="info")
     return rows
 
 

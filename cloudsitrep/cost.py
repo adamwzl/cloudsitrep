@@ -19,6 +19,7 @@ from __future__ import annotations
 import json
 import re
 import shlex
+from datetime import date, datetime
 from functools import lru_cache
 from pathlib import Path
 
@@ -86,69 +87,160 @@ def _accounts(res: ScanResult) -> list[str]:
     return sorted({str(r.get("Account") or res.account) for r in rows})
 
 
-def _forecasts(res: ScanResult) -> dict:
-    """Forecast figures summed over the accounts; an account without one counts its last month."""
-    spend: dict = {}
+def _months_after(period: str, n: int) -> str:
+    """"Nov 2026" + 2 -> "Jan 2027"; "" when the period can't be read."""
+    try:
+        d = datetime.strptime(str(period), "%b %Y")
+    except ValueError:
+        return ""
+    y, m = divmod(d.month - 1 + n, 12)
+    return date(d.year + y, m + 1, 1).strftime("%b %Y")
+
+
+def _start_month(row: dict) -> str:
+    try:
+        return date.fromisoformat(str(row.get("Start"))[:10]).strftime("%b %Y")
+    except ValueError:
+        return ""
+
+
+def _differ(per: dict[str, tuple[str, str]]) -> str:
+    """"" when every account's figure is for the same (month, currency), else why they can't be added up."""
+    months, curs = ({v[i] for v in per.values()} for i in (0, 1))
+    if len(months) <= 1 and len(curs) <= 1:
+        return ""
+    what = ("cover different months" + (" and are billed in different currencies" if len(curs) > 1 else "")
+            if len(months) > 1 else "are billed in different currencies")
+    return f"accounts {what}: " + ", ".join(
+        " ".join([a, *([m or "month unknown"] if len(months) > 1 else []), *([c] if len(curs) > 1 else [])])
+        for a, (m, c) in sorted(per.items()))
+
+
+def _billing(res: ScanResult) -> dict:
+    """Per account: its Cost Explorer actuals, and the month and currency they are for."""
+    out: dict = {}
     for r in res.rows.get("cost_by_service", []):
-        a = spend.setdefault(str(r.get("Account") or res.account), [0.0, 0.0])
-        a[0] += _n(r["LastMonth"])
-        a[1] += _n(r["MonthToDate"])
+        a = out.setdefault(str(r.get("Account") or res.account), {
+            "last": 0.0, "mtd": 0.0, "period": str(r.get("LastMonthPeriod") or ""),
+            "currency": str(r.get("Currency") or "USD")})
+        a["last"] += _n(r["LastMonth"])
+        a["mtd"] += _n(r["MonthToDate"])
+    return out
+
+
+def _forecasts(res: ScanResult) -> dict:
+    """Forecast figures summed over the accounts; an account without one counts its last month. Nothing is added
+    up (or filled in) across different months or currencies."""
+    spend = _billing(res)
     fc = {(str(r.get("Account") or res.account), r["Period"]): r for r in res.rows.get("cost_forecast", [])}
     accounts = _accounts(res)
 
     def total(period, so_far):
         have = [a for a in accounts if (fc.get((a, period)) or {}).get("Forecast") is not None]
         if not have:
-            return None, [], {}
+            return None, [], {}, "", {}
         missing = [a for a in accounts if a not in have]
-        value = sum(_n(fc[(a, period)]["Forecast"]) + (spend.get(a, [0, 0])[1] if so_far else 0) for a in have)
-        value += sum(spend.get(a, [0, 0])[0] for a in missing)
+        per = {}
+        for a in accounts:
+            s, r = spend.get(a) or {}, fc[(a, period)] if a in have else {}
+            per[a] = (_start_month(r) or _months_after(s.get("period", ""), 1 if so_far else 2),
+                      str(r.get("Currency") or s.get("currency") or "USD"))
+        own = {a: round(_n(fc[(a, period)]["Forecast"]) + (spend.get(a, {}).get("mtd", 0) if so_far else 0), 2)
+               for a in have}
+        why = _differ(per)
+        if why:
+            return None, [], {}, why, own
+        value = sum(_n(fc[(a, period)]["Forecast"]) + (spend.get(a, {}).get("mtd", 0) if so_far else 0) for a in have)
+        value += sum(spend.get(a, {}).get("last", 0) for a in missing)
         ranges = {}
         for k in ("Low", "High"):
             vals = [(fc.get((a, period)) or {}).get(k) for a in accounts]
             if all(v not in (None, "") for v in vals):
                 ranges[k] = round(sum(map(_n, vals)), 2)
-        return round(value, 2), missing, ranges
+        return round(value, 2), missing, ranges, "", own
 
-    this_month, this_missing, _ = total("Rest of this month", True)
-    nxt, missing, ranges = total("Next month", False)
+    this_month, this_missing, _, this_why, this_own = total("Rest of this month", True)
+    nxt, missing, ranges, next_why, next_own = total("Next month", False)
     return {"this": this_month, "this_missing": this_missing, "next": nxt, "missing": missing,
-            "low": ranges.get("Low"), "high": ranges.get("High"), "accounts": len(accounts)}
+            "low": ranges.get("Low"), "high": ranges.get("High"), "accounts": len(accounts),
+            "this_why": this_why, "next_why": next_why, "this_own": this_own, "next_own": next_own}
+
+
+def rec_currency(res: ScanResult):
+    """A function giving a recommendation's currency: Cost Optimization Hub answers in the account's own, everything
+    else is in US dollars. Not a column of the row: the CSV and JSON writers take the rows as they are."""
+    hub = {str(r.get("Account") or res.account): str(r.get("Currency") or "USD")
+           for r in res.rows.get("cost_optimization_hub", [])}
+    return lambda row: hub.get(str(row["Account"]), "USD") if row["Source"].startswith("Cost Optimization Hub") \
+        else "USD"
 
 
 def cost_summary(res: ScanResult) -> dict:
+    """The headline figures. When accounts differ in month or currency a combined total is None, "mixed" says why
+    for each such figure and "per_account" holds each account's own values (both keys only then)."""
     svc = res.rows.get("cost_by_service", [])
+    spend = _billing(res)
     fc = _forecasts(res)
-    last = round(sum(_n(r["LastMonth"]) for r in svc), 2) if svc else None
-    mtd = round(sum(_n(r["MonthToDate"]) for r in svc), 2) if svc else None
+    mixed = {"last_month": _differ({a: (s["period"], s["currency"]) for a, s in spend.items()}),
+             "month_to_date": _differ({a: (_months_after(s["period"], 1) or s["period"], s["currency"])
+                                       for a, s in spend.items()}),
+             "forecast_this_month": fc["this_why"], "forecast_next_month": fc["next_why"]}
+    last = round(sum(_n(r["LastMonth"]) for r in svc), 2) if svc and not mixed["last_month"] else None
+    mtd = round(sum(_n(r["MonthToDate"]) for r in svc), 2) if svc and not mixed["month_to_date"] else None
     this_month = fc["this"]
     nxt = fc["next"]
+    currencies = {s["currency"] for s in spend.values()}
+    currency = next(iter(currencies)) if len(currencies) == 1 else "USD"
+    periods = {s["period"] for s in spend.values()}
     recs = savings_rows(res)
     no_commit = round(sum(_n(r["MonthlySavings"]) for r in recs if r["Action"] not in COMMITMENT), 2)
     commit = round(sum(_n(r["MonthlySavings"]) for r in recs if r["Action"] in COMMITMENT), 2)
+    # savings are current monthly estimates, not tied to a month: only different currencies stop the total
+    billed = currencies | {str(r.get("Currency") or "USD") for k in ("cost_forecast", "cost_optimization_hub")
+                           for r in res.rows.get(k, [])}
+    savings_currency = currency
+    if len(billed) > 1:
+        used = sorted(set(map(rec_currency(res), recs)))
+        savings_currency = used[0] if len(used) == 1 else "USD"
+        if len(used) > 1:
+            mixed["savings"] = f"recommendations are in different currencies: {', '.join(used)}"
+            no_commit = commit = None
     base, basis = (nxt, "AWS forecast for next month") if nxt is not None else \
-        ((last, "last month's actual cost (no forecast available)") if last else (None, ""))
+        ((last, "last month's actual cost (no forecast available)") if last and not fc["next_why"] else (None, ""))
     if nxt is not None and fc["missing"]:
         basis += f"; last month's actual cost for account(s) {', '.join(fc['missing'])} (no forecast)"
+    mixed["baseline"] = fc["next_why"] or (mixed["last_month"] if nxt is None else "")
+    mixed["next_if_done"] = mixed["baseline"] or mixed.get("savings", "")
+    usable = base is not None and no_commit is not None and (len(billed) <= 1 or savings_currency == currency)
     note = ""
     if this_month is not None:
         note = "so far + AWS forecast for the rest of the month"
         if fc["this_missing"]:
             note += f"; last month's actual cost for account(s) {', '.join(fc['this_missing'])} (no forecast)"
-    return {
-        "currency": (svc[0]["Currency"] if svc else "USD"),
-        "last_month": last, "last_month_period": svc[0]["LastMonthPeriod"] if svc else "",
+    out = {
+        "currency": currency,
+        "last_month": last, "last_month_period": next(iter(periods)) if len(periods) == 1 else "",
         "month_to_date": mtd, "forecast_this_month": this_month, "forecast_next_month": nxt,
         "next_low": fc["low"], "next_high": fc["high"], "this_month_note": note,
         "range_label": "sum of per-account 80% ranges" if fc["accounts"] > 1 else "80% range",
         "savings": no_commit, "savings_commitments": commit,
         "recommendations": len(recs), "delete_candidates": sum(bool(r.get("DeleteCandidate")) for r in recs),
         "baseline": base, "baseline_basis": basis,
-        "next_if_done": round(max(0.0, base - no_commit), 2) if base is not None else None,
-        "next_if_done_with_commitments": round(max(0.0, base - no_commit - commit), 2) if base is not None else None,
+        "next_if_done": round(max(0.0, base - no_commit), 2) if usable else None,
+        "next_if_done_with_commitments": round(max(0.0, base - no_commit - commit), 2) if usable else None,
         "billing_available": bool(svc) or "cost_by_service" in res.rows and not _unread(res, "cost_by_service"),
         "partition": res.partition,
     }
+    mixed = {k: v for k, v in mixed.items() if v}
+    if mixed:
+        out["mixed"] = mixed
+        out["savings_currency"] = savings_currency
+        out["per_account"] = [
+            {"Account": a, "Currency": s.get("currency", "USD"), "LastMonthPeriod": s.get("period", ""),
+             "last_month": round(s["last"], 2) if s else None, "month_to_date": round(s["mtd"], 2) if s else None,
+             "forecast_this_month": fc["this_own"].get(a), "forecast_next_month": fc["next_own"].get(a)}
+            for a in _accounts(res) for s in [spend.get(a, {})]]
+    return out
 
 
 # ---- recommendations ------------------------------------------------------------------------------
@@ -160,6 +252,10 @@ UNBLENDED_NOTE = ("unblended cost, before credits, discounts and refunds; may no
 
 def _vol_key(res: ScanResult, v: dict) -> tuple:
     return str(v.get("Account") or res.account), str(v.get("Region") or ""), str(v.get("VolumeId"))
+
+
+def _inst_key(res: ScanResult, row: dict, iid) -> tuple:
+    return str(row.get("Account") or res.account), str(row.get("Region") or ""), iid
 
 
 def _replaced_note(rid, rb: str) -> str:
@@ -238,16 +334,16 @@ def _estimates(res: ScanResult, credited: dict | None = None) -> list[dict]:
                 lb.get("Region"), f"{kind}, no targets", "check listeners and traffic", 0.0,
                 "check listeners and traffic first: it may only redirect or return a fixed response, or its targets "
                 f"may be scaled to zero. Billed ${hourly}/hour (capacity units extra); not counted as a saving")
-    attached: dict[str, list] = {}
+    attached: dict[tuple, list] = {}     # by account and Region: instance IDs can repeat across them
     for v in vols:
         for iid in str(v.get("AttachedTo") or "").split(", "):
             if iid:
-                attached.setdefault(iid, []).append(v)
+                attached.setdefault(_inst_key(res, v, iid), []).append(v)
     for i in res.rows.get("ec2_instances", []):
         since = i.get("StoppedSince")
         age = days_since(since) if since else None
         if i.get("State") == "stopped" and age is not None and age > STOPPED_DAYS:
-            attached_vs = attached.get(i["InstanceId"], [])
+            attached_vs = attached.get(_inst_key(res, i, i["InstanceId"]), [])
             # only volumes that termination deletes, less what is already counted for each one
             gone = set(i.get("_delete_on_termination") or [])
             vs = [v for v in attached_vs if v.get("VolumeId") in gone]
@@ -391,9 +487,9 @@ def savings_rows(res: ScanResult) -> list[dict]:
         return (str(r.get("Account") or res.account), str(r.get("Region") or ""),
                 _type_key(r.get("ResourceType", "")), rid, commitment)
 
-    owners = {(str(z.get("Account") or res.account), z.get("InstanceId")): z.get("_replaced_by", "")
+    owners = {_inst_key(res, z, z.get("InstanceId")): z.get("_replaced_by", "")
               for z in res.rows.get("zombie_instances", [])}
-    owners.update({(str(i.get("Account") or res.account), i.get("InstanceId")): replaced_by(i)
+    owners.update({_inst_key(res, i, i.get("InstanceId")): replaced_by(i)
                    for i in res.rows.get("ec2_instances", [])})
     for n, r in enumerate(res.rows.get("cost_optimization_hub", [])):
         action = ACTION.get(r.get("Action"), r.get("Action", ""))
@@ -428,7 +524,7 @@ def savings_rows(res: ScanResult) -> list[dict]:
                          f"; performance risk {r['PerformanceRisk']}" if r.get("PerformanceRisk") not in ("", None) else ""),
                      "Effort": "Medium" if not idle else "Low",
                      "Fix": _co_fix(r, r.get("_replaced_by")
-                                   or owners.get((str(r.get("Account") or res.account), r.get("ResourceId")), ""))})
+                                   or owners.get(_inst_key(res, r, r.get("ResourceId")), ""))})
     credited: dict = {}
     for r in rows:
         if _type_key(r["ResourceType"]) == "ebsvolume":
@@ -464,15 +560,20 @@ def _co_fix_marked(r: dict, owner: str = "") -> str:
 
 def by_service_rows(res: ScanResult) -> list[dict]:
     rows = []
-    total_last = sum(_n(r["LastMonth"]) for r in res.rows.get("cost_by_service", [])) or 1
+
+    def group(r):      # a share only means something within one month and currency
+        return r.get("LastMonthPeriod", ""), r.get("Currency", "USD")
+    totals: dict = {}
+    for r in res.rows.get("cost_by_service", []):
+        totals[group(r)] = totals.get(group(r), 0) + _n(r["LastMonth"])
     several = len(_accounts(res)) > 1
     for r in res.rows.get("cost_by_service", []):
         lm, m = _n(r["LastMonth"]), _n(r["MonthToDate"])
-        row = {"Service": r["Service"], "LastMonth": round(lm, 2), "ShareOfLastMonth": f"{100 * lm / total_last:.1f}%",
+        row = {"Service": r["Service"], "LastMonth": round(lm, 2), "ShareOfLastMonth": f"{100 * lm / (totals[group(r)] or 1):.1f}%",
                "MonthToDate": round(m, 2), "Currency": r.get("Currency", "USD")}
         if several:
             row["Account"] = str(r.get("Account") or res.account)
         rows.append(row)
     if several:
-        rows.sort(key=lambda r: -max(r["LastMonth"], r["MonthToDate"]))
+        rows.sort(key=lambda r: (-max(r["LastMonth"], r["MonthToDate"]), r["Account"], str(r["Service"])))
     return rows
