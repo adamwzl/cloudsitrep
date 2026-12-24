@@ -1,5 +1,5 @@
 """CloudSitrep (formerly CloudCensus): read-only AWS operations sitrep with Patch Manager status, Commercial and GovCloud."""
-__version__ = "0.36.1"
+__version__ = "0.36.2"
 
 
 def version_label() -> str:

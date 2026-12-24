@@ -1,6 +1,6 @@
 # CloudSitrep how-to
 
-A step-by-step guide for the admin who runs the scan and acts on the report. It covers version 0.36.1 and later. Details live in the [README](../README.md), the [CloudShell guide](../CLOUDSHELL.md) and the [portable / offline guide](PORTABLE.md).
+A step-by-step guide for the admin who runs the scan and acts on the report. It covers version 0.36.2 and later. Details live in the [README](../README.md), the [CloudShell guide](../CLOUDSHELL.md) and the [portable / offline guide](PORTABLE.md).
 
 Contents:
 
@@ -73,16 +73,16 @@ For a signature check, also download `cloudsitrep-portable.zip.sigstore.json` fr
 python3 -m pip install sigstore
 python3 -m sigstore verify github cloudsitrep-portable.zip \
   --bundle cloudsitrep-portable.zip.sigstore.json \
-  --cert-identity https://github.com/adamwzl/cloudsitrep/.github/workflows/release.yml@refs/tags/v0.36.1
+  --cert-identity https://github.com/adamwzl/cloudsitrep/.github/workflows/release.yml@refs/tags/v0.36.2
 ```
 
-Replace `v0.36.1` with the release you downloaded. This pins the signature to the release workflow and that tag, not just to the repository.
+Replace `v0.36.2` with the release you downloaded. This pins the signature to the release workflow and that tag, not just to the repository.
 
 Every run also checks each bundled file against its manifest and refuses to start if anything changed (exit code 5).
 
 ### Option B: git, in CloudShell or on Linux
 
-**Note:** This path builds the current `main` branch (or the tag you clone). The packages are pinned and hashed, but nothing is signed and there is no immutable release behind it. Fine for trying it out or a lab; use the [release zip](#option-a-the-release-zip-recommended-and-the-only-option-for-production) in production. To pin to a release, clone it with `git clone --branch v0.36.1 https://github.com/adamwzl/cloudsitrep.git`.
+**Note:** This path builds the current `main` branch (or the tag you clone). The packages are pinned and hashed, but nothing is signed and there is no immutable release behind it. Fine for trying it out or a lab; use the [release zip](#option-a-the-release-zip-recommended-and-the-only-option-for-production) in production. To pin to a release, clone it with `git clone --branch v0.36.2 https://github.com/adamwzl/cloudsitrep.git`.
 
 This builds the same bundle a release holds (pinned packages, SBOM, integrity manifest), locally and unsigned. It takes about a minute and needs internet access to PyPI.
 
@@ -111,11 +111,11 @@ Where you check depends on how you got CloudSitrep:
 
 | You have | Run | Prints |
 |---|---|---|
-| The release zip | `./run.sh --version` | `cloudsitrep 0.36.1` |
-| `~/cloudsitrep-bundle` built by `./tools/from-git.sh` | `./run.sh --version` | `cloudsitrep 0.36.1+git.abc1234`: the last release, plus the commit it was built from |
-| A pip install (Option C) | `cloudsitrep --version` | `cloudsitrep 0.36.1` |
-| The git checkout, after `git pull` | `python3 -c "import cloudsitrep; print(cloudsitrep.__version__)"` | `0.36.1` |
-| The git checkout, against release tags | `git describe --tags` | `v0.36.1`, or `v0.36.1-2-gabc1234` when you are 2 commits past it. If it names an older release, run `git fetch --tags` first |
+| The release zip | `./run.sh --version` | `cloudsitrep 0.36.2` |
+| `~/cloudsitrep-bundle` built by `./tools/from-git.sh` | `./run.sh --version` | `cloudsitrep 0.36.2+git.abc1234`: the last release, plus the commit it was built from |
+| A pip install (Option C) | `cloudsitrep --version` | `cloudsitrep 0.36.2` |
+| The git checkout, after `git pull` | `python3 -c "import cloudsitrep; print(cloudsitrep.__version__)"` | `0.36.2` |
+| The git checkout, against release tags | `git describe --tags` | `v0.36.2`, or `v0.36.2-2-gabc1234` when you are 2 commits past it. If it names an older release, run `git fetch --tags` first |
 
 `./run.sh` works only in a built bundle (the release zip, or `~/cloudsitrep-bundle` after `./tools/from-git.sh`). In the source checkout itself (`~/cloudsitrep`) it stops with `integrity: SHA256SUMS manifest is missing - refusing to run`: the checkout has no integrity manifest and no bundled packages, so the launcher won't start there. That is expected; run it from `~/cloudsitrep-bundle` instead.
 
@@ -226,7 +226,7 @@ pip install .            # or: pip install -e ".[dev]" for tests
 cloudsitrep              # menu
 ```
 
-**Note:** This path installs the current `main` branch and takes boto3 and openpyxl from PyPI unpinned, so it has none of the release zip's checks (immutable signed release, SHA-256 manifest, pinned and hashed packages, launcher isolation). Fine for trying it out or a lab; use the [release zip](#option-a-the-release-zip-recommended-and-the-only-option-for-production) in production. To pin to a release, clone it with `git clone --branch v0.36.1 https://github.com/adamwzl/cloudsitrep.git`.
+**Note:** This path installs the current `main` branch and takes boto3 and openpyxl from PyPI unpinned, so it has none of the release zip's checks (immutable signed release, SHA-256 manifest, pinned and hashed packages, launcher isolation). Fine for trying it out or a lab; use the [release zip](#option-a-the-release-zip-recommended-and-the-only-option-for-production) in production. To pin to a release, clone it with `git clone --branch v0.36.2 https://github.com/adamwzl/cloudsitrep.git`.
 
 If `cloudsitrep` isn't found, use `python3 -m cloudsitrep`. If `pip` isn't found or refuses, use `python3 -m pip install --user .`. To update later: `cd cloudsitrep && git pull && pip install .` (menu **7** does the pull, then reminds you to reinstall). The commands you can give it instead of the menu are listed in the [README's quick start](../README.md#quick-start) and in [The command line](#the-command-line) below (`cloudsitrep <command>` and `./run.sh <command>` are the same).
 
